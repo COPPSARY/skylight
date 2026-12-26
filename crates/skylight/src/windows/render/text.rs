@@ -70,15 +70,7 @@ impl Text {
         let axis = |tag, value| DWRITE_FONT_AXIS_VALUE { axisTag: tag, value };
         let clock = text.chars().all(|c| c.is_ascii_digit() || ":-%".contains(c));
         let text: Vec<u16> = text.encode_utf16().collect();
-        let locale: HSTRING = if crate::i18n::chinese() {
-            "zh-cn"
-        } else if crate::i18n::turkish() {
-            "tr-tr"
-        } else if crate::i18n::khmer() {
-            "km-kh"
-        } else {
-            "en-us"
-        }.into();
+        let locale: HSTRING = crate::i18n::current().text_locale.into();
         unsafe {
             let format = self.factory.CreateTextFormat(
                 &self.family,

@@ -39,7 +39,6 @@ const CORNERS: [Corner; 7] = [
 const MOTIONS: [Motion; 3] = [Motion::Windows, Motion::On, Motion::Off];
 const HIDING: [Hide; 3] = [Hide::Off, Hide::Apps, Hide::Always];
 const MEMORY: [Shown; 3] = [Shown::Off, Shown::Open, Shown::Bar];
-const LANGS: [Lang; 4] = [Lang::Khmer, Lang::English, Lang::Chinese, Lang::Turkish];
 const SPONSOR: &str = "https://github.com/sponsors/COPPSARY";
 
 fn switch(label: &str, on: bool, pick: Pick) -> Row {
@@ -703,9 +702,11 @@ impl App {
                 };
                 #[cfg(any(windows, target_os = "macos"))]
                 items.push(on(tr("Hide from screenshots and sharing"), c.private, Pick::Private, glass));
+                let langs = Lang::all();
                 items.push(Item::List {
-                    label: tr("Language"), options: vec!["Khmer (ខ្មែរ)", "English", "Chinese (简体中文)", "Turkish (Türkçe)"],
-                    at: LANGS.iter().position(|l| *l == c.lang.shown()), what: Which::Language,
+                    label: tr("Language"),
+                    options: langs.iter().map(|l| l.label()).collect(),
+                    at: langs.iter().position(|l| *l == c.lang), what: Which::Language,
                 });
                 items.push(Item::Choice {
                     label: tr("Font"), note: String::new(), options: FONTS.iter().map(|f| tr(f.0)).collect(),
@@ -1275,7 +1276,7 @@ impl App {
             }
             Pick::Choose(Which::Memory, i) => c.memory = MEMORY[i],
             Pick::Choose(Which::Font, i) => c.font = FONTS[i].1.map(Into::into),
-            Pick::Choose(Which::Language, i) => c.lang = LANGS[i],
+            Pick::Choose(Which::Language, i) => if let Some(lang) = Lang::all().get(i).copied() { c.lang = lang },
             Pick::Picture => picture::choose(c.theme.slot()),
             Pick::NoPicture => {
                 let slot = c.theme.slot();

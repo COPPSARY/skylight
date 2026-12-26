@@ -39,21 +39,6 @@ fn local_parts(at: i64) -> (i32, i32, i32) {
     (local.tm_mon + 1, local.tm_mday, local.tm_wday)
 }
 
-fn weekday_zh(at: i64) -> &'static str {
-    ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
-        .get(local_parts(at).2 as usize).copied().unwrap_or("")
-}
-
-fn weekday_tr(at: i64) -> &'static str {
-    ["Paz", "Pzt", "Sal", "Çar", "Per", "Cum", "Cmt"]
-        .get(local_parts(at).2 as usize).copied().unwrap_or("")
-}
-
-fn weekday_km(at: i64) -> &'static str {
-    ["អាទិត្យ", "ច័ន្ទ", "អង្គារ", "ពុធ", "ព្រហស្បតិ៍", "សុក្រ", "សៅរ៍"]
-        .get(local_parts(at).2 as usize).copied().unwrap_or("")
-}
-
 /// The local date, to tell one day from the next.
 pub(super) fn day(at: i64) -> String {
     format(at, "%Y-%m-%d")
@@ -61,41 +46,27 @@ pub(super) fn day(at: i64) -> String {
 
 /// The weekday and the day of the month.
 pub(super) fn date(at: i64) -> String {
-    if crate::i18n::chinese() {
-        return format!("{} {}日", weekday_zh(at), local_parts(at).1);
-    }
-    if crate::i18n::turkish() {
-        return format!("{} {}", local_parts(at).1, weekday_tr(at));
-    }
-    if crate::i18n::khmer() {
-        return format!("{} {}", weekday_km(at), local_parts(at).1);
+    let lang = crate::i18n::current();
+    if lang.has_custom_date() {
+        let (month, day, wday) = local_parts(at);
+        if let Some(custom) = crate::i18n::format_date(lang, wday as usize, day as u32, month as u32) {
+            return custom;
+        }
     }
     format(at, "%a %-d")
 }
 
 /// Local clock time, with the weekday when it is not soon.
 pub(super) fn moment(at: i64, now: i64) -> String {
-    let mut time = format(at, if twelve_hours() { "%l:%M %p" } else { "%H:%M" });
-    if crate::i18n::chinese() {
-        // strftime runs in the C locale here, so spell AM/PM and the weekday in Chinese.
-        if let Some(rest) = time.strip_suffix(" AM") {
-            time = format!("上午{}", rest);
-        } else if let Some(rest) = time.strip_suffix(" PM") {
-            time = format!("下午{}", rest);
-        }
-        return if at - now < 20 * 3600 { time } else { format!("{} {time}", weekday_zh(at)) };
-    }
-    if crate::i18n::turkish() {
-        if let Some(rest) = time.strip_suffix(" AM") {
-            time = format!("ÖÖ {rest}");
-        } else if let Some(rest) = time.strip_suffix(" PM") {
-            time = format!("ÖS {rest}");
-        }
-        return if at - now < 20 * 3600 { time } else { format!("{} {time}", weekday_tr(at)) };
-    }
+    let lang = crate::i18n::current();
+    let time = format(at, if twelve_hours() { "%l:%M %p" } else { "%H:%M" });
+    // strftime runs in the C locale here, so let the language file localize AM/PM and weekdays.
+    let time = crate::i18n::apply_meridiem(lang, &time);
     if at - now < 20 * 3600 {
         return time;
     }
-    // Khmer writes AM and PM as they are.
-    if crate::i18n::khmer() { format!("{} {time}", weekday_km(at)) } else { format!("{} {time}", format(at, "%a")) }
+    if let Some(custom) = crate::i18n::format_moment(lang, local_parts(at).2 as usize, &time) {
+        return custom;
+    }
+    format!("{} {time}", format(at, "%a"))
 }

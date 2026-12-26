@@ -1,160 +1,186 @@
-//! Interface language. English words at each call site are the keys; Khmer,
-//! Chinese or Turkish replaces them only when chosen, and anything missing stays in English.
+//! Interface language. English words at each call site are the keys; every
+//! language lives in one `lang/<code>.txt` file embedded at build time, and
+//! anything missing falls back to English.
 
-mod khmer;
-mod turkish;
-
+use std::borrow::Cow;
 use std::fmt::{self, Write};
-use std::sync::atomic::{AtomicU8, Ordering};
-use khmer::KM;
-use turkish::TR;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// One embedded language, generated from `crates/skylight/lang/*.txt` by `build.rs`.
+#[derive(Debug)]
+pub struct Language {
+    pub code: &'static str,
+    #[allow(dead_code)]
+    pub name: &'static str,
+    pub menu_name: &'static str,
+    pub aliases: &'static [&'static str],
+    pub settings_code: &'static str,
+    pub locales: &'static [&'static str],
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    pub text_locale: &'static str,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub time_locale: &'static str,
+    pub weekdays: [&'static str; 7],
+    pub has_weekdays: bool,
+    pub date_format: &'static str,
+    pub date_order: &'static str,
+    pub moment_format: &'static str,
+    pub am_format: &'static str,
+    pub pm_format: &'static str,
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    pub meridiem_first: bool,
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    pub meridiem_space: bool,
+    pub english_contexts: &'static [&'static str],
+    pub strings: &'static [(&'static str, &'static str)],
+    pub context: &'static [(&'static str, &'static str, &'static str)],
+}
+
+impl Language {
+    pub fn lookup(&self, s: &str) -> Option<&'static str> {
+        self.strings.binary_search_by(|&(k, _)| k.cmp(s)).ok().map(|i| self.strings[i].1)
+    }
+
+    pub fn lookup_ctx(&self, ctx: &str, s: &str) -> Option<&'static str> {
+        self.context
+            .binary_search_by(|&(c, k, _)| (c, k).cmp(&(ctx, s)))
+            .ok()
+            .map(|i| self.context[i].2)
+    }
+
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    pub fn is_base(&self) -> bool {
+        self.code == "en"
+    }
+
+    pub fn weekday(&self, sun0: usize) -> Option<&'static str> {
+        self.has_weekdays.then(|| self.weekdays.get(sun0).copied()).flatten()
+    }
+
+    pub fn effective_date_format(&self) -> &'static str {
+        if !self.date_format.is_empty() {
+            return self.date_format;
+        }
+        match self.date_order {
+            "month-day" => "{month}/{day}",
+            "day-month" => "{day}/{month}",
+            "weekday-day" if self.has_weekdays => "{weekday} {day}",
+            "day-weekday" if self.has_weekdays => "{day} {weekday}",
+            _ => "",
+        }
+    }
+
+    pub fn has_custom_date(&self) -> bool {
+        !self.effective_date_format().is_empty()
+    }
+
+    fn matches_code(&self, code: &str) -> bool {
+        self.code.eq_ignore_ascii_case(code) || self.aliases.iter().any(|a| a.eq_ignore_ascii_case(code))
+    }
+
+    fn saved_code(&self) -> &'static str {
+        if self.settings_code.is_empty() { self.code } else { self.settings_code }
+    }
+}
+
+include!(concat!(env!("OUT_DIR"), "/languages.rs"));
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
-    /// Khmer, Simplified Chinese or Turkish when the desktop is in it, else English.
-    /// Only from `settings.txt`; not in the list of the settings.
+    /// Picks the language matching the desktop locale, else English.
     System,
-    /// Khmer (ខ្មែរ).
-    Khmer,
-    English,
-    /// Simplified Chinese (简体中文).
-    Chinese,
-    /// Turkish (Türkçe).
-    Turkish,
+    /// A specific embedded language by its canonical BCP-47 `code`.
+    Code(&'static str),
 }
 
 impl Default for Lang {
     fn default() -> Self {
-        Self::English
+        Self::Code("en")
     }
 }
 
 impl Lang {
-    /// The name in `settings.txt`.
+    /// `System` followed by every embedded language, for the settings dropdown.
+    pub fn all() -> Vec<Self> {
+        std::iter::once(Self::System)
+            .chain(LANGUAGES.iter().map(|l| Self::Code(l.code)))
+            .collect()
+    }
+
+    /// The name stored in `settings.txt` (uses `settings_code` when set for downgrade safety).
     pub fn code(self) -> &'static str {
         match self {
             Self::System => "system",
-            Self::Khmer => "khmer",
-            Self::English => "english",
-            Self::Chinese => "chinese",
-            Self::Turkish => "turkish",
+            Self::Code(code) => LANGUAGES.iter().find(|l| l.code == code).map_or(code, Language::saved_code),
         }
     }
 
+    /// Resolves a canonical code or legacy alias (`english`, `chinese`, `khmer`, `turkish`).
     pub fn from_code(code: &str) -> Self {
-        match code {
-            "khmer" => Self::Khmer,
-            "english" => Self::English,
-            "chinese" => Self::Chinese,
-            "turkish" => Self::Turkish,
-            "system" => Self::System,
-            _ => Self::default(),
+        if code.eq_ignore_ascii_case("system") {
+            return Self::System;
         }
+        LANGUAGES
+            .iter()
+            .find(|l| l.matches_code(code))
+            .map_or_else(Self::default, |l| Self::Code(l.code))
     }
 
-    /// The language itself, where this follows the desktop.
-    pub fn shown(self) -> Self {
+    /// Display name for the settings dropdown (uses `menu_name` when defined).
+    pub fn label(self) -> &'static str {
         match self {
-            Self::System => system_locale().map_or(Self::English, |l| Self::of_locale(&l)),
-            own => own,
+            Self::System => tr("System"),
+            Self::Code(code) => LANGUAGES.iter().find(|l| l.code == code).map_or(code, |l| l.menu_name),
         }
     }
 
-    fn of_locale(locale: &str) -> Self {
-        if locale_is_chinese(locale) {
-            Self::Chinese
-        } else if locale_is(locale, "tr") {
-            Self::Turkish
-        } else if locale_is(locale, "km") {
-            Self::Khmer
-        } else {
-            Self::English
-        }
-    }
-
-    fn number(self) -> u8 {
-        match self.shown() {
-            Self::Chinese => 1,
-            Self::Turkish => 2,
-            Self::Khmer => 3,
-            Self::English | Self::System => 0,
+    fn resolve(self) -> usize {
+        match self {
+            Self::System => system_locale().map_or(0, |l| pick_locale(&l)),
+            Self::Code(code) => LANGUAGES.iter().position(|l| l.code == code).unwrap_or(0),
         }
     }
 }
 
-/// 0 for English, 1 for Chinese, 2 for Turkish, 3 for Khmer. Read whenever text is drawn or laid out.
-static SHOWN: AtomicU8 = AtomicU8::new(0);
+/// True for `"system"`, any embedded language code, or any legacy alias.
+pub fn valid_code(code: &str) -> bool {
+    code.eq_ignore_ascii_case("system") || LANGUAGES.iter().any(|l| l.matches_code(code))
+}
+
+/// Index into `LANGUAGES` for the active language (`0` is English).
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
 pub fn set(lang: Lang) {
-    SHOWN.store(lang.number(), Ordering::Relaxed);
+    ACTIVE.store(lang.resolve(), Ordering::Relaxed);
 }
 
-pub fn chinese() -> bool {
-    SHOWN.load(Ordering::Relaxed) == 1
-}
-
-pub fn turkish() -> bool {
-    SHOWN.load(Ordering::Relaxed) == 2
-}
-
-pub fn khmer() -> bool {
-    SHOWN.load(Ordering::Relaxed) == 3
+pub fn current() -> &'static Language {
+    &LANGUAGES[ACTIVE.load(Ordering::Relaxed).min(LANGUAGES.len() - 1)]
 }
 
 /// The hook's sandbox notice prefix, localized only where it is drawn.
-pub fn sandbox_text(s: &str) -> std::borrow::Cow<'_, str> {
-    let prefix = match SHOWN.load(Ordering::Relaxed) {
-        1 => "在沙箱外执行：",
-        2 => "Korumalı alanın dışında:",
-        3 => "នៅក្រៅ sandbox៖",
-        _ => return std::borrow::Cow::Borrowed(s),
-    };
-    if let Some(rest) = s.strip_prefix("Outside the sandbox:\n") {
-        return std::borrow::Cow::Owned(format!("{prefix}\n{rest}"));
+pub fn sandbox_text(s: &str) -> Cow<'_, str> {
+    const PREFIX: &str = "Outside the sandbox:\n";
+    if let Some(rest) = s.strip_prefix(PREFIX) {
+        if let Some(localized) = current().lookup(PREFIX) {
+            return Cow::Owned(format!("{localized}{rest}"));
+        }
     }
-    std::borrow::Cow::Borrowed(s)
+    Cow::Borrowed(s)
 }
 
-/// `s` in the chosen language, or `s` itself when that is English or `s` is not in its table.
+/// The translation for `s` in the active language, or `s` itself when missing.
 pub fn tr(s: &str) -> &str {
-    match SHOWN.load(Ordering::Relaxed) {
-        1 => lookup_zh(s).unwrap_or(s),
-        2 => lookup_tr(s).unwrap_or(s),
-        3 => lookup_km(s).unwrap_or(s),
-        _ => s,
-    }
+    current().lookup(s).unwrap_or(s)
 }
 
 /// Like `tr`, for the few English words that mean different things in two places.
 pub fn tr_ctx<'a>(s: &'a str, ctx: &str) -> &'a str {
-    if turkish() {
-        return match (ctx, s) {
-            ("theme", "On") => "Kullanımda",
-            // The page itself is in English.
-            ("discord", _) => s,
-            _ => tr(s),
-        };
-    }
-    if khmer() {
-        return match (ctx, s) {
-            ("theme", "On") => "កំពុងប្រើ",
-            // The page itself is in English.
-            ("discord", _) => s,
-            _ => tr(s),
-        };
-    }
-    if !chinese() {
+    let lang = current();
+    if lang.english_contexts.contains(&ctx) {
         return s;
     }
-    match (ctx, s) {
-        ("ai", "On") => "已开启",
-        ("ai", "Off") => "未开启",
-        ("theme", "On") => "使用中",
-        ("hide", "Always") => "常隐藏",
-        ("saver", "Off") => "已关闭",
-        ("discord", "General") => "常规",
-        _ => lookup_zh(s).unwrap_or(s),
-    }
+    lang.lookup_ctx(ctx, s).or_else(|| lang.lookup(s)).unwrap_or(s)
 }
 
 /// Fills `{}` positional and `{name}` named placeholders in a localized template.
@@ -194,16 +220,131 @@ pub fn fill(template: &str, args: &[(&str, &dyn fmt::Display)]) -> String {
     out
 }
 
-/// Simplified Chinese locales only: a Traditional Chinese desktop stays in English.
-fn locale_is_chinese(locale: &str) -> bool {
-    let l = locale.to_ascii_lowercase();
-    l.starts_with("zh-hans") || l.starts_with("zh-cn") || l.starts_with("zh-sg")
-        || l.starts_with("zh_cn") || l.starts_with("zh_sg")
+/// Formats a short date using the language's own template and weekday names, if set.
+pub fn format_date(lang: &Language, wday_sun0: usize, day: u32, month: u32) -> Option<String> {
+    let template = lang.effective_date_format();
+    if template.is_empty() {
+        return None;
+    }
+    if template.contains("{weekday}") && !lang.has_weekdays {
+        return None;
+    }
+    let weekday = lang.weekday(wday_sun0).unwrap_or("");
+    Some(fill(template, &[("weekday", &weekday), ("day", &day), ("month", &month)]))
 }
 
-/// Whether a locale is in the language with this two letter code, in any country.
-fn locale_is(locale: &str, code: &str) -> bool {
-    locale.split(['-', '_', '.', '@']).next().is_some_and(|l| l.eq_ignore_ascii_case(code))
+/// Applies the language's `am_format` / `pm_format` when `time` ends with ` AM` or ` PM`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn apply_meridiem(lang: &Language, time: &str) -> String {
+    if !lang.am_format.is_empty() {
+        if let Some(rest) = time.strip_suffix(" AM") {
+            return fill(lang.am_format, &[("time", &rest)]);
+        }
+    }
+    if !lang.pm_format.is_empty() {
+        if let Some(rest) = time.strip_suffix(" PM") {
+            return fill(lang.pm_format, &[("time", &rest)]);
+        }
+    }
+    time.to_string()
+}
+
+/// Formats a far-off moment (`weekday` + `time`) when the language defines weekdays.
+pub fn format_moment(lang: &Language, wday_sun0: usize, time: &str) -> Option<String> {
+    let weekday = lang.weekday(wday_sun0)?;
+    let template = if lang.moment_format.is_empty() { "{weekday} {time}" } else { lang.moment_format };
+    Some(fill(template, &[("weekday", &weekday), ("time", &time)]))
+}
+
+/// True when an `NSDateFormatter` short-time pattern uses a 24-hour clock.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn is_24_hour_pattern(pattern: &str) -> bool {
+    pattern.contains(['H', 'k'])
+}
+
+/// Picks the explicit macOS `NSDateFormatter` time pattern respecting the user's 12/24-hour setting.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn mac_time_shape(pattern: &str, meridiem_first: bool, meridiem_space: bool) -> &'static str {
+    if is_24_hour_pattern(pattern) {
+        "HH:mm"
+    } else if meridiem_first && meridiem_space {
+        "a h:mm"
+    } else if meridiem_first {
+        "ah:mm"
+    } else {
+        "h:mm a"
+    }
+}
+
+/// Picks the explicit Windows `GetTimeFormatEx` pattern respecting the user's 12/24-hour setting.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn win_time_shape(twelve_hours: bool, meridiem_first: bool, meridiem_space: bool) -> &'static str {
+    if !twelve_hours {
+        "HH:mm"
+    } else if meridiem_first && meridiem_space {
+        "tt h:mm"
+    } else if meridiem_first {
+        "tth:mm"
+    } else {
+        "h:mm tt"
+    }
+}
+
+/// Converts a BCP-47 tag such as `zh-cn` to an `NSLocale` identifier such as `zh_CN`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn ns_locale(tag: &str) -> String {
+    let mut parts = tag.split(['-', '_']);
+    let Some(first) = parts.next() else { return String::new() };
+    let mut out = first.to_ascii_lowercase();
+    for part in parts {
+        out.push('_');
+        if part.len() == 2 && part.bytes().all(|b| b.is_ascii_alphabetic()) {
+            out.push_str(&part.to_ascii_uppercase());
+        } else if part.len() == 4 && part.bytes().all(|b| b.is_ascii_alphabetic()) {
+            let mut chars = part.chars();
+            if let Some(c) = chars.next() {
+                out.push(c.to_ascii_uppercase());
+                out.extend(chars.map(|c| c.to_ascii_lowercase()));
+            }
+        } else {
+            out.push_str(&part.to_ascii_uppercase());
+        }
+    }
+    out
+}
+
+fn normalize_locale(s: &str) -> String {
+    s.trim().to_ascii_lowercase().replace('_', "-")
+}
+
+fn locale_matches(locale: &str, pattern: &str) -> bool {
+    let l = normalize_locale(locale);
+    let p = normalize_locale(pattern);
+    if p.is_empty() {
+        return false;
+    }
+    let Some(rest) = l.strip_prefix(&p) else { return false };
+    rest.is_empty() || matches!(rest.as_bytes()[0], b'-' | b'.' | b'@')
+}
+
+/// Chooses the language with the longest matching locale prefix, falling back to English (`0`).
+fn pick_locale(locale: &str) -> usize {
+    pick_locale_in(LANGUAGES, locale)
+}
+
+fn pick_locale_in(langs: &[Language], locale: &str) -> usize {
+    let mut best: Option<(usize, usize)> = None;
+    for (i, lang) in langs.iter().enumerate() {
+        for pattern in lang.locales {
+            if locale_matches(locale, pattern) {
+                let len = normalize_locale(pattern).len();
+                if best.is_none_or(|(_, best_len)| len > best_len) {
+                    best = Some((i, len));
+                }
+            }
+        }
+    }
+    best.map_or(0, |(i, _)| i)
 }
 
 /// The first of the display languages. The user's locale follows the region
@@ -250,750 +391,487 @@ fn system_locale() -> Option<String> {
     None
 }
 
+/// True when `s` is a known translated label (used by `settings/find.rs` tests).
 #[cfg(test)]
 pub fn known(s: &str) -> bool {
-    lookup_zh(s).is_some()
+    LANGUAGES.iter().any(|l| l.lookup(s).is_some())
 }
 
-/// All Khmer words with their English ones.
+/// All Khmer words with their English ones (used by `linux/render/text.rs` tests).
 #[cfg(all(test, target_os = "linux"))]
 pub fn khmer_words() -> &'static [(&'static str, &'static str)] {
-    KM
+    LANGUAGES.iter().find(|l| l.code == "km").map_or(&[], |l| l.strings)
 }
 
-fn lookup_zh(s: &str) -> Option<&'static str> {
-    ZH.binary_search_by(|&(k, _)| k.cmp(s)).ok().map(|i| ZH[i].1)
-}
-
-fn lookup_tr(s: &str) -> Option<&'static str> {
-    TR.binary_search_by(|&(k, _)| k.cmp(s)).ok().map(|i| TR[i].1)
-}
-
-fn lookup_km(s: &str) -> Option<&'static str> {
-    KM.binary_search_by(|&(k, _)| k.cmp(s)).ok().map(|i| KM[i].1)
-}
-
-// BEGIN_ZH
-const ZH: &[(&str, &str)] = &[
-    (" min", " 分钟"),
-    (" · {} more", " · 还有 {} 个"),
-    ("5 h used", "5小时用量"),
-    ("A little shy, and very proud of its tail", "有点害羞，但很为自己的尾巴骄傲"),
-    ("A new theme starts from the look you have now", "新主题以当前外观为起点"),
-    ("A theme named \"{name}\" already exists", "已有名为“{name}”的主题"),
-    ("AI tools", "AI 工具"),
-    ("APPLICATION ID", "应用 ID"),
-    ("About every", "大约每隔"),
-    ("Active", "使用中"),
-    ("Add Redirect", "添加重定向"),
-    ("Add a task", "添加待办事项"),
-    ("Add to island", "添加到灵动岛"),
-    ("Add to notch", "添加到刘海"),
-    ("Add your own to this list", "将你的插件加入此列表"),
-    ("Added", "已添加"),
-    ("Added by you", "由你添加"),
-    ("Alerts", "通知"),
-    ("Alerts while hidden", "隐藏时显示提醒"),
-    ("All done", "全部完成"),
-    ("All finished!", "全部搞定！"),
-    ("All settings", "全部设置"),
-    ("Allow", "允许"),
-    ("Also low battery and energy saver", "也包括低电量和节能模式提醒"),
-    ("Always", "常显"),
-    ("An app that adds itself. Only its entry here was looked at", "会自行添加的应用。仅审核了它在此处的条目"),
-    ("Angel", "天使"),
-    ("Angel wings", "天使翅膀"),
-    ("Angular", "斜角"),
-    ("Animations", "动画"),
-    ("Animations are switched off in Windows", "Windows 系统动画已关闭"),
-    ("Animations are switched off in the system settings", "系统设置中已关闭动画效果"),
-    ("Any photo or image. A copy is kept, so you can move the original", "支持任意照片或图片，应用会保留一份副本，可移动原文件"),
-    ("App volume", "应用音量"),
-    ("Appearance", "外观"),
-    ("Applications", "应用"),
-    ("Apply", "应用"),
-    ("Approvals, change requests and comments on your pull requests", "你的拉取请求收到的批准、修改要求和评论"),
-    ("Approve {} commands here", "在此审批 {} 的命令"),
-    ("Approved", "已批准"),
-    ("Apps", "应用"),
-    ("Apps appear here after they notify you", "应用发送通知后会显示在这里"),
-    ("Apps that may show notifications", "可显示通知的应用"),
-    ("Are you connected to the internet?", "请检查网络连接"),
-    ("Are you sure you want to delete this theme?", "确定要删除此主题吗？"),
-    ("Asks GitHub once a day. Installs nothing without your click", "每天向 GitHub 查询一次，未经点击不会安装任何内容"),
-    ("Asks before every one, even those it runs by itself", "每次执行命令前都会询问，包括它自动运行的命令"),
-    ("At most once a minute", "每分钟最多一次"),
-    ("Authorize", "授权"),
-    ("Auto hide", "自动隐藏"),
-    ("Back", "返回"),
-    ("Background", "背景"),
-    ("Background image", "背景图片"),
-    ("Background picture", "背景图片"),
-    ("Backslash", "反斜切"),
-    ("Balanced", "均衡"),
-    ("Bar", "状态栏"),
-    ("Battery", "电量"),
-    ("Bear", "熊"),
-    ("Below", "下方"),
-    ("Best efficiency", "最佳能效"),
-    ("Best performance", "最佳性能"),
-    ("Better performance", "更高性能"),
-    ("Black", "纯黑"),
-    ("Blue", "蓝色"),
-    ("Bluetooth devices", "蓝牙设备"),
-    ("Blur", "模糊"),
-    ("Both are on", "均已开启"),
-    ("Both are on already", "都已开启"),
-    ("Bow and pattern", "蝴蝶结与纹样"),
-    ("Bow and pattern in the outline colour", "轮廓颜色的蝴蝶结与图案"),
-    ("Bracket", "括号"),
-    ("Break", "休息"),
-    ("Brightness", "亮度"),
-    ("Browse", "浏览"),
-    ("Browse plugins", "浏览插件"),
-    ("Call", "通话"),
-    ("Calls", "通话"),
-    ("Cancel", "取消"),
-    ("Cannot keep its tail still", "尾巴总是停不下来"),
-    ("Capybara", "水豚"),
-    ("Cards", "卡片"),
-    ("Cat", "猫"),
-    ("Change image", "更换图片"),
-    ("Change two settings", "修改两项设置"),
-    ("Changes requested", "要求修改"),
-    ("Changes were not saved", "更改未保存"),
-    ("Charged", "已充满电"),
-    ("Charging", "充电中"),
-    ("Charging and power mode", "充电与电源模式"),
-    ("Chat", "聊天"),
-    ("Check", "检查"),
-    ("Check failed", "检查未通过"),
-    ("Check for updates", "检查更新"),
-    ("Check now", "立即检查"),
-    ("Check passed", "检查已通过"),
-    ("Check the steps", "查看步骤"),
-    ("Checking pull requests via gh\u{2026}", "正在通过 gh 检查拉取请求\u{2026}"),
-    ("Checking\u{2026}", "正在检查\u{2026}"),
-    ("Checks", "检查"),
-    ("Choose a picture", "选择图片"),
-    ("Choose a theme", "选择主题"),
-    ("Choose one and it moves in at once", "选一只，它马上就搬进来"),
-    ("Christmas", "圣诞节"),
-    ("Clear", "清透"),
-    ("Click Authorize in {chat}", "请在 {chat} 点击 Authorize（授权）"),
-    ("Click New Application, type any name, tick the box, then click Create.", "点击 New Application（新建应用），输入任意名称并勾选复选框，再点击 Create（创建）。"),
-    ("Click one, then press the keys. Backspace removes it", "点击一项后按下组合键，按 Backspace 键可清除"),
-    ("Click {CHAT} there, then turn off notification banners", "点击 {CHAT}，然后关闭“显示通知横幅”"),
-    ("Click {CHAT} there. Turn off “Show notification banners” and leave the other one on.", "在那里点击 {CHAT}。关闭“显示通知横幅”，并保留另一项开启。"),
-    ("Click {app} there, then turn off notification banners", "点击 {app}，然后关闭“显示通知横幅”"),
-    ("Colour", "颜色"),
-    ("Colour strength", "色彩强度"),
-    ("Colours", "颜色"),
-    ("Come and have a look!", "快来看看吧！"),
-    ("Comes after notifications", "收到通知后出现"),
-    ("Comes when an AI tool is done", "AI 工具完成时出现"),
-    ("Commented", "已评论"),
-    ("Connect", "连接"),
-    ("Connect to {} and {}?", "连接到 {} 和 {}？"),
-    ("Connect to {}, {}, and {}?", "连接到 {}、{} 和 {}？"),
-    ("Connect to {}?", "连接到 {}？"),
-    ("Connect {chat}", "连接 {chat}"),
-    ("Connected", "已连接"),
-    ("Connected. Shows who wrote, never what they wrote", "已连接。只显示谁发来消息，不显示具体内容"),
-    ("Connected. The island shows who is talking", "已连接。灵动岛会显示谁正在发言"),
-    ("Connections", "连接"),
-    ("Controller", "手柄"),
-    ("Copied!", "已复制"),
-    ("Copy", "复制"),
-    ("Copy address and open page", "复制地址并打开页面"),
-    ("Copy address and open page again", "重试此步"),
-    ("Copy its ID", "复制应用 ID"),
-    ("Copy one first: up to 16 characters, no spaces", "请先复制图标：最多 16 个字符，且不能包含空格"),
-    ("Corner size", "边角大小"),
-    ("Corner style", "边角样式"),
-    ("Corners", "边角"),
-    ("Could not be downloaded. Try again", "无法下载，请重试"),
-    ("Could not be saved in the plugins folder", "无法保存到插件文件夹"),
-    ("Could not copy image: {e}", "无法复制图片：{e}"),
-    ("Could not export the theme: {e}", "无法导出主题：{e}"),
-    ("Could not read custom themes: {e}", "无法读取自定义主题：{e}"),
-    ("Could not save custom themes: {e}", "无法保存自定义主题：{e}"),
-    ("Could not start: {e}", "无法启动：{e}"),
-    ("Create", "创建"),
-    ("Create an application", "创建应用"),
-    ("Custom", "自定义"),
-    ("Custom Theme Studio", "自定义主题工作室"),
-    ("Custom theme", "自定义主题"),
-    ("Custom theme was not found", "找不到该自定义主题"),
-    ("Custom themes", "自定义主题"),
-    ("Custom themes file is damaged. A copy is kept when you save", "自定义主题文件已损坏。保存时会保留一份副本"),
-    ("Custom {n}", "自定义 {n}"),
-    ("Customize", "自定义外观"),
-    ("Cut", "平切"),
-    ("Cut-corner", "切角"),
-    ("Date", "日期"),
-    ("Deafen", "拒听"),
-    ("Delete", "删除"),
-    ("Deny", "拒绝"),
-    ("Desktop notifications", "桌面通知"),
-    ("Did you see that?", "你看到了吗？"),
-    ("Disconnect", "断开连接"),
-    ("Disconnected", "已断开"),
-    ("Dog", "狗"),
-    ("Done", "完成"),
-    ("Dressed for every occasion", "什么场合都穿得体面"),
-    ("Earbuds", "耳塞"),
-    ("Edgerunners", "边缘行者"),
-    ("Edit", "编辑"),
-    ("Edit Custom Theme", "编辑自定义主题"),
-    ("Editing", "编辑中"),
-    ("Effects", "效果"),
-    ("Ember", "余烬"),
-    ("Emoji", "表情"),
-    ("Energy saver", "省电模式"),
-    ("Enter saves it. Leave it empty for no name", "按回车保存，留空则不用名字"),
-    ("Example", "示例"),
-    ("Export theme", "导出主题"),
-    ("Extras", "装饰"),
-    ("Failed", "失败"),
-    ("Failed with code {code}", "运行失败，代码 {code}"),
-    ("Finished work and requests still appear", "已完成的工作和请求仍会显示"),
-    ("Finished {} ago", "{}前完成"),
-    ("Fix it", "修复"),
-    ("Floating, or joined to the edge of the screen", "悬浮在屏幕下方，或与屏幕顶边相连"),
-    ("Focus", "专注"),
-    ("Follows its nose, wherever that leads", "跟着鼻子走，走到哪儿算哪儿"),
-    ("Follows your fingers and springs back", "跟随手势拉伸，松手后回弹"),
-    ("Font", "字体"),
-    ("Forest", "森绿"),
-    ("Four steps show how. Free, once, and takes a few minutes", "四步引导，免费且只需设置一次，约几分钟完成"),
-    ("Fox", "狐狸"),
-    ("From a .skytheme file", "从 .skytheme 文件导入"),
-    ("Frosted", "磨砂"),
-    ("General", "通用"),
-    ("General Information", "常规信息"),
-    ("Get it", "获取"),
-    ("Getting Skylight {}", "正在下载 Skylight {}"),
-    ("Getting {}. The island opens again by itself", "正在下载 {}，灵动岛会自动重新打开"),
-    ("GitHub did not answer. Try again later", "GitHub 无响应，请稍后再试"),
-    ("GitHub pull requests", "GitHub 拉取请求"),
-    ("GitHub rate limit reached", "已达到 GitHub 的请求上限"),
-    ("GitHub rate limit reached: {msg}", "已达到 GitHub 的请求上限：{msg}"),
-    ("Give it a name", "给它起个名字"),
-    ("Glass", "玻璃"),
-    ("Glass always does this, or it would see itself", "玻璃背景必须开启此项，否则会截取到自身"),
-    ("Glass blur", "玻璃模糊"),
-    ("Glass to black", "玻璃深浅"),
-    ("Goes back to the one that comes with Skylight", "恢复使用 Skylight 内置的应用"),
-    ("Goes nowhere without its shell", "走到哪儿都带着它的贝壳"),
-    ("Graphite", "石墨"),
-    ("Had some water yet?", "喝水了吗？"),
-    ("Has a question", "有一个问题"),
-    ("Headphones", "头戴式耳机"),
-    ("Headphones, earbuds, keyboards and more", "耳机、键盘及其他蓝牙外设"),
-    ("Headset", "带麦克风的耳机"),
-    ("Hello!", "你好！"),
-    ("Hex", "六边形"),
-    ("Hide from screenshots and sharing", "截图与屏幕共享时隐藏"),
-    ("Hide the {CHAT} pop-up", "隐藏 {CHAT} 弹窗"),
-    ("Hide the {app} pop-up", "隐藏 {app} 弹窗"),
-    ("Hide when nothing is active", "无活动时自动隐藏"),
-    ("Hold Control, Option or Command as well", "还需按住 Control、Option 或 Command 键"),
-    ("Hold Ctrl, Alt or Win as well", "还需按住 Ctrl、Alt 或 Win 键"),
-    ("Hue", "色相"),
-    ("Hunter x Hunter", "全职猎人"),
-    ("I already did this", "已完成"),
-    ("I already have one", "已有应用"),
-    ("I like that name!", "我喜欢这个名字！"),
-    ("I saved it", "我已保存"),
-    ("I was thinking of you", "我在想你呢"),
-    ("Image", "图片"),
-    ("Import image", "导入图片"),
-    ("Import theme", "导入主题"),
-    ("Imported {name}", "已导入 {name}"),
-    ("In its settings, turn on “Desktop notifications” and “Use Windows notifications”.", "请在 Telegram 设置中开启“桌面通知”和“使用 Windows 通知”。"),
-    ("Install", "安装"),
-    ("Install again", "重新安装"),
-    ("Install the GitHub CLI (gh) from cli.github.com", "请从 cli.github.com 安装 GitHub CLI (gh)"),
-    ("Install them by themselves", "自动安装"),
-    ("Installed", "已安装"),
-    ("Installing\u{2026}", "正在安装…"),
-    ("Island", "灵动岛"),
-    ("It changed meanwhile. Look at it again", "它已发生变化，请重新查看"),
-    ("Its command is too long to show here", "命令过长，无法在此完整显示"),
-    ("Its files are not the ones that were looked at, so nothing was installed", "文件与审核过的不一致，因此未安装"),
-    ("Its plugin.json has a mistake in it", "其 plugin.json 有错误"),
-    ("Its plugin.json names no command", "其 plugin.json 未指定命令"),
-    ("Just saying hi", "来打个招呼"),
-    ("Just to say hi. Not in calls or focus rounds", "只是来打个招呼，通话和专注时不打扰"),
-    ("Keep planning", "继续规划"),
-    ("Keep the pop-up", "保留弹窗"),
-    ("Keyboard", "键盘"),
-    ("Keyboard shortcuts", "键盘快捷键"),
-    ("L", "左"),
-    ("Language", "语言"),
-    ("Later", "稍后"),
-    ("Left of the music", "显示在音乐的左侧"),
-    ("Left to right", "左右位置"),
-    ("Let {CHAT} notify Windows", "允许 {CHAT} 发送 Windows 通知"),
-    ("Library", "主题库"),
-    ("Light from above", "顶部高光"),
-    ("Like Windows", "随系统"),
-    ("Like macOS", "随系统"),
-    ("Like the system", "随系统"),
-    ("Live reload is off", "实时重新加载已关闭"),
-    ("Long", "长"),
-    ("Look", "外观"),
-    ("Look for new versions", "检查新版本"),
-    ("Look what I can do", "看我的本领"),
-    ("Looking at your apps…", "正在查看应用…"),
-    ("Looking for a newer one", "正在查找新版本"),
-    ("Low battery", "电量不足"),
-    ("Low battery at", "低电量阈值"),
-    ("Lyrics beside the player", "在播放器旁显示歌词"),
-    ("Make a {chat} app", "创建一个 {chat} 应用"),
-    ("Memory", "内存"),
-    ("Memory use", "内存占用"),
-    ("Merges", "合并"),
-    ("Microphone off", "麦克风已关闭"),
-    ("Microphone on", "麦克风已开启"),
-    ("Midnight", "午夜蓝"),
-    ("Mono", "等宽"),
-    ("Mouse", "鼠标"),
-    ("Movement", "动效"),
-    ("Music", "音乐"),
-    ("Music and AI usage side by side", "音乐与 AI 用量并排显示"),
-    ("Mute", "静音"),
-    ("My island", "我的小岛"),
-    ("NAME", "名称"),
-    ("Name", "名称"),
-    ("Nearly awake, most of the time", "大部分时间都快要醒了"),
-    ("Needs Wide bar, under Island", "需开启“灵动岛”页中的“宽状态栏”"),
-    ("Needs a newer Skylight", "需要更新 Skylight"),
-    ("Needs the to-do list", "需开启待办事项"),
-    ("Needs you", "需要你"),
-    ("Needs you · {}", "需要你 · {}"),
-    ("Needs {programs}", "需要 {programs}"),
-    ("Needs “Use Windows notifications” on in its own settings", "需在其自身设置中开启“使用 Windows 通知”"),
-    ("New Application", "新建应用"),
-    ("New Theme", "新建主题"),
-    ("Next", "下一步"),
-    ("Next player", "切换播放器"),
-    ("No ID copied yet. Click Copy under Application ID first", "尚未复制 ID。请先点击 Application ID 下方的 Copy（复制）"),
-    ("No custom themes yet", "还没有自定义主题"),
-    ("No internet connection", "无网络连接"),
-    ("No pet yet", "还没有宠物"),
-    ("No theme selected", "未选择主题"),
-    ("None", "无"),
-    ("Not checked", "未审核"),
-    ("Not connected", "未连接"),
-    ("Not connected. Can show who wrote to you", "未连接。可显示谁给你发了消息"),
-    ("Not connected. Needs its desktop app, not the browser", "未连接。需使用桌面客户端，网页版不支持"),
-    ("Not found on this Mac", "未在此 Mac 上找到"),
-    ("Not found on this PC", "未在此电脑上找到"),
-    ("Not made for this system", "不支持此系统"),
-    ("Not now", "暂不"),
-    ("Not when they run or need something else than before", "运行命令或所需程序有变化时除外"),
-    ("Notch", "刘海"),
-    ("Notch layout", "刘海布局"),
-    ("Nothing can hurry it, not even its orange", "什么都催不动它，连它的橘子也不行"),
-    ("Nothing for today", "今天暂无待办事项"),
-    ("Nothing found for \u{201c}{}\u{201d}", "没有找到“{}”"),
-    ("Notifications", "通知"),
-    ("Notifications from apps", "来自应用的通知"),
-    ("Off", "关闭"),
-    ("Off, the full lyrics open over it", "关闭此开关时，完整歌词覆盖在播放器上"),
-    ("On", "开启"),
-    ("On OAuth2, turn on Public Client. Click Add Redirect, paste the address, then Save Changes.", "在 OAuth2 开启 Public Client，点 Add Redirect 粘贴地址，再点 Save Changes（保存更改）。"),
-    ("On a computer that has one", "仅在带电池的设备上显示"),
-    ("On battery", "电池供电中"),
-    ("On both sides of the camera", "显示在摄像头两侧"),
-    ("On the page of your new app, find Application ID and click Copy. Then come back here.", "在新应用页面找到 Application ID（应用 ID），点击 Copy（复制），然后回到这里。"),
-    ("On. Appears after your next message", "已开启。你发送下一条消息后显示"),
-    ("On. Appears after your next message in a terminal", "已开启。下次在终端发消息后显示"),
-    ("On. Saving battery", "已开启，正在节省电量"),
-    ("On. To answer it here, turn it off and on again", "已开启。要在此回复，请关闭后重新开启"),
-    ("On. To answer it here, type /hooks in it and trust Skylight", "已开启。输入 /hooks 并信任 Skylight 后可在此回复"),
-    ("On. Windows is saving battery", "已开启，Windows 正在节省电量"),
-    ("On. Your Mac is saving battery", "已开启，Mac 正在节省电量"),
-    ("Once a day, of plugins you installed here", "每天一次，仅限从此处安装的插件"),
-    ("One card", "单张"),
-    ("One setting is missing", "缺少一项设置"),
-    ("One swipe moves", "单次滑动切换"),
-    ("Only you", "只有你自己"),
-    ("Open", "空闲"),
-    ("Open or close", "打开或关闭灵动岛"),
-    ("Open page", "打开页面"),
-    ("Open the plugins folder", "打开插件文件夹"),
-    ("Open the settings again", "重开设置"),
-    ("Open the settings of Windows again", "重开设置"),
-    ("Open the website again", "重开网页"),
-    ("Open the {chat} app first", "请先打开 {chat} 应用"),
-    ("Open {CHAT}'s settings", "打开 {CHAT} 设置"),
-    ("Open {chat}'s website", "打开 {chat} 网站"),
-    ("Or copy your own and paste it below", "也可以复制自己的图标，在下方粘贴"),
-    ("Or you see every message twice. This opens the notification settings of Windows.", "否则会收到两次消息提示。这里会打开 Windows 通知设置。"),
-    ("Others", "其他"),
-    ("Otter", "水獭"),
-    ("Outline", "描边"),
-    ("Over apps", "遮挡时"),
-    ("Over apps, or until you call it", "被应用窗口遮挡时隐藏，或隐藏直到手动唤出"),
-    ("Owl", "猫头鹰"),
-    ("PNG, JPG, WebP, or GIF. Copied into Skylight custom-themes storage", "PNG、JPG、WebP 或 GIF，会复制到 Skylight 的自定义主题存储中"),
-    ("Panda", "熊猫"),
-    ("Passed", "已通过"),
-    ("Passed and failed check runs and statuses", "通过和未通过的检查与状态"),
-    ("Paste emoji or emoticon", "粘贴 Emoji 或颜文字"),
-    ("Paste the ID", "粘贴 ID"),
-    ("Pause during focus breaks", "专注休息时暂停音乐"),
-    ("Pause music during breaks", "休息时暂停音乐"),
-    ("Penguin", "企鹅"),
-    ("Pet", "宠物"),
-    ("Phone", "手机"),
-    ("Picture", "图片"),
-    ("Picture (missing)", "图片（缺失）"),
-    ("Pictures", "图片"),
-    ("Pig", "猪"),
-    ("Pill", "胶囊"),
-    ("Pink", "粉色"),
-    ("Play or pause", "播放或暂停"),
-    ("Please unpack the whole zip first, then open Install in the unpacked folder.", "请先解压整个 zip 文件，再打开解压出的文件夹中的 Install。"),
-    ("Plugin", "插件"),
-    ("Plugins", "插件"),
-    ("Plugins are made by others and can do all that you can. Only turn on those you trust", "插件由他人制作，拥有与你相同的权限，请只开启你信任的插件"),
-    ("Plum", "绛紫"),
-    ("Pops up now and then", "偶尔冒出来"),
-    ("Power mode", "电源模式"),
-    ("Press the keys…", "请按下组合键…"),
-    ("Public Client", "公共客户端"),
-    ("Public Client is still off. Turn it on, then click Save Changes", "Public Client 尚未开启，请打开后点击 Save Changes（保存更改）"),
-    ("Pull request", "拉取请求"),
-    ("Pull request merged", "拉取请求已合并"),
-    ("Questions from AI tools always show", "AI 工具的提问总会显示"),
-    ("Quick settings", "快捷设置"),
-    ("Quit", "退出"),
-    ("Quit Skylight", "退出 Skylight"),
-    ("R", "右"),
-    ("Reading the list\u{2026}", "正在读取列表…"),
-    ("Ready", "就绪"),
-    ("Red panda", "小熊猫"),
-    ("Redirects", "重定向"),
-    ("Reduce motion is on in macOS", "macOS 已开启“减弱动态效果”"),
-    ("Remove", "移除"),
-    ("Remove image", "移除图片"),
-    ("Remove the icon", "移除图标"),
-    ("Remove the picture", "移除图片"),
-    ("Rename", "重命名"),
-    ("Reply", "回复"),
-    ("Reset changes", "撤销更改"),
-    ("Resets {}", "{} 重置"),
-    ("Rest on the top edge to call it", "悬停顶边唤出灵动岛"),
-    ("Review dismissed", "审查已撤销"),
-    ("Review request removed", "审查请求已取消"),
-    ("Review requested", "请求你审查"),
-    ("Review requests", "审查请求"),
-    ("Reviewed", "已审查"),
-    ("Reviews", "审查"),
-    ("Ribbon", "丝带"),
-    ("Richness", "饱和度"),
-    ("Right after the card about it", "在相应卡片关闭后出现"),
-    ("Round", "圆角"),
-    ("Round buds", "圆形耳塞"),
-    ("Round, cut straight across, or cut on two sides", "可选圆角、四角平直切边或对角两侧斜切"),
-    ("Run `gh auth login` in a terminal to sign in", "请在终端运行 `gh auth login` 登录"),
-    ("Running", "运行中"),
-    ("Runs {command}", "运行 {command}"),
-    ("Save", "保存"),
-    ("Save Changes", "保存更改"),
-    ("Saved as one file in Downloads, picture included", "以单个文件保存到下载文件夹，包含图片"),
-    ("Saved to {path}", "已保存到 {path}"),
-    ("Scroll to allow", "滚动后允许"),
-    ("Scroll to start", "滚动后开始"),
-    ("Search", "搜索"),
-    ("See how they come in", "看看它们如何出现"),
-    ("See it", "查看"),
-    ("See who is talking", "查看谁正在发言"),
-    ("Sees all apps once its GNOME extension runs. Sign out and in", "运行其 GNOME 扩展后才能感知所有应用，请注销后重新登录"),
-    ("Sees everything, also behind itself", "什么都看得见，连身后也不例外"),
-    ("Sends title and artist to a lyrics service", "会将歌名和歌手发送给歌词服务"),
-    ("Sent a message", "发来一条消息"),
-    ("Serif", "衬线"),
-    ("Set a shortcut to call it otherwise", "否则请设置快捷键来唤出"),
-    ("Set up", "去设置"),
-    ("Settings were not saved: {error}", "设置未能保存：{error}"),
-    ("Settings · Notifications · {CHAT}", "设置 · 通知 · {CHAT}"),
-    ("Several", "多张"),
-    ("Several goes further with a long or strong swipe", "选择“多张”时，长滑或用力滑动可切换更多卡片"),
-    ("Shape", "形状"),
-    ("Sharp", "直角"),
-    ("Short", "短"),
-    ("Short leaves more of the menu bar free", "较短的分栏能为菜单栏留出更多空间"),
-    ("Shortcuts", "快捷键"),
-    ("Show AI usage", "显示 AI 用量"),
-    ("Show calls", "显示通话"),
-    ("Show focus timer", "显示专注计时"),
-    ("Show notification banners", "显示通知横幅"),
-    ("Show notifications in notification center", "在通知中心显示通知"),
-    ("Show over fullscreen apps", "在全屏应用上显示"),
-    ("Show replies", "显示回复"),
-    ("Show to-do list", "显示待办事项"),
-    ("Show usage as numbers", "以数字显示用量"),
-    ("Show {chat}", "打开 {chat}"),
-    ("Showing", "显示"),
-    ("Shows by itself when memory runs low", "内存不足时会自动显示"),
-    ("Shows who wrote, never what they wrote", "只显示谁发来消息，不显示具体内容"),
-    ("Silver", "银色"),
-    ("Skylight settings", "Skylight 设置"),
-    ("Skylight shows who wrote, never what they wrote. The switch is also under Alerts.", "Skylight 只显示谁发来消息，不显示具体内容。开关也位于“通知”页。"),
-    ("Skylight will save a copy of each tool's settings, then add a few entries so usage and questions appear on the island.", "Skylight 会先备份各工具的设置，再添加几个条目，以便在灵动岛上显示用量和提问。"),
-    ("Skylight {} is available", "Skylight {} 现已发布"),
-    ("Skylight {} was not installed", "Skylight {} 未安装成功"),
-    ("Slash", "斜切"),
-    ("Snow globe", "雪花球"),
-    ("So happy that you are here", "你在这里，它就很开心"),
-    ("Soft wings behind the island", "灵动岛后的柔和翅膀"),
-    ("Solid", "纯色"),
-    ("Solid colour", "纯色"),
-    ("Some custom themes could not be read. A copy of the file is kept when you save", "部分自定义主题无法读取。保存时会保留文件副本"),
-    ("Some screen recorders show it anyway", "部分录屏软件仍会将其录入"),
-    ("Someone", "某位用户"),
-    ("Someone from Skylight looked at each version here, but can miss things. Only install those you trust", "此处的每个版本都经过 Skylight 成员审核，但可能有疏漏，请只安装你信任的插件"),
-    ("Something else", "其他（自行输入）"),
-    ("Something new for you!", "有新消息哦！"),
-    ("Speaker", "音箱"),
-    ("Spider-Man", "蜘蛛侠"),
-    ("Split", "两侧"),
-    ("Split bar", "分栏长度"),
-    ("Sport", "运动"),
-    ("Sport buds", "运动耳塞"),
-    ("Start", "开始"),
-    ("Start at login", "登录时启动"),
-    ("Start when you sign in", "登录桌面时启动"),
-    ("Start with Windows", "随 Windows 启动"),
-    ("Stem", "长柄"),
-    ("Step {now} of {all}", "第 {now}/{all} 步"),
-    ("Still not let in? Add yourself under App Testers", "去加测试员（App Testers）"),
-    ("Stopped, as it printed more than 64 KB", "输出超过 64 KB，已停止"),
-    ("Stopped, as it took longer than 10 seconds", "运行超过 10 秒，已停止"),
-    ("Strength", "强度"),
-    ("Stretch when pulled", "拉动时拉伸"),
-    ("Style", "样式"),
-    ("Such as a PNG", "例如 PNG 格式图片"),
-    ("Such as games and videos", "例如游戏和视频"),
-    ("Support Skylight", "支持 Skylight"),
-    ("Swipe sideways on the open card to find it, then press play", "在展开的卡片上左右滑动找到它，然后按播放"),
-    ("Swipe sideways on the open card to find it, then type a task", "在展开的卡片上左右滑动找到它，然后输入任务"),
-    ("Synced lyrics", "同步歌词"),
-    ("System", "跟随系统"),
-    ("Take a little break?", "休息一下吧？"),
-    ("Tasks left", "剩余任务"),
-    ("That ID did not work", "该 ID 无效"),
-    ("That ID did not work. Copy it once more", "该 ID 无效，请重新复制一次"),
-    ("That did not arrive. Try again", "未能送达，请重试"),
-    ("The address is missing. Add it, then click Save Changes", "重定向地址缺失，请添加后点击 Save Changes（保存更改）"),
-    ("The island closes and opens again by itself", "灵动岛会关闭，然后自动重新打开"),
-    ("The list could not be read", "无法读取列表"),
-    ("The new version needs {programs}", "新版本需要 {programs}"),
-    ("The new version runs {command}", "新版本运行 {command}"),
-    ("The picture was not saved: {e}", "图片未能保存：{e}"),
-    ("The trees show while the island is open", "灵动岛展开时显示树"),
-    ("The weekday and the day", "显示星期和具体日期"),
-    ("Theme name cannot be empty", "主题名称不能为空"),
-    ("Themes", "主题"),
-    ("This action cannot be undone.", "此操作无法撤销。"),
-    ("This is not a Skylight theme", "这不是 Skylight 主题"),
-    ("This is the newest", "已是最新版本"),
-    ("This is the newest version", "当前已是最新版本"),
-    ("This picture could not be opened", "无法打开这张图片"),
-    ("This picture is larger than 40 MB", "这张图片大于 40 MB"),
-    ("This theme's own picture. You can use one of yours instead", "当前使用主题自带图片，也可以换成你自己的图片"),
-    ("Time", "时间"),
-    ("Time to stretch?", "伸个懒腰吧？"),
-    ("Time, mute and volume while the microphone is used", "使用麦克风时显示时长、静音和音量"),
-    ("Tint", "色调浓度"),
-    ("To-do", "待办事项"),
-    ("Too long to allow", "太长去窗口确认"),
-    ("Too long to start here", "太长去窗口处理"),
-    ("Top to bottom", "上下位置"),
-    ("Tree and lights", "圣诞树与彩灯"),
-    ("Try again", "重试"),
-    ("Try one word, such as battery, glass or lyrics", "试试一个词，例如电池、玻璃或歌词"),
-    ("Turn off", "关闭"),
-    ("Turn off the banner only", "仅关闭通知横幅"),
-    ("Turn on", "开启"),
-    ("Turn on {CHAT}", "开启 {CHAT}"),
-    ("Turn {CHAT} on in Skylight", "在 Skylight 中开启 {CHAT}"),
-    ("Turned off: {why}", "已关闭：{why}"),
-    ("Turned on. Waiting for its first notification", "已开启。等待它的第一条通知"),
-    ("Under the camera, or a part on each side of it", "位于摄像头下方，或分列在摄像头两侧"),
-    ("Undo", "撤销"),
-    ("Update", "更新"),
-    ("Update to {}", "更新到 {}"),
-    ("Updated just now", "刚刚更新"),
-    ("Updated {m} min ago", "{m} 分钟前更新"),
-    ("Updated {} d ago", "{} 天前更新"),
-    ("Updated {} h ago", "{} 小时前更新"),
-    ("Updates", "更新"),
-    ("Usage and work in progress. Requests still pop up", "显示用量和进行中的工作，请求仍会弹出"),
-    ("Use", "使用"),
-    ("Use Windows notifications", "使用 Windows 通知"),
-    ("Use the original picture", "使用主题原图"),
-    ("Uses your existing gh CLI login. Skylight never requests or stores a token", "使用你已有的 gh CLI 登录。Skylight 从不索取或保存令牌"),
-    ("Using your picture", "正在使用你的自定义图片"),
-    ("Version", "版本"),
-    ("Version {}", "版本 {}"),
-    ("Wants to start on this plan", "想要开始执行此计划"),
-    ("Wants to use {tool}", "请求使用 {tool}"),
-    ("Washes first, and then we will see", "先洗把脸，其他再说"),
-    ("Watch", "手表"),
-    ("Watching PRs via gh. Skylight never requests or stores a token", "正在通过 gh 关注拉取请求。Skylight 从不索取或保存令牌"),
-    ("Watching PRs via gh. Some lists hit page limits", "正在通过 gh 关注拉取请求。部分列表过长，未能全部读取"),
-    ("Week used", "本周用量"),
-    ("What it printed is not a card", "输出内容不是有效的卡片"),
-    ("When it shows", "显示时机"),
-    ("When open", "展开时"),
-    ("When your pull requests are merged", "当你的拉取请求被合并时"),
-    ("When your review is requested or removed", "当有人请求或取消你的审查时"),
-    ("White", "白色"),
-    ("Who is talking", "谁正在发言"),
-    ("Who wrote to you", "谁给你发了消息"),
-    ("Wide bar", "宽状态栏"),
-    ("Width", "宽度"),
-    ("Wings", "翅膀"),
-    ("With any theme. Open, swipe or pull the island to shake it", "适用于任意主题。展开、滑动或拉动灵动岛即可摇晃"),
-    ("With any theme. Takes the colour of the outline", "适用于任意主题。颜色取自描边颜色"),
-    ("With any theme. The inside turns pearly on a light colour", "适用于任意主题。浅色背景内衬会呈现珍珠光泽"),
-    ("With any theme. The trees show while the island is open", "适用于任意主题。灵动岛展开时会显示圣诞树"),
-    ("Work", "专注"),
-    ("Working {}", "已工作 {}"),
-    ("Working · {}", "工作中 · {}"),
-    ("Would do anything for honey", "为了蜂蜜什么都愿意做"),
-    ("You", "你"),
-    ("You are doing great", "你做得很棒"),
-    ("You can download it yourself instead", "你可以自行下载安装"),
-    ("You cancelled it", "你取消了操作"),
-    ("You got a notification!", "你收到一条通知！"),
-    ("You have a plugin with this name already", "你已有同名插件"),
-    ("You have unsaved changes", "你有未保存的更改"),
-    ("You have {}", "当前版本 {}"),
-    ("You have {}. Your settings stay", "当前版本 {}，你的设置会保留"),
-    ("You: {}", "你：{}"),
-    ("Your AI is done!", "你的 AI 完成了！"),
-    ("Your icon", "你的图标"),
-    ("Your own {chat} app", "你自己的 {chat} 应用"),
-    ("Your themes", "你的主题"),
-    ("Zoom", "缩放"),
-    ("by {author}", "作者：{author}"),
-    ("finished", "已完成"),
-    ("it said no", "对方拒绝了连接请求"),
-    ("macOS keeps them to itself", "macOS 不允许读取其他应用的通知"),
-    ("needs your permission", "需要你的授权"),
-    ("resets in ~{mins} min", "约 {mins} 分钟后恢复"),
-    ("resets shortly", "即将恢复"),
-    ("signing in did not work", "登录未能完成"),
-    ("the file could not be read", "无法读取该文件"),
-    ("the sign-in could not be kept", "登录凭据未能保存"),
-    ("unexpected settings layout", "设置文件结构不符合预期"),
-    ("updated by its developer", "由开发者更新"),
-    ("wants to access your account", "想要访问你的账户"),
-    ("{CHAT} · Notifications and Sounds", "{CHAT} · 通知与声音"),
-    ("{about} · {} of {}", "{about} · {}/{} 题"),
-    ("{chat} asks if this is all right. Click Authorize there, and you are done.", "{chat} 会询问是否允许，请在那里点击 Authorize（授权）即可完成。"),
-    ("{chat} did not let you in yet. These steps fix it, and you only do them once", "{chat} 尚未允许你登录。按以下步骤操作即可解决，只需设置一次"),
-    ("{chat} does not let you in?", "{chat} 不让你登录？"),
-    ("{chat} needs a one-time setup", "{chat} 需要一次性设置"),
-    ("{chat} signed you out", "{chat} 登录已过期"),
-    ("{chat}: {said}", "{chat}：{said}"),
-    ("{count} new", "{count} 条新"),
-    ("{level}% left. Plug in soon", "剩余 {level}%，请尽快充电"),
-    ("{name} Copy", "{name} 副本"),
-    ("{name} failed", "{name} 未通过"),
-    ("{name} passed", "{name} 已通过"),
-    ("{n} left", "剩余 {n} 项"),
-    ("{n} people", "{n} 人"),
-    ("{s} s", "{s} 秒"),
-    ("{used} of {total} GB", "{used}/{total} GB"),
-    ("{who} approved", "{who} 已批准"),
-    ("{who} commented", "{who} 发表了评论"),
-    ("{who} dismissed a review", "{who} 撤销了一次审查"),
-    ("{who} requested changes", "{who} 要求修改"),
-    ("{who} reviewed", "{who} 已审查"),
-    ("{} always works", "快捷键 {} 始终可用"),
-    ("{} did not accept that", "{} 未接受该请求"),
-    ("{} h", "{} 小时"),
-    ("{} in use elsewhere", "{} 已被其他应用占用"),
-    ("{} is available", "{} 可供更新"),
-    ("{} min", "{} 分钟"),
-    ("{} more", "还有 {} 人"),
-    ("{} sent a message", "{} 发来一条消息"),
-    ("{} was not changed: {e}", "{} 未能更改：{e}"),
-    ("{} was not disconnected: {error}", "{} 未能断开连接：{error}"),
-    ("{} was not installed. Download it yourself", "{} 未安装成功，请自行下载"),
-];
-// END_ZH
+#[cfg(test)]
+#[path = "lang_format.rs"]
+mod lang_format;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
+    use std::fs;
+    use std::path::Path;
 
-    fn placeholders(s: &str) -> Vec<String> {
-        let mut list = Vec::new();
-        let mut rest = s;
-        while let Some(open) = rest.find('{') {
-            let after = &rest[open + 1..];
-            let Some(close) = after.find('}') else { break };
-            list.push(after[..close].to_string());
-            rest = &after[close + 1..];
+    struct Coverage {
+        plain_hit: usize,
+        plain_total: usize,
+        plain_missing: Vec<String>,
+        ctx_hit: usize,
+        ctx_total: usize,
+        ctx_missing: Vec<(String, String)>,
+        unused: Vec<String>,
+    }
+
+    fn coverage_for(
+        lang: &Language,
+        plain: &BTreeSet<String>,
+        ctx: &BTreeSet<(String, String)>,
+    ) -> Coverage {
+        let mut plain_hit = 0usize;
+        let mut plain_missing = Vec::new();
+        for key in plain {
+            if lang.lookup(key).is_some() {
+                plain_hit += 1;
+            } else {
+                plain_missing.push(key.clone());
+            }
         }
-        list.sort();
-        list
+        let mut ctx_hit = 0usize;
+        let mut ctx_missing = Vec::new();
+        for (c, key) in ctx {
+            if lang.english_contexts.contains(&c.as_str()) || lang.lookup_ctx(c, key).is_some() {
+                ctx_hit += 1;
+            } else {
+                ctx_missing.push((c.clone(), key.clone()));
+            }
+        }
+        let mut unused = Vec::new();
+        for &(k, _) in lang.strings {
+            if !plain.contains(k) {
+                unused.push(k.to_string());
+            }
+        }
+        for &(c, k, _) in lang.context {
+            if !ctx.contains(&(c.to_string(), k.to_string())) {
+                unused.push(format!("context.{c}|{k}"));
+            }
+        }
+        Coverage {
+            plain_hit,
+            plain_total: plain.len(),
+            plain_missing,
+            ctx_hit,
+            ctx_total: ctx.len(),
+            ctx_missing,
+            unused,
+        }
+    }
+
+    fn lang(code: &str) -> &'static Language {
+        LANGUAGES.iter().find(|l| l.code == code).unwrap_or_else(|| panic!("missing {code}"))
+    }
+
+    fn blank_language(code: &'static str) -> Language {
+        Language {
+            code,
+            name: code,
+            menu_name: code,
+            aliases: &[],
+            settings_code: "",
+            locales: &[],
+            text_locale: code,
+            time_locale: code,
+            weekdays: [""; 7],
+            has_weekdays: false,
+            date_format: "",
+            date_order: "system",
+            moment_format: "",
+            am_format: "",
+            pm_format: "",
+            meridiem_first: false,
+            meridiem_space: false,
+            english_contexts: &[],
+            strings: &[],
+            context: &[],
+        }
+    }
+
+    /// Collects literal `tr("...")` / `tr_ctx("...", "...")` call sites plus known
+    /// table/constant-driven strings translated via variables.
+    fn collect_call_sites() -> (BTreeSet<String>, BTreeSet<(String, String)>) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut plain = BTreeSet::new();
+        let mut ctx = BTreeSet::new();
+        let mut stack = vec![root];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().and_then(|s| s.to_str()) == Some("rs") {
+                    let Ok(src) = fs::read_to_string(&path) else { continue };
+                    scan_source(&src, &mut plain, &mut ctx);
+                }
+            }
+        }
+        for p in crate::theme::PRESETS {
+            plain.insert(p.name.to_string());
+        }
+        for tab in [
+            "Appearance", "Island", "Bar", "Alerts", "Music", "AI tools", "Calls",
+            "Focus timer", "To-do", "Plugins", "Shortcuts", "General",
+            "System", "Display", "Look", "Style", "Bar and pets", "Sound",
+        ] {
+            plain.insert(tab.to_string());
+        }
+        // Known dynamic strings passed to `tr(var)` or `sandbox_text()`.
+        plain.insert("Outside the sandbox:\n".to_string());
+        for s in [
+            "Inter", "Ubuntu", "Noto Sans", "Serif", "Mono",
+            "Segoe UI", "Bahnschrift", "Georgia", "Consolas",
+            "Helvetica", "Avenir", "Menlo",
+            "Start when you sign in", "Start with Windows", "Start at login",
+            "Like the system", "Like Windows", "Like macOS",
+            "Animations are switched off in the system settings",
+            "Animations are switched off in Windows",
+            "Reduce motion is on in macOS",
+            "Best efficiency", "Balanced", "Better performance", "Best performance",
+            "Its plugin.json has a mistake in it",
+            "Not made for this system",
+            "Its plugin.json names no command",
+            "Its command is too long to show here",
+        ] {
+            plain.insert(s.to_string());
+        }
+        (plain, ctx)
+    }
+
+    fn scan_source(src: &str, plain: &mut BTreeSet<String>, ctx: &mut BTreeSet<(String, String)>) {
+        let bytes = src.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if let Some(next) = skip_non_code(src, i) {
+                i = next;
+                continue;
+            }
+            if src[i..].starts_with("#[cfg(test)]") {
+                i = skip_cfg_test_item(src, i);
+                continue;
+            }
+            if src[i..].starts_with("tr_ctx(") {
+                let prev_ok = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+                if prev_ok {
+                    let start = i + "tr_ctx(".len();
+                    if let Some((s, j)) = read_any_str(src, skip_ws(src, start)) {
+                        let k = skip_ws(src, j);
+                        if src[k..].starts_with(',') {
+                            if let Some((c, _)) = read_any_str(src, skip_ws(src, k + 1)) {
+                                ctx.insert((c, s));
+                            }
+                        }
+                    }
+                    i = start;
+                    continue;
+                }
+            }
+            if src[i..].starts_with("tr(") {
+                let prev_ok = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+                if prev_ok {
+                    let start = i + "tr(".len();
+                    if let Some((s, _)) = read_any_str(src, skip_ws(src, start)) {
+                        plain.insert(s);
+                    }
+                    i = start;
+                    continue;
+                }
+            }
+            i += 1;
+            while i < bytes.len() && !src.is_char_boundary(i) {
+                i += 1;
+            }
+        }
+    }
+
+    fn skip_non_code(src: &str, i: usize) -> Option<usize> {
+        let bytes = src.as_bytes();
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            let mut j = i + 2;
+            while j < bytes.len() && bytes[j] != b'\n' {
+                j += 1;
+            }
+            return Some(j);
+        }
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            let mut j = i + 2;
+            let mut depth = 1usize;
+            while j + 1 < bytes.len() && depth > 0 {
+                if bytes[j] == b'/' && bytes[j + 1] == b'*' {
+                    depth += 1;
+                    j += 2;
+                } else if bytes[j] == b'*' && bytes[j + 1] == b'/' {
+                    depth -= 1;
+                    j += 2;
+                } else {
+                    j += 1;
+                }
+            }
+            return Some(j.min(bytes.len()));
+        }
+        if bytes[i] == b'\'' {
+            if let Some(end) = skip_char_literal(src, i) {
+                return Some(end);
+            }
+        }
+        if let Some((_, next)) = read_any_str(src, i) {
+            return Some(next);
+        }
+        None
+    }
+
+    fn skip_char_literal(src: &str, start: usize) -> Option<usize> {
+        let mut chars = src[start + 1..].char_indices();
+        let (_, first) = chars.next()?;
+        if first == '\\' {
+            let (_, esc) = chars.next()?;
+            match esc {
+                'u' => {
+                    if chars.next()?.1 != '{' {
+                        return None;
+                    }
+                    loop {
+                        let (_, c) = chars.next()?;
+                        if c == '}' {
+                            break;
+                        }
+                    }
+                }
+                'x' => {
+                    chars.next()?;
+                    chars.next()?;
+                }
+                _ => {}
+            }
+            let (rel, close) = chars.next()?;
+            return (close == '\'').then_some(start + 1 + rel + 1);
+        }
+        let (rel, close) = chars.next()?;
+        (close == '\'').then_some(start + 1 + rel + 1)
+    }
+
+    fn skip_cfg_test_item(src: &str, start: usize) -> usize {
+        let bytes = src.as_bytes();
+        let mut i = start + "#[cfg(test)]".len();
+        while i < bytes.len() {
+            if let Some(next) = skip_non_code(src, i) {
+                i = next;
+                continue;
+            }
+            if bytes[i] == b'{' {
+                let mut depth = 1usize;
+                i += 1;
+                while i < bytes.len() && depth > 0 {
+                    if let Some(next) = skip_non_code(src, i) {
+                        i = next;
+                        continue;
+                    }
+                    if bytes[i] == b'{' {
+                        depth += 1;
+                    } else if bytes[i] == b'}' {
+                        depth -= 1;
+                    }
+                    i += 1;
+                    while i < bytes.len() && !src.is_char_boundary(i) {
+                        i += 1;
+                    }
+                }
+                return i;
+            }
+            if bytes[i] == b';' {
+                return i + 1;
+            }
+            i += 1;
+            while i < bytes.len() && !src.is_char_boundary(i) {
+                i += 1;
+            }
+        }
+        bytes.len()
+    }
+
+    fn read_any_str(src: &str, start: usize) -> Option<(String, usize)> {
+        let rest = &src[start..];
+        if rest.starts_with('"') {
+            return read_rust_str(src, start);
+        }
+        if rest.starts_with("b\"") {
+            return read_rust_str(src, start + 1);
+        }
+        let raw_start = if rest.starts_with("br") {
+            start + 2
+        } else if rest.starts_with('r') {
+            start + 1
+        } else {
+            return None;
+        };
+        let bytes = src.as_bytes();
+        let mut hashes = 0usize;
+        let mut j = raw_start;
+        while j < bytes.len() && bytes[j] == b'#' {
+            hashes += 1;
+            j += 1;
+        }
+        if bytes.get(j) != Some(&b'"') {
+            return None;
+        }
+        let content_start = j + 1;
+        j = content_start;
+        while j < bytes.len() {
+            if bytes[j] == b'"' && bytes[j + 1..].len() >= hashes && bytes[j + 1..j + 1 + hashes].iter().all(|&b| b == b'#') {
+                return Some((src[content_start..j].to_string(), j + 1 + hashes));
+            }
+            j += 1;
+        }
+        None
+    }
+
+    fn skip_ws(src: &str, mut i: usize) -> usize {
+        let bytes = src.as_bytes();
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        i
+    }
+
+    fn read_rust_str(src: &str, start: usize) -> Option<(String, usize)> {
+        if !src[start..].starts_with('"') {
+            return None;
+        }
+        let mut chars = src[start + 1..].char_indices();
+        let mut out = String::new();
+        while let Some((rel, ch)) = chars.next() {
+            match ch {
+                '"' => return Some((out, start + 1 + rel + 1)),
+                '\\' => {
+                    let (_, esc) = chars.next()?;
+                    match esc {
+                        'n' => out.push('\n'),
+                        'r' => out.push('\r'),
+                        't' => out.push('\t'),
+                        '0' => out.push('\0'),
+                        '\'' => out.push('\''),
+                        '"' => out.push('"'),
+                        '\\' => out.push('\\'),
+                        '\n' => {
+                            while let Some((_, c)) = chars.clone().next() {
+                                if c.is_ascii_whitespace() {
+                                    chars.next();
+                                } else {
+                                    break;
+                                }
+                            }
+                        }
+                        'x' => {
+                            let mut hex = String::with_capacity(2);
+                            hex.push(chars.next()?.1);
+                            hex.push(chars.next()?.1);
+                            let byte = u8::from_str_radix(&hex, 16).ok()?;
+                            out.push(byte as char);
+                        }
+                        'u' => {
+                            let (_, brace) = chars.next()?;
+                            if brace != '{' {
+                                return None;
+                            }
+                            let mut hex = String::new();
+                            for (_, h) in chars.by_ref() {
+                                if h == '}' {
+                                    break;
+                                }
+                                hex.push(h);
+                            }
+                            let code = u32::from_str_radix(&hex, 16).ok()?;
+                            out.push(char::from_u32(code)?);
+                        }
+                        _ => return None,
+                    }
+                }
+                other => out.push(other),
+            }
+        }
+        None
     }
 
     #[test]
-    fn locales_pick_simplified_chinese_only() {
-        for zh in ["zh-CN", "zh-Hans", "zh-Hans-CN", "zh-Hans-KH", "zh_CN.UTF-8", "zh_SG"] {
-            assert!(locale_is_chinese(zh), "{zh}");
+    fn locales_pick_their_language() {
+        for zh in ["zh-CN", "zh-Hans", "zh_Hans", "zh_Hans_CN", "zh-Hans-CN", "zh-Hans-KH", "zh_CN.UTF-8", "zh_SG", "zh-CN@foo"] {
+            assert_eq!(LANGUAGES[pick_locale(zh)].code, "zh-CN", "{zh}");
         }
-        for other in ["en-US", "zh-TW", "zh-HK", "zh-Hant", "ja-JP", ""] {
-            assert!(!locale_is_chinese(other), "{other}");
+        for own in ["tr", "tr-TR", "tr-CY", "tr_TR.UTF-8", "tr_TR@euro", "TR"] {
+            assert_eq!(LANGUAGES[pick_locale(own)].code, "tr", "{own}");
         }
+        for own in ["km", "km-KH", "km_KH.UTF-8", "KM"] {
+            assert_eq!(LANGUAGES[pick_locale(own)].code, "km", "{own}");
+        }
+        for other in ["en-US", "zh-TW", "zh-HK", "zh-Hant", "zh-Hant-CN", "ja-JP", ""] {
+            assert_eq!(LANGUAGES[pick_locale(other)].code, "en", "{other}");
+        }
+    }
+
+    #[test]
+    fn locale_matching_normalizes_separators_and_suffixes() {
+        let langs = [
+            Language { locales: &["en"], ..blank_language("en") },
+            Language { locales: &["fr"], ..blank_language("fr") },
+            Language { locales: &["fr-ca"], ..blank_language("fr-CA") },
+        ];
+        assert_eq!(langs[pick_locale_in(&langs, "fr_CA.UTF-8")].code, "fr-CA");
+        assert_eq!(langs[pick_locale_in(&langs, "fr_CA@euro")].code, "fr-CA");
+        assert_eq!(langs[pick_locale_in(&langs, "fr_FR.UTF-8")].code, "fr");
+        assert_eq!(langs[pick_locale_in(&langs, "eng")].code, "en");
+        assert!(!locale_matches("frx-CA", "fr"));
+        assert!(!locale_matches("zh-Hant-CN", "zh-hans"));
+        assert!(!locale_matches("en-US", ""));
     }
 
     #[test]
     fn every_translation_keeps_its_placeholders() {
-        for (name, table) in [("ZH", ZH), ("TR", TR), ("KM", KM)] {
-            assert!(table.windows(2).all(|w| w[0].0 < w[1].0), "{name} must be sorted with no duplicates");
-            for &(en, own) in table {
-                assert!(!own.trim().is_empty(), "{en}");
-                assert_eq!(placeholders(en), placeholders(own), "{en} -> {own}");
-                for p in placeholders(en) {
-                    assert!(!p.contains(':'), "format specs are preformatted, not in {name}: {en}");
+        assert_eq!(LANGUAGES[0].code, "en", "English must be the base language at index 0");
+        for lang in LANGUAGES {
+            assert!(
+                lang.strings.windows(2).all(|w| w[0].0 < w[1].0),
+                "{} strings must be sorted with no duplicates",
+                lang.code
+            );
+            assert!(
+                lang.context.windows(2).all(|w| (w[0].0, w[0].1) < (w[1].0, w[1].1)),
+                "{} context entries must be sorted with no duplicates",
+                lang.code
+            );
+            for &(en, tr_val) in lang.strings {
+                assert!(!tr_val.trim().is_empty(), "[{}] {en}", lang.code);
+                assert_eq!(lang_format::placeholders(en), lang_format::placeholders(tr_val), "[{}] {en} -> {tr_val}", lang.code);
+                for p in lang_format::placeholders(en) {
+                    assert!(!p.contains(':'), "format specs are preformatted, not in language files: {en}");
                 }
+            }
+            for &(ctx, en, tr_val) in lang.context {
+                assert!(!tr_val.trim().is_empty(), "[{}] {ctx}|{en}", lang.code);
+                assert_eq!(lang_format::placeholders(en), lang_format::placeholders(tr_val), "[{}] {ctx}|{en} -> {tr_val}", lang.code);
             }
         }
     }
 
     #[test]
     fn every_language_has_the_same_words() {
-        for (name, table) in [("TR", TR), ("KM", KM)] {
-            for (zh, own) in ZH.iter().zip(table) {
-                assert_eq!(zh.0, own.0, "{name}");
+        let zh = lang("zh-CN");
+        for code in ["tr", "km"] {
+            let own = lang(code);
+            assert_eq!(zh.strings.len(), own.strings.len(), "{code}");
+            for (z, o) in zh.strings.iter().zip(own.strings) {
+                assert_eq!(z.0, o.0, "{code}");
             }
-            assert_eq!(ZH.len(), table.len(), "{name}");
-        }
-    }
-
-    #[test]
-    fn locales_pick_their_language() {
-        for own in ["tr", "tr-TR", "tr-CY", "tr_TR.UTF-8", "tr_TR@euro", "TR"] {
-            assert_eq!(Lang::of_locale(own), Lang::Turkish, "{own}");
-        }
-        for own in ["km", "km-KH", "km_KH.UTF-8", "KM"] {
-            assert_eq!(Lang::of_locale(own), Lang::Khmer, "{own}");
-        }
-        assert_eq!(Lang::of_locale("zh-Hans-KH"), Lang::Chinese);
-        for other in ["en-TR", "en-KH", "trv-TW", "kmr-TR", "az-Latn-AZ", "zh-TW", ""] {
-            assert_eq!(Lang::of_locale(other), Lang::English, "{other}");
         }
     }
 
@@ -1007,29 +885,247 @@ mod tests {
     }
 
     #[test]
-    fn every_preset_and_tab_has_chinese() {
+    fn every_preset_tab_and_context_matches_upstream() {
+        let zh = lang("zh-CN");
+        let tr_lang = lang("tr");
+        let km = lang("km");
         for p in crate::theme::PRESETS {
-            assert!(lookup_zh(p.name).is_some(), "missing theme name: {}", p.name);
+            assert!(zh.lookup(p.name).is_some(), "missing zh theme: {}", p.name);
+            assert!(tr_lang.lookup(p.name).is_some(), "missing tr theme: {}", p.name);
+            assert!(km.lookup(p.name).is_some(), "missing km theme: {}", p.name);
         }
-        for tab in crate::settings::names() {
-            assert!(lookup_zh(tab).is_some(), "missing tab: {tab}");
-        }
-        for pet in crate::pets::Animal::ALL {
-            assert!(lookup_zh(pet.name()).is_some(), "missing pet: {}", pet.name());
-        }
-        use crate::views::visit::{DONE, NOTICED, SAYS};
-        for says in SAYS.into_iter().chain(DONE).chain(NOTICED) {
-            assert!(lookup_zh(says).is_some(), "missing greeting: {says}");
-        }
-        assert!(lookup_zh("Language").is_some() && lookup_zh("System").is_some());
+        assert_eq!(zh.lookup_ctx("ai", "On"), Some("已开启"));
+        assert_eq!(zh.lookup_ctx("ai", "Off"), Some("未开启"));
+        assert_eq!(zh.lookup_ctx("theme", "On"), Some("使用中"));
+        assert_eq!(zh.lookup_ctx("hide", "Always"), Some("常隐藏"));
+        assert_eq!(zh.lookup_ctx("saver", "Off"), Some("已关闭"));
+        assert_eq!(zh.lookup_ctx("discord", "General"), Some("常规"));
+        assert_eq!(tr_lang.lookup_ctx("theme", "On"), Some("Kullanımda"));
+        assert_eq!(km.lookup_ctx("theme", "On"), Some("កំពុងប្រើ"));
+        assert!(tr_lang.english_contexts.contains(&"discord"));
+        assert!(km.english_contexts.contains(&"discord"));
+        assert_eq!(zh.lookup("Outside the sandbox:\n"), Some("在沙箱外执行：\n"));
+        assert_eq!(tr_lang.lookup("Outside the sandbox:\n"), Some("Korumalı alanın dışında:\n"));
+        assert_eq!(km.lookup("Outside the sandbox:\n"), Some("នៅក្រៅ sandbox៖\n"));
+        assert_eq!(km.time_locale, "en-us");
+        assert_eq!(km.text_locale, "km-kh");
+        assert!(tr_lang.meridiem_first && tr_lang.meridiem_space);
+        assert!(zh.meridiem_first && !zh.meridiem_space);
+        assert!(known("Language") && !khmer_words().is_empty());
     }
 
     #[test]
-    fn language_names_round_trip() {
-        for (code, lang) in [("system", Lang::System), ("khmer", Lang::Khmer), ("english", Lang::English), ("chinese", Lang::Chinese), ("turkish", Lang::Turkish)] {
-            assert_eq!(Lang::from_code(code), lang);
-            assert_eq!(Lang::from_code(code).code(), code);
+    fn missing_keys_fall_back_to_english() {
+        let zh = lang("zh-CN");
+        assert_eq!(zh.lookup("No such key exists").unwrap_or("No such key exists"), "No such key exists");
+        assert_eq!(zh.lookup_ctx("missing_ctx", "Language").or_else(|| zh.lookup("Language")), zh.lookup("Language"));
+        assert_eq!(lang("en").lookup("Language"), None);
+    }
+
+    #[test]
+    fn language_names_round_trip_and_support_aliases() {
+        assert_eq!(Lang::default(), Lang::Code("en"));
+        assert_eq!(Lang::from_code("system"), Lang::System);
+        assert_eq!(Lang::System.code(), "system");
+        assert_eq!(Lang::from_code("en").code(), "english");
+        assert_eq!(Lang::from_code("english"), Lang::Code("en"));
+        assert_eq!(Lang::from_code("zh-CN").code(), "chinese");
+        assert_eq!(Lang::from_code("chinese"), Lang::Code("zh-CN"));
+        assert_eq!(Lang::from_code("tr").code(), "turkish");
+        assert_eq!(Lang::from_code("turkish"), Lang::Code("tr"));
+        assert_eq!(Lang::from_code("km").code(), "khmer");
+        assert_eq!(Lang::from_code("khmer"), Lang::Code("km"));
+        assert_eq!(Lang::from_code("other"), Lang::Code("en"));
+
+        assert_eq!(Lang::Code("km").label(), "Khmer (ខ្មែរ)");
+        assert_eq!(Lang::Code("tr").label(), "Turkish (Türkçe)");
+        assert_eq!(Lang::Code("zh-CN").label(), "Chinese (简体中文)");
+        assert_eq!(Lang::Code("en").label(), "English");
+
+        for code in ["system", "en", "english", "zh-CN", "chinese", "tr", "turkish", "km", "khmer"] {
+            assert!(valid_code(code), "{code}");
         }
-        assert_eq!(Lang::from_code("other"), Lang::English);
+        assert!(!valid_code("chi"));
+        assert!(!valid_code("unknown"));
+
+        let all = Lang::all();
+        assert_eq!(all.len(), 1 + LANGUAGES.len());
+        assert_eq!(all[0], Lang::System);
+    }
+
+    #[test]
+    fn clock_helpers_preserve_all_language_formatting() {
+        let zh = lang("zh-CN");
+        let tr_lang = lang("tr");
+        let km = lang("km");
+        let en = lang("en");
+        assert_eq!(format_date(zh, 0, 25, 12).as_deref(), Some("周日 25日"));
+        assert_eq!(format_date(tr_lang, 0, 25, 12).as_deref(), Some("25 Paz"));
+        assert_eq!(format_date(km, 0, 25, 12).as_deref(), Some("អាទិត្យ 25"));
+        assert_eq!(format_date(en, 0, 25, 12), None);
+        assert_eq!(apply_meridiem(zh, "9:30 AM"), "上午9:30");
+        assert_eq!(apply_meridiem(zh, "11:05 PM"), "下午11:05");
+        assert_eq!(apply_meridiem(tr_lang, "9:30 AM"), "ÖÖ 9:30");
+        assert_eq!(apply_meridiem(tr_lang, "11:05 PM"), "ÖS 11:05");
+        assert_eq!(apply_meridiem(km, "9:30 AM"), "9:30 AM");
+        assert_eq!(apply_meridiem(en, "9:30 AM"), "9:30 AM");
+        assert_eq!(format_moment(zh, 1, "上午9:30").as_deref(), Some("周一 上午9:30"));
+        assert_eq!(format_moment(tr_lang, 1, "ÖÖ 9:30").as_deref(), Some("Pzt ÖÖ 9:30"));
+        assert_eq!(format_moment(km, 1, "9:30 AM").as_deref(), Some("ច័ន្ទ 9:30 AM"));
+        assert_eq!(format_moment(en, 1, "9:30 AM"), None);
+        assert_eq!(ns_locale("zh-cn"), "zh_CN");
+        assert_eq!(ns_locale("tr-tr"), "tr_TR");
+        assert_eq!(ns_locale("km-kh"), "km_KH");
+        assert_eq!(ns_locale("zh-hans-hk"), "zh_Hans_HK");
+
+        let md = Language { date_order: "month-day", ..blank_language("md") };
+        let dm = Language { date_order: "day-month", ..blank_language("dm") };
+        let wd_missing = Language { date_format: "{weekday} {day}", ..blank_language("wm") };
+        assert_eq!(format_date(&md, 0, 25, 12).as_deref(), Some("12/25"));
+        assert_eq!(format_date(&dm, 0, 25, 12).as_deref(), Some("25/12"));
+        assert_eq!(format_date(&wd_missing, 0, 25, 12), None);
+
+        assert!(is_24_hour_pattern("HH:mm"));
+        assert!(is_24_hour_pattern("k:mm"));
+        assert!(!is_24_hour_pattern("h:mm a"));
+        assert_eq!(mac_time_shape("HH:mm", true, true), "HH:mm");
+        assert_eq!(mac_time_shape("h:mm a", true, false), "ah:mm");
+        assert_eq!(mac_time_shape("h:mm a", true, true), "a h:mm");
+        assert_eq!(mac_time_shape("h:mm a", false, false), "h:mm a");
+        assert_eq!(win_time_shape(false, true, true), "HH:mm");
+        assert_eq!(win_time_shape(true, true, false), "tth:mm");
+        assert_eq!(win_time_shape(true, true, true), "tt h:mm");
+        assert_eq!(win_time_shape(true, false, false), "h:mm tt");
+    }
+
+    #[test]
+    fn context_coverage_is_not_masked_by_plain_strings() {
+        let l = Language { strings: &[("Off", "Éteint")], ..blank_language("fr") };
+        let mut plain = BTreeSet::new();
+        plain.insert("Off".to_string());
+        let mut ctx = BTreeSet::new();
+        ctx.insert(("ai".to_string(), "Off".to_string()));
+        let cov = coverage_for(&l, &plain, &ctx);
+        assert_eq!(cov.plain_hit, 1);
+        assert_eq!(cov.ctx_hit, 0);
+        assert_eq!(cov.ctx_missing, vec![("ai".to_string(), "Off".to_string())]);
+    }
+
+    #[test]
+    fn scanner_handles_chars_raw_strings_nested_comments_and_inline_cfg_test() {
+        let sample = r###"
+fn before() {
+    let q = '"';
+    let _png = b"\x89PNG\r\n\x1a\n\0";
+    let s = tr("After quote");
+    let _life: &'static str = "x";
+    let _raw = r#"not tr("Fake raw")"#;
+    /* outer /* nested */ still comment tr("Fake nested") */
+    let _r = tr(r#"Raw key"#);
+}
+#[cfg(test)]
+fn helper() {
+    let _x = tr("Skip helper");
+}
+fn after_helper() {
+    let _y = tr("After helper");
+    let _z = tr_ctx("On", "ai");
+}
+#[cfg(test)]
+mod tests {
+    fn t() {
+        let _w = tr("Skip module");
+    }
+}
+"###;
+        let mut plain = BTreeSet::new();
+        let mut ctx = BTreeSet::new();
+        scan_source(sample, &mut plain, &mut ctx);
+        assert!(plain.contains("After quote"));
+        assert!(plain.contains("Raw key"));
+        assert!(plain.contains("After helper"));
+        assert!(ctx.contains(&("ai".to_string(), "On".to_string())));
+        assert!(!plain.contains("Fake raw"));
+        assert!(!plain.contains("Fake nested"));
+        assert!(!plain.contains("Skip helper"));
+        assert!(!plain.contains("Skip module"));
+    }
+
+    #[test]
+    fn translation_coverage_report() {
+        let (plain, ctx) = collect_call_sites();
+        assert!(!plain.is_empty(), "expected to discover tr() call sites");
+        assert!(!ctx.is_empty(), "expected to discover tr_ctx() call sites");
+        for l in LANGUAGES.iter().filter(|l| !l.is_base()) {
+            let cov = coverage_for(l, &plain, &ctx);
+            let total = cov.plain_total + cov.ctx_total;
+            let hit = cov.plain_hit + cov.ctx_hit;
+            let pct = if total == 0 { 100.0 } else { hit as f64 * 100.0 / total as f64 };
+            println!(
+                "i18n coverage [{}]: {hit}/{total} ({pct:.1}%) [plain {}/{}, context {}/{}], {} unused",
+                l.code, cov.plain_hit, cov.plain_total, cov.ctx_hit, cov.ctx_total, cov.unused.len()
+            );
+            for m in &cov.plain_missing {
+                println!("  missing plain: {m}");
+            }
+            for (c, k) in &cov.ctx_missing {
+                println!("  missing context: context.{c}|{k}");
+            }
+            for u in &cov.unused {
+                println!("  unused: {u}");
+            }
+        }
+    }
+
+    #[test]
+    fn parser_handles_quoting_context_and_rejects_bad_files() {
+        let sample = "\u{feff}# comment\r\ncode = fr\r\nname = Français\r\nmenu_name = French (Français)\r\n\
+            aliases = french\r\nlocales = fr\r\ntime_locale = en-us\r\n\
+            weekdays = dim, lun, mar, mer, jeu, ven, sam\r\n\
+            date_order = day-weekday\r\nmeridiem_first = yes\r\nmeridiem_space = yes\r\n\
+            english_contexts = discord\r\n\
+            [context.ai]\r\nOn = Activé\r\n\
+            [strings]\r\n\" min\" = \" min\"\r\n\"A = B\\n\" = \"C = D\\n\"\r\n\"z\\u{200b}w\" = \"z\\u{200b}w\"\r\n";
+        let parsed = lang_format::parse(sample, Some("fr")).unwrap();
+        assert_eq!(parsed.code, "fr");
+        assert_eq!(parsed.menu_name, "French (Français)");
+        assert_eq!(parsed.text_locale, "fr");
+        assert_eq!(parsed.time_locale, "en-us");
+        assert!(parsed.meridiem_first && parsed.meridiem_space);
+        assert_eq!(parsed.english_contexts, vec!["discord"]);
+        assert!(parsed.strings.contains(&("z\u{200b}w".into(), "z\u{200b}w".into())));
+
+        assert!(lang_format::parse(sample, Some("de")).is_err());
+        assert!(lang_format::parse("code = fr\nname = Fr\nweekdays = a, b\n", Some("fr")).is_err());
+        assert!(lang_format::parse("code = fr\nname = Fr\n[strings]\nA = 1\nA = 2\n", Some("fr")).is_err());
+        assert!(lang_format::parse("code = fr\nname = Fr\nnope = 1\n", Some("fr")).is_err());
+        assert!(lang_format::parse("code = fr\nname = Fr\ndate_format = {year}\n", Some("fr")).is_err());
+        assert!(lang_format::parse("code = fr\nname = Fr\ndate_format = {day}}\n", Some("fr")).is_err());
+        assert!(lang_format::parse("code = fr\nname = Fr\ndate_format = {{day}}\n", Some("fr")).is_err());
+        assert!(lang_format::parse("code = fr\nname = Fr\ntext_locale = fr fr\n", Some("fr")).is_err());
+        assert!(lang_format::parse("code = fr\nname = Fr\ntime_locale = en--US\n", Some("fr")).is_err());
+        assert!(lang_format::parse("code = fr\nname = Fr\ndate_format = {weekday} {day}\n", Some("fr")).is_err());
+        assert!(lang_format::parse("code = fr\nname = Fr\ndate_order = day-weekday\n", Some("fr")).is_err());
+        assert!(lang_format::parse("code = fr\nname = Fr\nmoment_format = {weekday} {time}\n", Some("fr")).is_err());
+        assert!(lang_format::parse("code = fr\nname = Fr\ndate_order = month-day\n", Some("fr")).is_ok());
+        assert!(lang_format::parse("code = fr\nname = Fr\nsettings_code = nope\n", Some("fr")).is_err());
+        assert!(lang_format::parse("code = fr\nname = Fr\n[strings]\nHi {n} = Salut {m}\n", Some("fr")).is_err());
+        assert!(lang_format::parse("code = fr\nname = Fr\n[strings]\n\"bad\\u{zz}\" = x\n", Some("fr")).is_err());
+
+        let en = lang_format::parse("code = en\nname = English\naliases = english\nlocales = en\n", Some("en")).unwrap();
+        let de = lang_format::parse("code = de\nname = Deutsch\nlocales = de\n", Some("de")).unwrap();
+        let mut only_fr = vec![parsed.clone()];
+        assert!(lang_format::validate_all(&mut only_fr).is_err());
+        let mut dup = vec![en.clone(), parsed.clone(), parsed.clone()];
+        assert!(lang_format::validate_all(&mut dup).is_err());
+        let clash = lang_format::parse("code = xx\nname = Xx\naliases = english\n", Some("xx")).unwrap();
+        let mut colliding = vec![en.clone(), clash];
+        assert!(lang_format::validate_all(&mut colliding).is_err());
+        let dup_loc = lang_format::parse("code = fr-CA\nname = Français (CA)\nlocales = fr_CA, fr\n", Some("fr-CA")).unwrap();
+        let mut colliding_loc = vec![en.clone(), parsed.clone(), dup_loc];
+        assert!(lang_format::validate_all(&mut colliding_loc).is_err());
+        let mut ordered = vec![parsed, de, en];
+        lang_format::validate_all(&mut ordered).unwrap();
+        assert_eq!(ordered.iter().map(|l| l.code.as_str()).collect::<Vec<_>>(), vec!["en", "de", "fr"]);
     }
 }

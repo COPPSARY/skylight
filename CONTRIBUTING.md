@@ -24,6 +24,7 @@ settings files of tools already connected.
 | `crates/skylight-hook` | `skylight-hook`, which AI tools call, and the `sky` command |
 | `crates/skylight-compose` | Linux only: stands in for the part of the Windows compositor the views use |
 | `crates/skylight-mac` | macOS only: the same part, and the other Windows calls the island makes, on Core Animation and AppKit |
+| `crates/skylight/lang` | Embedded language files (see [docs/languages.md](docs/languages.md)) |
 | `packaging` | Installing, removing, and packing a release |
 | `scripts/measure.ps1` | Memory and CPU use of the release build, on Windows |
 
