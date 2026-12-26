@@ -200,6 +200,7 @@ unsafe extern "C" {
     pub fn CGPathAddEllipseInRect(p: CGPathRef, m: *const CGAffineTransform, r: CGRect);
     pub fn CGPathAddPath(p: CGPathRef, m: *const CGAffineTransform, other: CGPathRef);
     pub fn CGPathCloseSubpath(p: CGPathRef);
+    pub fn CGPathCreateCopyByIntersectingPath(p: CGPathRef, other: CGPathRef, even_odd: bool) -> CGPathRef;
 
     pub fn CGWindowListCopyWindowInfo(options: u32, window: u32) -> CFArrayRef;
     pub fn CGRectMakeWithDictionaryRepresentation(d: CFDictionaryRef, r: *mut CGRect) -> bool;

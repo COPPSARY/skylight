@@ -104,6 +104,10 @@ struct Crop {
     turned: Option<Turned>,
 }
 
+/// Liquid Glass has no amount of blur, only two kinds. With less than this it
+/// is the clear one, as the Clear theme asks for, and else the regular one.
+const CLEAR_BELOW: f32 = 16.0;
+
 /// A part of the window that shows what is behind it.
 #[derive(Clone, Copy, PartialEq, Default)]
 struct Glass {
@@ -112,6 +116,27 @@ struct Glass {
     opacity: f64,
     /// Seen from the upper left corner of the frame.
     turned: Option<Turned>,
+    /// How much what is behind is blurred, in points, and how strong its
+    /// colours are.
+    blur: f32,
+    colour: f32,
+}
+
+/// A view that shows what is behind the window.
+struct Pane {
+    view: Object,
+    of: Of,
+    now: Option<Glass>,
+}
+
+/// What a pane is made of.
+enum Of {
+    /// Apple's Liquid Glass, and the mask for corners it cannot have itself.
+    Liquid(Object),
+    /// A layer that is told how much to blur, and the outline it is cut to.
+    Backdrop(Object, Object),
+    /// The system's dark material, which cannot be told anything.
+    Material,
 }
 
 pub struct Screen {
@@ -123,7 +148,9 @@ pub struct Screen {
     nodes: HashMap<u64, Node>,
     subs: Vec<usize>,
     round: u64,
-    panes: Vec<(Object, Glass)>,
+    panes: Vec<Pane>,
+    /// This is the settings window, not the island.
+    titled: bool,
 }
 
 extern "C-unwind" fn nowhere(_: &AnyObject, _: Sel, _: CGPoint) -> *mut AnyObject {
@@ -159,7 +186,7 @@ fn fill(view: &AnyObject, parent: &AnyObject) {
 }
 
 impl Screen {
-    pub fn new(parent: &Object, root: Handle) -> Self {
+    pub fn new(parent: &Object, root: Handle, titled: bool) -> Self {
         unsafe {
             let view: Allocated<AnyObject> = msg_send![picture_class(), alloc];
             let view: Option<Object> = msg_send![view, init];
@@ -180,6 +207,7 @@ impl Screen {
                 subs: vec![],
                 round: 0,
                 panes: vec![],
+                titled,
             }
         }
     }
@@ -187,8 +215,8 @@ impl Screen {
     pub fn remove(self) {
         unsafe {
             let _: () = msg_send![&*self.view, removeFromSuperview];
-            for (pane, _) in &self.panes {
-                let _: () = msg_send![&**pane, removeFromSuperview];
+            for pane in &self.panes {
+                let _: () = msg_send![&*pane.view, removeFromSuperview];
             }
         }
     }
@@ -205,7 +233,7 @@ impl Screen {
         let root = self.root.clone();
         let layer = self.visit(&root, area, cf::IDENTITY, 1.0, None, scale, &mut glass);
         set_subs(&self.top, &mut self.subs, &[layer]);
-        self.panes(&glass);
+        self.panes(&glass, scale);
         unsafe {
             let _: () = msg_send![class!(CATransaction), commit];
         }
@@ -273,10 +301,10 @@ impl Screen {
         let mut below: Vec<*const AnyObject> = vec![];
         if data.kind == Kind::Sprite {
             let brush = data.brush.clone();
-            if brush.as_ref().is_some_and(behind) {
+            if let Some((blur, colour)) = brush.as_ref().and_then(behind) {
                 if let (Some(Crop { frame, radius, turned }), true) = (clip, shown > 0.01) {
                     let turned = turned.map(|t| t.map(|(x, y)| (x - frame.origin.x, y - frame.origin.y)));
-                    glass.push(Glass { frame, radius, opacity: shown, turned });
+                    glass.push(Glass { frame, radius, opacity: shown, turned, blur, colour });
                 }
                 node.paint = None;
                 node.painted.clear();
@@ -316,46 +344,224 @@ impl Screen {
     }
 
     /// Puts views that blur what is behind the window where glass is wanted.
-    fn panes(&mut self, wanted: &[Glass]) {
+    fn panes(&mut self, wanted: &[Glass], scale: f64) {
         while self.panes.len() > wanted.len() {
-            if let Some((pane, _)) = self.panes.pop() {
+            if let Some(pane) = self.panes.pop() {
                 unsafe {
-                    let _: () = msg_send![&*pane, removeFromSuperview];
+                    let _: () = msg_send![&*pane.view, removeFromSuperview];
                 }
             }
         }
         while self.panes.len() < wanted.len() {
+            // Liquid Glass sees to Reduce transparency by itself.
+            // Without it the settings keep the system's material.
+            let older = || (!self.titled && !reduce_transparency()).then(|| backdrop(scale)).flatten();
+            let Some(pane) = liquid(scale).or_else(older).or_else(material) else { return };
             unsafe {
-                let pane: Allocated<AnyObject> = msg_send![class!(NSVisualEffectView), alloc];
-                let pane: Option<Object> = msg_send![pane, init];
-                let Some(pane) = pane else { return };
-                // Behind the window, dark, and also when not the key window.
-                let _: () = msg_send![&*pane, setBlendingMode: 0isize];
-                let _: () = msg_send![&*pane, setMaterial: 13isize];
-                let _: () = msg_send![&*pane, setState: 1isize];
-                let _: () = msg_send![&*self.parent, addSubview: &*pane, positioned: -1isize, relativeTo: &*self.view];
-                self.panes.push((pane, Glass::default()));
+                let _: () = msg_send![&*self.parent, addSubview: &*pane.view, positioned: -1isize, relativeTo: &*self.view];
             }
+            if self.titled && matches!(pane.of, Of::Liquid(_)) {
+                round_window(&self.parent, wanted[self.panes.len()].radius);
+            }
+            self.panes.push(pane);
         }
-        for ((pane, now), want) in self.panes.iter_mut().zip(wanted) {
-            if now == want {
+        for (pane, want) in self.panes.iter_mut().zip(wanted) {
+            if pane.now == Some(*want) {
                 continue;
             }
+            let was = pane.now.replace(*want);
+            let reshaped = was.is_none_or(|w| {
+                (w.radius, w.turned) != (want.radius, want.turned) || w.frame.size != want.frame.size
+            });
             unsafe {
                 // The window's view counts from the top, as these do.
-                let _: () = msg_send![&**pane, setFrame: want.frame];
-                let _: () = msg_send![&**pane, setAlphaValue: want.opacity];
-                if (now.radius, now.turned) != (want.radius, want.turned) || now.frame.size != want.frame.size {
-                    let mask = mask_image(want.frame, want.radius, want.turned);
-                    let _: () = msg_send![&**pane, setMaskImage: &*mask];
+                let _: () = msg_send![&*pane.view, setFrame: want.frame];
+                let _: () = msg_send![&*pane.view, setAlphaValue: want.opacity];
+            }
+            match &pane.of {
+                Of::Liquid(mask) => {
+                    if reshaped {
+                        shape_liquid(&pane.view, mask, want);
+                    }
+                    if was.is_none_or(|w| w.blur != want.blur) {
+                        // The settings are frosted, as Control Center is.
+                        let style = isize::from(!self.titled && want.blur < CLEAR_BELOW);
+                        unsafe {
+                            let _: () = msg_send![&*pane.view, setStyle: style];
+                        }
+                    }
+                }
+                Of::Backdrop(layer, mask) => {
+                    if reshaped {
+                        set_outline(mask, want.frame.size, want.radius, want.turned);
+                    }
+                    if was.is_none_or(|w| (w.blur, w.colour) != (want.blur, want.colour)) {
+                        set_backdrop(layer, want.blur, want.colour);
+                    }
+                }
+                Of::Material => {
+                    if reshaped {
+                        let image = mask_image(want.frame, want.radius, want.turned);
+                        unsafe {
+                            let _: () = msg_send![&*pane.view, setMaskImage: &*image];
+                        }
+                    }
                 }
             }
-            *now = *want;
         }
     }
 }
 
-/// A rounded oblong as large as the pane, and what is in a turned box of it.
+/// Gives a mask the outline of a pane.
+fn set_outline(mask: &AnyObject, size: cf::CGSize, radius: f64, turned: Option<Turned>) {
+    unsafe {
+        let _: () = msg_send![mask, setFrame: cf::rect(0.0, 0.0, size.width, size.height)];
+    }
+    set_path(mask, &pane_path(size, radius, turned));
+}
+
+/// Liquid Glass rounds its corners itself, and bends light along them. Cut ones
+/// it can only be masked to.
+fn shape_liquid(view: &AnyObject, mask: &AnyObject, want: &Glass) {
+    let size = want.frame.size;
+    let radius = want.radius.min(size.width / 2.0).min(size.height / 2.0).max(0.0);
+    let layer: Option<Object> = unsafe { msg_send![view, layer] };
+    unsafe {
+        let _: () = msg_send![view, setCornerRadius: radius];
+    }
+    let Some(layer) = layer else { return };
+    // This view counts from the bottom, unlike the one around it.
+    let turned = want.turned.map(|t| t.map(|(x, y)| (x, size.height - y)));
+    if turned.is_some() {
+        set_outline(mask, size, radius, turned);
+    }
+    let mask = turned.map(|_| mask);
+    unsafe {
+        let _: () = msg_send![&*layer, setMask: mask];
+    }
+}
+
+/// Apple's own glass, which macOS has from 26 on.
+fn liquid(scale: f64) -> Option<Pane> {
+    let class = AnyClass::get(c"NSGlassEffectView")?;
+    let mask = shape_layer(scale);
+    unsafe {
+        let view: Allocated<AnyObject> = msg_send![class, alloc];
+        let view: Option<Object> = msg_send![view, init];
+        let view = view?;
+        let _: () = msg_send![&*view, setWantsLayer: Bool::YES];
+        Some(Pane { view, of: Of::Liquid(mask), now: None })
+    }
+}
+
+fn reduce_transparency() -> bool {
+    unsafe {
+        let workspace: Object = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let on: Bool = msg_send![&*workspace, accessibilityDisplayShouldReduceTransparency];
+        on.as_bool()
+    }
+}
+
+/// For a macOS without Liquid Glass: a view that blurs what is behind the window
+/// by as much as it is told, through the layer the system's material is made of. That is a private part
+/// of Core Animation, so there may be none one day.
+fn backdrop(scale: f64) -> Option<Pane> {
+    let class = AnyClass::get(c"CABackdropLayer")?;
+    AnyClass::get(c"CAFilter")?;
+    let made = layer(class);
+    let mask = shape_layer(scale);
+    unsafe {
+        let view: Allocated<AnyObject> = msg_send![picture_class(), alloc];
+        let view: Option<Object> = msg_send![view, init];
+        let view = view?;
+        // What is behind the window, not only behind the layer inside it.
+        let _: () = msg_send![&*made, setValue: &*number(1.0), forKey: &*name("windowServerAware")];
+        let _: () = msg_send![&*made, setMask: &*mask];
+        let _: () = msg_send![&*view, setLayer: &*made];
+        let _: () = msg_send![&*view, setWantsLayer: Bool::YES];
+        Some(Pane { view, of: Of::Backdrop(made, mask), now: None })
+    }
+}
+
+/// The system's dark material, which has a blur of its own.
+/// Gives a window the corners of its glass. Its shadow and rim go round what is
+/// drawn in it, and Liquid Glass alone leaves them the usual, smaller corners.
+fn round_window(content: &Object, radius: f64) {
+    unsafe {
+        let _: () = msg_send![&**content, setWantsLayer: Bool::YES];
+        let layer: Option<Object> = msg_send![&**content, layer];
+        let Some(layer) = layer else { return };
+        let _: () = msg_send![&*layer, setCornerRadius: radius];
+        let _: () = msg_send![&*layer, setCornerCurve: &*NSString::from_str("continuous")];
+        let _: () = msg_send![&*layer, setMasksToBounds: Bool::YES];
+    }
+}
+
+fn material() -> Option<Pane> {
+    unsafe {
+        let view: Allocated<AnyObject> = msg_send![class!(NSVisualEffectView), alloc];
+        let view: Option<Object> = msg_send![view, init];
+        let view = view?;
+        // Behind the window, and also when not the key window.
+        let _: () = msg_send![&*view, setBlendingMode: 0isize];
+        let _: () = msg_send![&*view, setMaterial: 13isize];
+        let _: () = msg_send![&*view, setState: 1isize];
+        Some(Pane { view, of: Of::Material, now: None })
+    }
+}
+
+/// Sets how a backdrop layer blurs and colours what it shows.
+fn set_backdrop(layer: &AnyObject, blur: f32, colour: f32) {
+    let Some(class) = AnyClass::get(c"CAFilter") else { return };
+    let made = |kind: &str, key: &str, v: f32| -> Option<Object> {
+        let filter: Option<Object> = unsafe { msg_send![class, filterWithType: &*name(kind)] };
+        if let Some(filter) = &filter {
+            unsafe {
+                let _: () = msg_send![&**filter, setValue: &*number(v as f64), forKey: &*name(key)];
+            }
+        }
+        filter
+    };
+    let soft = made("gaussianBlur", "inputRadius", blur);
+    if let Some(soft) = &soft {
+        // Or the edges would darken towards what is not there.
+        unsafe {
+            let _: () = msg_send![&**soft, setValue: &*number(1.0), forKey: &*name("inputNormalizeEdges")];
+        }
+    }
+    let filters: Vec<Object> = [soft, made("colorSaturate", "inputAmount", colour)].into_iter().flatten().collect();
+    let pointers: Vec<*const AnyObject> = filters.iter().map(Retained::as_ptr).collect();
+    let items = array(&pointers);
+    unsafe {
+        let _: () = msg_send![layer, setFilters: &*items];
+    }
+}
+
+/// A rounded oblong of `size`, and what is in a turned box of it.
+fn pane_path(size: cf::CGSize, radius: f64, turned: Option<Turned>) -> Path {
+    let (w, h) = (size.width.max(1.0), size.height.max(1.0));
+    let radius = radius.min(w / 2.0).min(h / 2.0).max(0.0);
+    let none = std::ptr::null();
+    let round = Path(unsafe { cf::CGPathCreateMutable() });
+    unsafe { cf::CGPathAddRoundedRect(round.0, none, cf::rect(0.0, 0.0, w, h), radius, radius) };
+    let Some(turned) = turned else { return round };
+    let cut = Path(unsafe { cf::CGPathCreateMutable() });
+    for (i, (x, y)) in turned.into_iter().enumerate() {
+        unsafe {
+            if i == 0 {
+                cf::CGPathMoveToPoint(cut.0, none, x, y);
+            } else {
+                cf::CGPathAddLineToPoint(cut.0, none, x, y);
+            }
+        }
+    }
+    unsafe {
+        cf::CGPathCloseSubpath(cut.0);
+        Path(cf::CGPathCreateCopyByIntersectingPath(round.0, cut.0, false))
+    }
+}
+
+/// The same as a picture, for the system's material.
 fn mask_image(frame: CGRect, radius: f64, turned: Option<Turned>) -> Object {
     let (w, h) = (frame.size.width.max(1.0), frame.size.height.max(1.0));
     let radius = radius.min(w / 2.0).min(h / 2.0).max(0.0);
@@ -602,14 +808,12 @@ fn set_mask(node: &mut Node, outline: Option<&Outline>, bounds: CGRect, scale: f
     }
 }
 
-/// True for a brush that shows what is behind the window.
-fn behind(brush: &Handle) -> bool {
+/// The blur and colour strength of a brush that shows what is behind the window.
+fn behind(brush: &Handle) -> Option<(f32, f32)> {
     let b = brush.get();
-    let Some(source) = b.source.as_ref().filter(|_| b.kind == Kind::EffectBrush && b.backdrop) else {
-        return false;
-    };
+    let source = b.source.as_ref().filter(|_| b.kind == Kind::EffectBrush && b.backdrop)?;
     let window = source.get().surface.as_ref().is_some_and(|s| s.image.is_null());
-    window
+    window.then_some((b.blur, b.saturation))
 }
 
 /// Sets the blur and colour strength of a layer.

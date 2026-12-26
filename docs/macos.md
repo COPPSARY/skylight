@@ -80,7 +80,7 @@ It is built from the same code, and looks and works the same as on Windows, apar
 | Level bars | They move while something plays, but do not follow the sound. Listening to it would show a purple dot in the menu bar |
 | Players | The one macOS names as "now playing", not a list of all of them |
 | Mute in a call | Mutes the microphone for every app |
-| Glass | Uses the system's blur, so the blur and colour strength sliders do not change it |
+| Glass | On macOS 26 and later it is Apple's Liquid Glass, in the settings window too, where it is dark and frosted like Control Center. It has two kinds, so Blur only chooses between them (clear below 16 px, else regular), and colour strength does nothing. Outline and shine are drawn lighter, so that Apple's lit rim shows. Cut corners have no lit edge. Older macOS blurs the island as much as the sliders say, with no bent edge, and keeps the system's material behind the settings |
 | Hide from screenshots | Newer screen recorders may show the island anyway |
 | Memory | A click opens Activity Monitor |
 | Voice chat sign-in | Kept in your keychain |

@@ -156,6 +156,10 @@ fn panel_class() -> &'static AnyClass {
     class_of(&CLASS, c"SkylightPanel", class!(NSPanel), |b| unsafe {
         b.add_method(sel!(canBecomeKeyWindow), yes as extern "C-unwind" fn(_, _) -> _);
         b.add_method(sel!(canBecomeMainWindow), no as extern "C-unwind" fn(_, _) -> _);
+        // The island never takes focus, and Liquid Glass is flat and grey in a
+        // window that says it is not active. AppKit asks this privately, so
+        // without that question the glass is only duller.
+        b.add_method(sel!(_hasActiveAppearance), yes as extern "C-unwind" fn(_, _) -> _);
         b.add_method(
             sel!(constrainFrameRect:toScreen:),
             stay as extern "C-unwind" fn(_, _, _, _) -> _,
@@ -454,6 +458,11 @@ fn clear_color() -> Object {
     unsafe { msg_send![class!(NSColor), clearColor] }
 }
 
+/// Whether the glass here is Apple's Liquid Glass, as it is from macOS 26.
+pub fn liquid_glass() -> bool {
+    AnyClass::get(c"NSGlassEffectView").is_some()
+}
+
 /// Makes a hidden window.
 pub fn create(role: Role, proc: WNDPROC) -> HWND {
     let delegate = delegate();
@@ -501,6 +510,10 @@ pub fn create(role: Role, proc: WNDPROC) -> HWND {
                 }
             }
             Role::Visual | Role::Input => {
+                // What is on the island is white, so the system's glass behind
+                // it must not turn light with the rest of the Mac.
+                let dark: Option<Object> = msg_send![class!(NSAppearance), appearanceNamed: NSAppearanceNameDarkAqua];
+                let _: () = msg_send![&*window, setAppearance: dark.as_deref()];
                 let _: () = msg_send![&*window, setOpaque: Bool::NO];
                 let _: () = msg_send![&*window, setBackgroundColor: &*clear_color()];
                 let _: () = msg_send![&*window, setHasShadow: Bool::NO];
@@ -889,8 +902,8 @@ fn look_for_leaving() {
 /// Shows a tree of visuals in a window, or nothing.
 pub fn set_root(window: HWND, root: Option<Handle>) {
     let id = id_of(window);
-    let Some(view) = find(|w| w.id == id, |w| w.view.clone()) else { return };
-    let screen = root.map(|root| Screen::new(&view, root));
+    let Some((view, titled)) = find(|w| w.id == id, |w| (w.view.clone(), w.titled)) else { return };
+    let screen = root.map(|root| Screen::new(&view, root, titled));
     let old = WINDOWS.with_borrow_mut(|all| {
         let window = all.iter_mut().find(|w| w.id == id)?;
         std::mem::replace(&mut window.screen, screen)

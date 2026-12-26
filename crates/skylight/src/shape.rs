@@ -128,6 +128,15 @@ struct Paint {
 /// Size of a corner. In a low body it is half the height.
 const ROUND: &str = "Min((b.Size.Y - p.up) / 2, p.round)";
 
+/// Whether the glass is Apple's own, which darkens what is behind it and lights
+/// its rim by itself.
+pub fn apple_glass() -> bool {
+    #[cfg(target_os = "macos")]
+    return skylight_mac::host::liquid_glass();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
 /// How far inside the edge the middle of the outline is. The usual one is on it.
 fn inset(theme: &Theme) -> f32 {
     (theme.pen as f32 - 1.0) / 2.0
@@ -832,6 +841,13 @@ impl Paint {
         if let Some(angel) = &self.angel {
             angel.recolour(ui, [theme.tint, theme.line])?;
         }
+        // The outline and shine go lightly over Apple's glass, so that its own rim
+        // shows. A part squared is lighter, and can still be turned all the way up.
+        let apple = self.back == Back::Glass && apple_glass();
+        let part = |percent: u32| {
+            let v = percent as f32 / 100.0;
+            if apple { v * v } else { v }
+        };
         let cover = if self.back == Back::Solid { 1.0 } else { theme.cover as f32 / 100.0 };
         for brush in &self.tints {
             brush.SetColor(color(rgb(theme.tint), cover))?;
@@ -841,7 +857,8 @@ impl Paint {
             set.InsertScalar(&blur::AMOUNT.into(), theme.blur as f32 * ui.scale)?;
             set.InsertScalar(&blur::COLOUR.into(), theme.vivid as f32 / 100.0)?;
         }
-        let edge = theme.edge as f32 / 100.0;
+        // Apple's rim goes round corners only, so cut ones keep the whole line.
+        let edge = if self.corner == Corner::Round { part(theme.edge) } else { theme.edge as f32 / 100.0 };
         // Nothing outlines it where it meets a camera.
         let top = if self.camera.is_some() { 0.0 } else { edge };
         let line = rgb(theme.line);
@@ -870,7 +887,7 @@ impl Paint {
             brush.SetColor(color(line, BESIDE))?;
         }
         for light in &self.shine {
-            light.SetOpacity(theme.shine as f32 / 100.0)?;
+            light.SetOpacity(part(theme.shine))?;
         }
         Ok(())
     }

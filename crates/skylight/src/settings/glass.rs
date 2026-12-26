@@ -2,7 +2,7 @@
 //! come from Skylight Control.
 
 use super::*;
-use crate::shape::GLINT;
+use crate::shape::{apple_glass, GLINT};
 use crate::sources::behind::Shot;
 use crate::views::parts::color;
 use windows::core::Interface;
@@ -30,6 +30,10 @@ fn mix(a: f32, b: f32, part: f32) -> f32 {
 fn cover(black: f32, light: f32) -> f32 {
     (mix(0.42, 1.0, black.powf(0.95)) + 0.16 * light * (1.0 - black)).min(1.0)
 }
+
+/// The least that covers Apple's glass. It darkens what is behind by itself,
+/// though not enough for white text in front of a white window.
+const APPLE: f32 = 0.45;
 
 /// The same on Linux, where nothing blurs what is behind the window.
 const PLAIN: f32 = 0.78;
@@ -114,7 +118,10 @@ impl Glass {
         edge.SetSize(ui.v2(size))?;
         edge.SetOffset(ui.v3((0.5, 0.5)))?;
         edge.Shapes()?.Append(&shape)?;
-        root.Children()?.InsertAtTop(&edge)?;
+        // Apple's glass lights its own edge.
+        if !apple_glass() {
+            root.Children()?.InsertAtTop(&edge)?;
+        }
 
         let me = Self {
             root, pane, image, tint,
@@ -136,7 +143,11 @@ impl Glass {
         self.pane.SetOpacity(if on { 1.0 } else { 0.0 })?;
         #[cfg(windows)]
         self.rim.0.SetOpacity(if on { 1.0 - self.black } else { 0.0 })?;
-        let cover = if on { cover(self.black, self.light) } else { 1.0 };
+        let cover = match (on, apple_glass()) {
+            (false, _) => 1.0,
+            (true, true) => mix(APPLE, 1.0, self.black),
+            (true, false) => cover(self.black, self.light),
+        };
         self.tint.SetColor(color(TINT, cover))
     }
 
