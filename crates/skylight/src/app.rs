@@ -107,7 +107,6 @@ const SEAM_GAP: f32 = 14.0;
 /// Corners of a bar beside a camera, like the camera's own.
 const NOTCH_ROUND: f32 = 12.0;
 /// Enough when nothing waits on the answer.
-#[cfg(target_os = "macos")]
 const GLANCE: Duration = Duration::from_secs(3);
 /// How long it stays when called without the pointer reaching it.
 const CALLED: Duration = Duration::from_millis(1500);
@@ -175,7 +174,6 @@ pub struct App {
     /// The camera housing the island hangs from, showing its bar below.
     camera: Option<Camera>,
     /// How often it looks around now.
-    #[cfg(target_os = "macos")]
     looking: Duration,
     config: Config,
     pending: Vec<connect::Pending>,
@@ -625,7 +623,6 @@ impl App {
             shown: None,
             opened: None,
             camera: None,
-            #[cfg(target_os = "macos")]
             looking: LOOK,
             hover: false,
             keys: None,
@@ -1184,7 +1181,6 @@ impl App {
         self.drawn = (from, end, size.1);
         self.area = if open && self.hover { cover(old, self.drawn) } else { self.drawn };
         self.watch();
-        #[cfg(target_os = "macos")]
         self.follow_look();
         // Out of the way means that even clicks at the very top get through.
         let gone = self.gone();
@@ -1282,7 +1278,6 @@ impl App {
 
     /// Looking a few times a second keeps the processor from resting, so only
     /// while auto hide or the edge of the screen depends on it.
-    #[cfg(target_os = "macos")]
     fn follow_look(&mut self) {
         let waiting = !self.asleep() && (self.config.hide != Hide::Off || self.state.away() || (self.config.edge && self.gone()));
         let every = if waiting { LOOK } else { GLANCE };
@@ -1329,7 +1324,6 @@ impl App {
         self.watch();
         self.follow_music();
         self.follow_pet()?;
-        #[cfg(target_os = "macos")]
         self.follow_look();
         if was {
             self.look()?;
