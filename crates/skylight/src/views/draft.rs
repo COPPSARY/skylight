@@ -1,6 +1,6 @@
 //! Text the user writes on the island. The caret stays at the end.
 
-use super::parts::tinted;
+use super::parts::{icon, tinted};
 use crate::render::icons;
 use crate::render::text::{style, Align, Style, Text};
 use crate::ui::Canvas;
@@ -87,11 +87,10 @@ fn end(text: &Text, all: &str, room: f32) -> Result<String> {
     Ok(line[from..].iter().collect())
 }
 
-/// Draws the field with its round button. `ready` lights the button.
-pub fn draw(c: &Canvas, draft: &Draft, typing: bool, hint: &str, ready: bool, (x, y, w): (f32, f32, f32)) -> Result<()> {
-    let wide = w - FIELD - 8.0;
+/// Draws the field alone. What is written keeps this far from its two ends.
+fn field(c: &Canvas, draft: &Draft, typing: bool, hint: &str, (x, y, wide): (f32, f32, f32), ends: (f32, f32)) -> Result<()> {
     c.pill((x, y, wide, FIELD), &c.white(if typing { 0.16 } else { 0.1 })?);
-    let (left, room) = (x + 15.0, wide - 32.0);
+    let (left, room) = (x + ends.0, wide - ends.0 - ends.1);
     let shown = end(c.text, &draft.text, room)?;
     if draft.text.is_empty() {
         c.text.draw(c.dc, hint, LINE, (left + if typing { 5.0 } else { 0.0 }, y, room, FIELD), &c.white(0.45)?)?;
@@ -104,9 +103,22 @@ pub fn draw(c: &Canvas, draft: &Draft, typing: bool, hint: &str, ready: bool, (x
         let at = left + c.text.width(&shown, LINE)? + tail as f32 * 3.6 + 1.5;
         c.line((at, y + 10.0), (at, y + FIELD - 10.0), 1.6, &c.white(0.9)?)?;
     }
+    Ok(())
+}
+
+/// Draws the field with its round button. `ready` lights the button.
+pub fn draw(c: &Canvas, draft: &Draft, typing: bool, hint: &str, ready: bool, (x, y, w): (f32, f32, f32)) -> Result<()> {
+    field(c, draft, typing, hint, (x, y, w - FIELD - 8.0), (15.0, 17.0))?;
     let at = (x + w - FIELD / 2.0, y + FIELD / 2.0);
     c.disc(at, FIELD / 2.0, &c.white(if ready { 0.95 } else { 0.1 })?);
-    tinted(c, &icons::SEND, at, 19.0, if ready { (0.0, 0.0, 0.0) } else { (1.0, 1.0, 1.0) }, if ready { 1.0 } else { 0.4 })
+    tinted(c, &icons::SEND, at, 19.0, if ready { crate::theme::inverse() } else { crate::theme::ink() }, if ready { 1.0 } else { 0.4 })
+}
+
+/// Draws a field to search with, and a cross to empty it.
+pub fn search(c: &Canvas, draft: &Draft, typing: bool, hint: &str, (x, y, w): (f32, f32, f32)) -> Result<()> {
+    field(c, draft, typing, hint, (x, y, w), (37.0, 38.0))?;
+    icon(c, &icons::SEARCH, (x + 21.0, y + FIELD / 2.0), 17.0, 0.5)?;
+    if draft.text.is_empty() { Ok(()) } else { icon(c, &icons::CROSS, (x + w - FIELD / 2.0, y + FIELD / 2.0), 14.0, 0.55) }
 }
 
 /// True when `px` is on the button rather than the text.

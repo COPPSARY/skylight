@@ -34,7 +34,7 @@ struct Held {
 pub fn start(side: u32, icon: u32, favourite: Option<String>) -> Sender<Command> {
     let (send, receive) = channel();
     let me = send.clone();
-    std::thread::spawn(move || {
+    crate::sources::work("media", move || {
         let Some(bus) = bus::session() else { return };
         // Listening starts before the first look, so nothing falls between.
         listen(me);
@@ -249,6 +249,13 @@ impl Desk {
             Command::Favour(id) => {
                 let same = self.wishes.favourite.as_ref() == Some(&id);
                 self.wishes.favourite = (!same).then_some(id);
+                self.wishes.fav_ack.user_rev = self.wishes.fav_ack.user_rev.wrapping_add(1);
+            }
+            Command::SetFavourite(id, seq) => {
+                if seq >= self.wishes.fav_ack.set_seq {
+                    self.wishes.favourite = id;
+                    self.wishes.fav_ack.set_seq = seq;
+                }
             }
             Command::ToggleIn(id) => {
                 if let Some((_, held)) = self.held.iter().find(|(i, _)| *i == id) {
@@ -324,7 +331,7 @@ impl Desk {
                 favourite: favourite.as_ref() == Some(id),
             })
             .collect();
-        post(Event::Media(track, players, favourite));
+        post(Event::Media(track, players, favourite, self.wishes.fav_ack));
     }
 }
 
@@ -401,11 +408,23 @@ fn control(bus: &Connection, service: &str, command: Command) {
     };
 }
 
+/// The bus name of the player called `id`.
+fn service(bus: &Connection, id: &str) -> Option<String> {
+    let base = id.split('.').next().unwrap_or(id);
+    players(bus).into_iter().find(|s| player_id(s) == base)
+}
+
+/// The process of the player called `id`.
+pub fn pid(id: &str) -> Option<u32> {
+    let bus = bus::session()?;
+    let service = service(&bus, id)?;
+    owner(&bus, &service).map(|o| o.0)
+}
+
 /// Asks the player called `id` to show itself. False when there is none.
 pub fn raise(id: &str) -> bool {
     let Some(bus) = bus::session() else { return false };
-    let base = id.split('.').next().unwrap_or(id);
-    let Some(service) = players(&bus).into_iter().find(|s| player_id(s) == base) else { return false };
+    let Some(service) = service(&bus, id) else { return false };
     let player = bus::proxy(&bus, &service, PATH, "org.mpris.MediaPlayer2");
     player.is_some_and(|p| p.call_method("Raise", &()).is_ok())
 }

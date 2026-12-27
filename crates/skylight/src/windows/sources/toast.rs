@@ -3,6 +3,7 @@
 
 use crate::sources::media::{decode, Art};
 use std::ffi::{c_char, c_int, c_void, CString};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use windows::core::{Result, HSTRING};
 use windows::Storage::StorageFile;
@@ -23,7 +24,48 @@ unsafe extern "C" {
 }
 
 const READ_ONLY: c_int = 1;
+/// As much of the file beside the list as changes with every change of it.
+const HEAD: usize = 48;
+/// So many looks without a change, and it counts as one anyway.
+const DOUBT: u32 = 30;
 const ROW: c_int = 100;
+
+/// Tells whether the list changed. Asking Windows for all of it takes hundreds
+/// of times longer, and most of the time nothing is new.
+#[derive(Default)]
+pub struct Changes {
+    last: Option<[u8; HEAD]>,
+    /// Looks since the last change.
+    quiet: u32,
+}
+
+impl Changes {
+    pub fn any(&mut self) -> bool {
+        self.differ(list().and_then(|list| head(&list.with_extension("db-shm"))))
+    }
+
+    /// True as well if that cannot be told, and once more after each change, as
+    /// Windows may write it down before it tells others.
+    fn differ(&mut self, now: Option<[u8; HEAD]>) -> bool {
+        let same = now.is_some() && now == self.last;
+        self.last = now;
+        self.quiet = if same { self.quiet + 1 } else { 0 };
+        if self.quiet >= DOUBT {
+            self.quiet = 0;
+        }
+        self.quiet < 2
+    }
+}
+
+fn head(file: &Path) -> Option<[u8; HEAD]> {
+    let mut head = [0; HEAD];
+    std::fs::File::open(file).ok()?.read_exact(&mut head).ok()?;
+    Some(head)
+}
+
+fn list() -> Option<PathBuf> {
+    Some(Path::new(&std::env::var_os("LOCALAPPDATA")?).join(r"Microsoft\Windows\Notifications\wpndatabase.db"))
+}
 
 /// The photo of who wrote the notification with this number.
 pub fn photo(id: u32, side: u32) -> Option<Art> {
@@ -37,8 +79,7 @@ pub fn photo(id: u32, side: u32) -> Option<Art> {
 
 /// A notification as its app sent it.
 fn content(id: u32) -> Option<String> {
-    let file = Path::new(&std::env::var_os("LOCALAPPDATA")?).join(r"Microsoft\Windows\Notifications\wpndatabase.db");
-    let file = CString::new(file.to_str()?).ok()?;
+    let file = CString::new(list()?.to_str()?).ok()?;
     let sql = c"select Payload from Notification where Id = ?1 and Type = 'toast'";
     let (mut db, mut ask) = (std::ptr::null_mut(), std::ptr::null_mut());
     unsafe {
@@ -77,7 +118,18 @@ fn path(content: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::path;
+    use super::{path, Changes, DOUBT, HEAD};
+
+    #[test]
+    fn the_list_is_read_after_a_change_and_when_in_doubt() {
+        let (one, two) = (Some([1; HEAD]), Some([2; HEAD]));
+        let mut c = Changes::default();
+        assert_eq!([one, one, one, one, two, two, two].map(|h| c.differ(h)), [true, true, false, false, true, true, false]);
+        // Without that file every look counts.
+        assert!((0..5).all(|_| c.differ(None)));
+        assert!(c.differ(one));
+        assert_eq!((0..DOUBT * 4).filter(|_| c.differ(one)).count(), 8);
+    }
 
     #[test]
     fn only_photos_of_the_chat_app_are_opened() {

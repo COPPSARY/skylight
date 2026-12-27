@@ -1,9 +1,9 @@
 //! Through the imaging parts and the file dialog of Windows.
 
-use super::{Picture, SIDE};
+use crate::i18n::tr;
+use super::Pixels;
 use std::path::PathBuf;
-use windows::core::{w, Interface, Result, HSTRING};
-use windows::Win32::Foundation::GENERIC_READ;
+use windows::core::{w, HSTRING, PCWSTR, Interface, Result};
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
@@ -14,14 +14,16 @@ pub(super) fn ready(dialog: bool) {
     unsafe { let _ = CoInitializeEx(None, if dialog { COINIT_APARTMENTTHREADED } else { COINIT_MULTITHREADED }); }
 }
 
-pub(super) fn ask() -> Result<PathBuf> {
+pub(super) fn ask(theme: bool) -> Result<PathBuf> {
     unsafe {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        let filter_name = HSTRING::from(if theme { tr("Themes") } else { tr("Pictures") });
+        let title = HSTRING::from(if theme { tr("Choose a theme") } else { tr("Choose a picture") });
         dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
-            pszName: w!("Pictures"),
-            pszSpec: w!("*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.heic;*.avif"),
+            pszName: PCWSTR(filter_name.as_ptr()),
+            pszSpec: if theme { w!("*.skytheme") } else { w!("*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.heic;*.avif") },
         }])?;
-        dialog.SetTitle(w!("Choose a background"))?;
+        dialog.SetTitle(&title)?;
         dialog.Show(None)?;
         let name = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
         let path = PathBuf::from(name.to_string()?);
@@ -30,14 +32,17 @@ pub(super) fn ask() -> Result<PathBuf> {
     }
 }
 
-pub(super) fn load(path: &str) -> Result<Picture> {
+/// No side of the result is longer than `side`.
+pub(super) fn decode(bytes: &[u8], side: u32) -> Result<Pixels> {
     unsafe {
         let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-        let file = HSTRING::from(path);
-        let frame = wic.CreateDecoderFromFilename(&file, None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?.GetFrame(0)?;
+        // The bytes outlive the stream, which ends here.
+        let stream = wic.CreateStream()?;
+        stream.InitializeFromMemory(bytes)?;
+        let frame = wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?.GetFrame(0)?;
         let (mut w, mut h) = (0, 0);
         frame.GetSize(&mut w, &mut h)?;
-        let zoom = (SIDE as f32 / w.max(h).max(1) as f32).min(1.0);
+        let zoom = (side as f32 / w.max(h).max(1) as f32).min(1.0);
         let fit = |v: u32| ((v as f32 * zoom).round() as u32).max(1);
         let scaler = wic.CreateBitmapScaler()?;
         scaler.Initialize(&frame, fit(w), fit(h), WICBitmapInterpolationModeFant)?;
@@ -53,7 +58,7 @@ pub(super) fn load(path: &str) -> Result<Picture> {
         all.GetSize(&mut w, &mut h)?;
         let mut pixels = vec![0; (w * h * 4) as usize];
         all.CopyPixels(std::ptr::null(), w * 4, &mut pixels)?;
-        Ok(Picture { path: path.into(), pixels, size: (w, h) })
+        Ok((pixels, (w, h)))
     }
 }
 

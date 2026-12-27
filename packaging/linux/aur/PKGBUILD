@@ -1,0 +1,46 @@
+# The package for the AUR. packaging/publish.sh fills in the @ words.
+# Maintainer: COPPSARY <https://github.com/COPPSARY>
+pkgname=skylight-bin
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='An island for the top of the desktop'
+arch=('x86_64')
+url='https://github.com/COPPSARY/skylight'
+license=('MIT')
+depends=('glibc' 'libgcc')
+optdepends=(
+    'xorg-xwayland: to run in a Wayland session'
+    'pipewire: the waveform, calls and app volumes'
+    'wireplumber: volume and mute'
+    'glib2: keyboard shortcuts on GNOME'
+    'zenity: choosing a background picture'
+    'kdialog: choosing a background picture on KDE Plasma'
+)
+provides=('skylight')
+conflicts=('skylight')
+# As they were built, so they stay the files of the release.
+options=('!strip' '!debug')
+install=skylight-bin.install
+source=("$pkgname-$pkgver.tar.gz::$url/releases/download/v$pkgver/skylight-linux-x86_64.tar.gz")
+sha256sums=('@SHA256_LINUX@')
+
+package() {
+    cd "$srcdir/skylight-linux-x86_64"
+    # The island looks for the hook program, sky and its logo beside itself.
+    install -Dm755 -t "$pkgdir/usr/lib/skylight" skylight skylight-hook sky
+    install -Dm644 -t "$pkgdir/usr/lib/skylight" logo.svg
+    install -d "$pkgdir/usr/bin"
+    ln -s /usr/lib/skylight/skylight /usr/lib/skylight/sky "$pkgdir/usr/bin/"
+    install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/skylight.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Skylight
+Comment=An island for the top of the desktop
+Exec=/usr/lib/skylight/skylight
+Icon=/usr/lib/skylight/logo.svg
+StartupWMClass=Skylight
+Categories=Utility;
+EOF
+    install -Dm644 -t "$pkgdir/usr/share/gnome-shell/extensions/skylight@coppsary.github.io" extension/*
+    install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE ui-font-license.txt khmer-font-license.txt
+}

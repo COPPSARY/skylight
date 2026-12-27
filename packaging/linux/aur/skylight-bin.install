@@ -1,0 +1,22 @@
+post_install() {
+    echo 'Open Skylight from your apps, or run: skylight'
+    echo 'It can open when you sign in: turn that on in its settings, under General.'
+    echo 'On GNOME, sign out and in, then run: gnome-extensions enable skylight@coppsary.github.io'
+}
+
+# Not run on upgrades. Takes Skylight's entries out of each user's AI tools and
+# desktop, as that user, so nothing in their folders is touched as root.
+pre_remove() {
+    getent passwd | while IFS=: read -r user _ uid _ _ home _; do
+        [ "$uid" -ge 1000 ] || continue
+        [ -d "$home/.local/share/Skylight" ] || [ -d "$home/.config/Skylight" ] || continue
+        runuser -u "$user" -- env HOME="$home" \
+            XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
+            sh -c '
+                /usr/lib/skylight/skylight --quit
+                /usr/lib/skylight/skylight --disconnect
+                entry=$HOME/.config/autostart/skylight.desktop
+                ! grep -q /usr/lib/skylight/ "$entry" || rm -f "$entry"
+            ' </dev/null >/dev/null 2>&1 || true
+    done
+}

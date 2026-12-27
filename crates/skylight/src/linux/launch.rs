@@ -1,9 +1,11 @@
-//! Brings the app behind an activity to the front. The desktop lets only
-//! windows of X programs be seen and raised from here; players and installed
-//! apps are asked to show themselves.
+//! Brings the app behind an activity to the front. The desktop does it for any
+//! window where it can be asked to. Elsewhere only windows of X programs can be
+//! seen and raised from here; players and installed apps are asked to show
+//! themselves.
 
+use crate::desk;
 use crate::sources::apps::{entries, entry, exe, stem};
-use crate::sources::media;
+use crate::sources::{calls, media};
 use crate::window::{meets, Atoms, RECT};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -61,9 +63,18 @@ fn over(x: &X, window: Window, area: &RECT, desk: Option<u32>) -> Option<bool> {
     Some(meets(&whole, area))
 }
 
+/// Width of all the displays together, in pixels.
+pub fn width() -> Option<i32> {
+    let x = x()?;
+    Some(x.conn.get_geometry(x.root).ok()?.reply().ok()?.width.into())
+}
+
 /// True while the window of an app covers part of `area`, whichever is in
-/// front. Only windows of X programs can be seen from here.
+/// front.
 pub fn covered(area: &RECT) -> bool {
+    if let Some(told) = desk::covered(area) {
+        return told;
+    }
     let Some(x) = x() else { return false };
     let desk = numbers(x, x.root, x.atoms._NET_CURRENT_DESKTOP, AtomEnum::CARDINAL).first().copied();
     managed(x).into_iter().any(|w| over(x, w, area, desk) == Some(true))
@@ -113,6 +124,23 @@ pub fn settings(place: Place) {
             let child = Command::new(program).args(page).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
             child.and_then(|mut c| c.wait()).is_ok()
         };
+        if crate::kde::session() {
+            // The names of the pages in Plasma 6, then in Plasma 5.
+            let pages: &[&str] = match place {
+                Place::Power => &["kcm_powerdevilprofilesconfig", "powerdevilprofilesconfig"],
+                Place::Bluetooth => &["kcm_bluetooth"],
+                Place::Tasks => {
+                    let _ = start("plasma-systemmonitor", None) || start("ksysguard", None);
+                    return;
+                }
+            };
+            let known = Command::new("kcmshell6").arg("--list").output()
+                .or_else(|_| Command::new("kcmshell5").arg("--list").output());
+            let known = known.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+            let found = pages.iter().find(|p| known.split_whitespace().any(|k| k == **p));
+            start("systemsettings", Some(found.unwrap_or(&pages[0])));
+            return;
+        }
         let _ = match place {
             Place::Power => start("gnome-control-center", Some("power")),
             Place::Bluetooth => start("gnome-control-center", Some("bluetooth")),
@@ -135,11 +163,15 @@ pub fn focus(id: &str) {
     let id = id.to_string();
     // Asking other programs can take a while.
     std::thread::spawn(move || {
-        if media::raise(&id) {
-            return;
-        }
         let path = id.starts_with('/').then_some(id.as_str());
         let name = path.map_or_else(|| id.clone(), stem);
+        // A player may only be able to say that it is ready, not come forward.
+        let pids = media::pid(&id).map_or_else(|| {
+            calls::running().into_iter().filter(|r| stem(&r.1) == name.to_lowercase()).map(|r| r.0).collect()
+        }, |pid| vec![pid]);
+        if desk::raise(&pids) || media::raise(&id) {
+            return;
+        }
         if let Some(x) = x() {
             let found = managed(x).into_iter().find(|w| {
                 owner(x, *w).and_then(exe).is_some_and(|e| stem(&e) == name.to_lowercase())
@@ -150,8 +182,11 @@ pub fn focus(id: &str) {
         }
         // Starting an app that runs already brings it up.
         if let Some(app) = entry(entries(), &name, path) {
-            let child = Command::new("gtk-launch").arg(&app.id).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
-            if let Ok(mut child) = child {
+            let start = |program: &str, how: &[&str]| {
+                Command::new(program).args(how).arg(&app.id).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+            };
+            // Plasma can be without GTK.
+            if let Ok(mut child) = start("gtk-launch", &[]).or_else(|_| start("kstart", &["--application"])) {
                 let _ = child.wait();
             }
         }
@@ -160,6 +195,9 @@ pub fn focus(id: &str) {
 
 /// Brings up the first window owned by one of `pids`, in order.
 pub fn focus_process(pids: &[u32]) {
+    if desk::raise(pids) {
+        return;
+    }
     let Some(x) = x() else { return };
     let windows = managed(x);
     let found = pids.iter().find_map(|p| windows.iter().find(|w| owner(x, **w) == Some(*p)));
@@ -170,5 +208,8 @@ pub fn focus_process(pids: &[u32]) {
 
 /// True when the window in front belongs to one of `pids`.
 pub fn in_front(pids: &[u32]) -> bool {
+    if let Some(told) = desk::in_front(pids) {
+        return told;
+    }
     x().and_then(|x| owner(x, front()?)).is_some_and(|p| pids.contains(&p))
 }

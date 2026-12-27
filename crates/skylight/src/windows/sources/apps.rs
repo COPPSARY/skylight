@@ -44,6 +44,17 @@ pub fn opener(kind: &str) -> Option<String> {
     std::path::Path::new(path).is_file().then(|| path.into())
 }
 
+/// Apps from the store that this user has, by their full names.
+pub fn packages() -> Vec<String> {
+    let place = "SOFTWARE\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages";
+    children(HKEY_CURRENT_USER, place)
+}
+
+/// Apps that have notified this user before, by their ids.
+pub fn notified() -> Vec<String> {
+    children(HKEY_CURRENT_USER, "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings")
+}
+
 /// The icon in a program file.
 pub fn icon(path: &str, side: u32) -> Option<Art> {
     unsafe { extract(path, side) }

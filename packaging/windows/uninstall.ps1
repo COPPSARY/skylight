@@ -13,7 +13,7 @@ Remove-Item (Join-Path ([Environment]::GetFolderPath('Programs')) 'Skylight.lnk'
 foreach ($f in 'skylight.exe', 'skylight-hook.exe', 'sky.exe') { Remove-Item (Join-Path $to $f) -ErrorAction SilentlyContinue }
 if ((Test-Path $to) -and -not (Get-ChildItem $to)) { Remove-Item $to }
 if ($Settings) {
-    foreach ($f in 'settings.txt', 'usage.json') {
+    foreach ($f in 'settings.txt', 'usage.json', 'update.txt') {
         Remove-Item (Join-Path $env:APPDATA "Skylight\$f") -ErrorAction SilentlyContinue
     }
 }

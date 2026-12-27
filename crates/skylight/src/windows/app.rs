@@ -150,15 +150,15 @@ impl App {
         let _ = unsafe { KillTimer(Some(self.windows.input), timer as usize) };
     }
 
-    /// Pointer x inside the input window in DIPs, if it is over it.
-    pub(super) fn cursor(&self) -> Option<f32> {
+    /// Pointer inside the input window in DIPs, if it is over it.
+    pub(super) fn cursor(&self) -> Option<(f32, f32)> {
         let (mut p, mut r) = (POINT::default(), RECT::default());
         unsafe {
             GetCursorPos(&mut p).ok()?;
             GetWindowRect(self.windows.input, &mut r).ok()?;
         }
         let inside = p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom;
-        inside.then(|| (p.x - r.left) as f32 / self.ui.scale)
+        inside.then(|| ((p.x - r.left) as f32 / self.ui.scale, (p.y - r.top) as f32 / self.ui.scale))
     }
 }
 
@@ -223,6 +223,9 @@ unsafe extern "system" fn input_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
         }
         WM_APP => with(App::drain),
         window::WM_AGAIN => with(|a| a.open_settings(Page::Look)),
+        // Not inside `with`, as this lasts until it is dropped.
+        #[cfg(windows)]
+        crate::drag::WM_DRAG => { crate::drag::run(h); None }
         WM_HOTKEY => with(|a| a.key(w.0)),
         WM_RBUTTONUP => with(App::settings),
         WM_TIMER => with(|a| a.timer(w.0)),
@@ -233,6 +236,18 @@ unsafe extern "system" fn input_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
             a.look()?;
             a.refresh()
         }),
+        #[cfg(windows)]
+        WM_POWERBROADCAST if w.0 as u32 == PBT_POWERSETTINGCHANGE && unsafe { power::dark(l) }.is_some() => {
+            let dark = unsafe { power::dark(l) } == Some(true);
+            with(|a| a.sleeps(dark, a.locked))
+        }
+        // Also sent when someone else signs in, which changes nothing here.
+        #[cfg(windows)]
+        WM_WTSSESSION_CHANGE => match w.0 as u32 {
+            WTS_SESSION_LOCK => with(|a| a.sleeps(a.dark, true)),
+            WTS_SESSION_UNLOCK => with(|a| a.sleeps(a.dark, false)),
+            _ => None,
+        },
         WM_POWERBROADCAST if matches!(w.0 as u32, PBT_POWERSETTINGCHANGE | PBT_APMPOWERSTATUSCHANGE) => with(App::powered),
         WM_DISPLAYCHANGE | WM_DPICHANGED | WM_POWERBROADCAST => with(App::display_changed),
         WM_CHAR => with(|a| a.typed(w.0 as u16)),
@@ -268,34 +283,56 @@ unsafe extern "system" fn adjust_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> 
             let (x, y) = spot(a);
             a.adjust(|s, ui| s.moved(ui, x, y))
         }),
+        #[cfg(target_os = "macos")]
+        WM_LBUTTONDOWN if with(|a| { let (x, y) = spot(a); a.settings.as_ref().is_some_and(|s| s.grips(x, y)) }) == Some(true) => {
+            skylight_mac::host::drag(h);
+            None
+        }
         WM_LBUTTONDOWN => {
             unsafe { SetCapture(h) };
             with(|a| {
                 let (x, y) = spot(a);
-                a.adjust(|s, _| Ok(s.down(x, y)))
+                a.adjust(|s, ui| s.down(ui, x, y))
             })
         }
         WM_LBUTTONUP => {
             let done = with(|a| {
                 let x = spot(a).0;
-                a.adjust(|s, _| Ok(s.up(x)))
+                a.adjust(|s, ui| s.up(ui, x))
             });
             let _ = unsafe { ReleaseCapture() };
             done
         }
         WM_MOUSELEAVE => with(|a| a.adjust(|s, ui| s.left(ui).map(|_| None))),
         WM_MOUSEWHEEL => with(|a| a.adjust(|s, ui| s.wheel(ui, (w.0 >> 16) as i16 as f32).map(|_| None))),
-        WM_KEYDOWN | WM_SYSKEYDOWN if with(|a| a.settings.as_ref().is_some_and(Settings::listens)) == Some(true) => {
+        WM_KEYDOWN | WM_SYSKEYDOWN if with(|a| a.settings.as_ref().is_some_and(|s| s.hears(w.0 as u32))) == Some(true) => {
             with(|a| a.adjust(|s, _| Ok(s.key(w.0 as u32))))
         }
+        WM_CHAR => with(|a| a.adjust(|s, _| Ok(s.typed(w.0 as u16)))),
         WM_CLOSE => with(App::close_settings),
+        // Free places at the top move the window.
+        #[cfg(windows)]
+        WM_NCHITTEST => {
+            let mut at = POINT { x: l.0 as i16 as i32, y: (l.0 >> 16) as i16 as i32 };
+            let _ = unsafe { windows::Win32::Graphics::Gdi::ScreenToClient(h, &mut at) };
+            let free = with(|a| {
+                let (x, y) = (at.x as f32 / a.ui.scale, at.y as f32 / a.ui.scale);
+                a.settings.as_ref().is_some_and(|s| s.grips(x, y))
+            });
+            return LRESULT(if free == Some(true) { HTCAPTION } else { HTCLIENT } as isize);
+        }
+        #[cfg(windows)]
+        WM_MOVE | WM_SIZE => {
+            unsafe { crate::settings::follow(h) };
+            with(|a| { a.watch_settings(); Ok(()) })
+        }
         WM_ACTIVATE if w.0 & 0xffff != 0 => {
-            let _ = with(App::returned);
+            let _ = with(|a| { a.glance(); a.returned() });
             return unsafe { DefWindowProcW(h, m, w, l) };
         }
         WM_ACTIVATE => {
             // Another window takes the keys now, so stop waiting for them.
-            with(|a| a.adjust(|s, _| Ok(if s.listens() { s.key(VK_ESCAPE.0 as u32) } else { None })));
+            with(|a| { a.glance(); a.adjust(|s, _| Ok(if s.listens() { s.key(VK_ESCAPE.0 as u32) } else { None })) });
             return unsafe { DefWindowProcW(h, m, w, l) };
         }
         _ => return unsafe { DefWindowProcW(h, m, w, l) },

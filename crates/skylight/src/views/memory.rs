@@ -1,7 +1,8 @@
 //! Memory in use: a chip in a ring beside the bar, and the largest apps when open.
 
 use super::parts::tinted;
-use super::{left, Activity, Form, Pointer, EXPANDED_WIDTH as W, PILL};
+use super::{left, Activity, Column, Form, Pointer, EXPANDED_WIDTH as W, PILL};
+use crate::i18n::{fill, tr};
 use crate::render::icons;
 use crate::render::text::{style, Align};
 use crate::shape::Shape;
@@ -31,6 +32,8 @@ pub const HIGH: f32 = 0.88;
 pub const CALM: f32 = 0.82;
 
 pub struct Memory {
+    /// Width of the open card.
+    wide_card: f32,
     now: Use,
     apps: Vec<App>,
     form: Form,
@@ -55,6 +58,7 @@ fn size(gb: f32) -> String {
 impl Memory {
     pub fn new(ui: &Ui, main: &Shape, bubble: &Shape, now: Use) -> Result<Self> {
         let me = Self {
+            wide_card: W,
             now, apps: vec![], form: Form::Hidden,
             card: ui.layer((W, TALL), |_| Ok(()))?,
             pill: ui.layer((COMPACT, PILL), |_| Ok(()))?,
@@ -88,17 +92,17 @@ impl Memory {
         let number = format!("{:.0}", part * 100.0);
         let small = (PILL / 2.0, PILL / 2.0);
         match self.form {
-            Form::Hidden | Form::Bar(_) | Form::Wings(..) => self.bubble.redraw(ui, |c| {
+            Form::Hidden | Form::Bar(_) | Form::Wings(..) | Form::Step => self.bubble.redraw(ui, |c| {
                 c.arc(small, 12.5, 2.4, 1.0, &c.color(tint, 0.25)?)?;
                 c.arc(small, 12.5, 2.4, part, &c.color(tint, 1.0)?)?;
-                tinted(c, &icons::MEMORY, small, 15.0, (1.0, 1.0, 1.0), 0.95)?;
+                tinted(c, &icons::MEMORY, small, 15.0, crate::theme::ink(), 0.95)?;
                 let area = (PILL - 3.0, 0.0, BALL - PILL - 2.0, PILL);
                 c.text.draw(c.dc, &format!("{number}%"), style(13.0, 650.0, Align::Center), area, &c.white(1.0)?)
             }),
             Form::Compact => self.pill.redraw(ui, |c| {
                 c.arc((small.0 + 1.0, small.1), 8.5, 2.8, 1.0, &c.color(tint, 0.25)?)?;
                 c.arc((small.0 + 1.0, small.1), 8.5, 2.8, part, &c.color(tint, 1.0)?)?;
-                c.text.draw(c.dc, "Memory", style(14.0, 600.0, Align::Left), (PILL + 2.0, 0.0, 90.0, PILL), &c.white(1.0)?)?;
+                c.text.draw(c.dc, tr("Memory"), style(14.0, 600.0, Align::Left), (PILL + 2.0, 0.0, 90.0, PILL), &c.white(1.0)?)?;
                 let area = (COMPACT - 74.0, 0.0, 60.0, PILL);
                 c.text.draw(c.dc, &format!("{number}%"), style(14.0, 600.0, Align::Right), area, &c.color(tint, 1.0)?)
             }),
@@ -108,8 +112,9 @@ impl Memory {
                 let area = (MIDDLE.0 - RING, MIDDLE.1 - 12.0, RING * 2.0, 24.0);
                 c.text.draw(c.dc, &format!("{number}%"), style(17.0, 680.0, Align::Center), area, &c.white(1.0)?)?;
                 let under = |y: f32| (PAD - 12.0, MIDDLE.1 + RING + y, RING * 2.0 + 28.0, 16.0);
-                c.text.draw(c.dc, "Memory", style(12.5, 650.0, Align::Center), under(8.0), &c.white(0.95)?)?;
-                let sum = format!("{:.1} of {:.0} GB", self.now.used, self.now.total);
+                c.text.draw(c.dc, tr("Memory"), style(12.5, 650.0, Align::Center), under(8.0), &c.white(0.95)?)?;
+                let (used, total) = (format!("{:.1}", self.now.used), format!("{:.0}", self.now.total));
+                let sum = fill(tr("{used} of {total} GB"), &[("used", &used), ("total", &total)]);
                 c.text.draw(c.dc, &sum, style(11.5, 540.0, Align::Center), under(24.0), &c.white(0.55)?)?;
                 self.draw_apps(ui, c, tint)
             }),
@@ -124,7 +129,7 @@ impl Memory {
                 ui.gpu.rounded(c.dc, &icon.pixels, icon.side, (LIST_X + ICON / 2.0, y), ICON, 4.0)?;
             }
             let x = LIST_X + ICON + 9.0;
-            let end = W - PAD;
+            let end = self.wide_card - PAD;
             c.text.draw(c.dc, &app.name, style(13.5, 540.0, Align::Left), (x, y - 10.0, 128.0, 20.0), &c.white(0.95)?)?;
             let (from, long) = (x + 138.0, end - 62.0 - x - 138.0);
             c.pill((from, y - 2.5, long, 5.0), &c.white(0.14)?);
@@ -132,16 +137,20 @@ impl Memory {
             c.text.draw(c.dc, &size(app.used), style(12.5, 560.0, Align::Right), (end - 60.0, y - 10.0, 60.0, 20.0), &c.white(0.6)?)?;
         }
         if self.apps.is_empty() {
-            let area = (LIST_X, 0.0, W - PAD - LIST_X, TALL);
-            c.text.draw(c.dc, "Looking at your apps\u{2026}", style(13.5, 500.0, Align::Left), area, &c.white(0.45)?)?;
+            let area = (LIST_X, 0.0, self.wide_card - PAD - LIST_X, TALL);
+            c.text.draw(c.dc, tr("Looking at your apps\u{2026}"), style(13.5, 500.0, Align::Left), area, &c.white(0.45)?)?;
         }
         Ok(())
     }
 }
 
 impl Activity for Memory {
+    fn repaint(&mut self, ui: &Ui) -> Result<()> {
+        self.draw(ui)
+    }
+
     fn size(&self, form: Form) -> (f32, f32) {
-        if form == Form::Expanded { (W, TALL) } else { (COMPACT, PILL) }
+        if form == Form::Expanded { (self.wide_card, TALL) } else { (COMPACT, PILL) }
     }
 
     fn arrange(&mut self, ui: &Ui, form: Form) -> Result<()> {
@@ -149,6 +158,16 @@ impl Activity for Memory {
         self.draw(ui)?;
         self.pill.show(ui, form == Form::Compact)?;
         self.card.show(ui, form == Form::Expanded)
+    }
+
+    fn set_column(&mut self, ui: &Ui, col: Column) -> Result<()> {
+        if self.wide_card == col.width {
+            return Ok(());
+        }
+        self.wide_card = col.width;
+        self.card.resize(ui, (col.width, TALL))?;
+        self.card.visual.SetOffset(ui.v3((col.from, 0.0)))?;
+        self.draw(ui)
     }
 
     fn bubble(&self) -> &Layer {

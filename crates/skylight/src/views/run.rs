@@ -2,7 +2,8 @@
 
 use super::parts::tinted;
 use super::tick::Tick;
-use super::{left, Activity, Form, Pointer, EXPANDED_WIDTH as W, PILL};
+use super::{left, Activity, Column, Form, Pointer, EXPANDED_WIDTH as W, PILL};
+use crate::i18n::tr;
 use crate::launch;
 use crate::render::icons::{self, Icon};
 use crate::render::text::{style, Align};
@@ -48,6 +49,8 @@ impl List {
 }
 
 pub struct Runs {
+    /// Width of the open card.
+    wide_card: f32,
     list: List,
     form: Form,
     card: Layer,
@@ -59,6 +62,7 @@ pub struct Runs {
 impl Runs {
     pub fn new(ui: &Ui, main: &Shape, bubble: &Shape) -> Result<Self> {
         let me = Self {
+            wide_card: W,
             list: List::default(),
             form: Form::Hidden,
             card: ui.layer((W, TALL), |_| Ok(()))?,
@@ -98,14 +102,15 @@ impl Runs {
         let Some(item) = self.list.0.last() else { return Ok(()) };
         let run = &item.run;
         let (glyph, tint, state): (&Icon, _, _) = match run.code {
-            None => (&icons::PROMPT, BLUE, "Running"),
-            Some(0) => (&icons::CHECK, GREEN, "Passed"),
-            Some(_) => (&icons::CROSS, RED, "Failed"),
+            None => (&icons::PROMPT, BLUE, tr("Running")),
+            Some(0) => (&icons::CHECK, GREEN, tr("Passed")),
+            Some(_) => (&icons::CROSS, RED, tr("Failed")),
         };
         let seconds = if run.code.is_some() { run.seconds } else { item.at.elapsed().as_secs() };
         let time = format!("{}:{:02}", seconds / 60, seconds % 60);
+        let width = self.wide_card;
         match self.form {
-            Form::Hidden | Form::Bar(_) | Form::Wings(..) => self.bubble.redraw(ui, |c| {
+            Form::Hidden | Form::Bar(_) | Form::Wings(..) | Form::Step => self.bubble.redraw(ui, |c| {
                 let middle = (PILL / 2.0, PILL / 2.0);
                 if !passed {
                     c.disc(middle, 12.0, &c.color(tint, 0.22)?);
@@ -124,11 +129,11 @@ impl Runs {
                     c.disc(at, 21.0, &c.color(tint, 0.2)?);
                     tinted(c, glyph, at, 25.0, tint, 1.0)?;
                 }
-                let (x, w) = (PAD + 56.0, W - PAD * 2.0 - 56.0 - 64.0);
+                let (x, w) = (PAD + 56.0, width - PAD * 2.0 - 56.0 - 64.0);
                 c.text.draw(c.dc, &run.name, style(16.0, 620.0, Align::Left), (x, 19.0, w, 24.0), &c.white(1.0)?)?;
                 let under = if run.folder.is_empty() { state.into() } else { format!("{state} \u{b7} {}", run.folder) };
                 c.text.draw(c.dc, &under, style(14.0, 500.0, Align::Left), (x, 42.0, w, 20.0), &c.color(tint, 1.0)?)?;
-                let area = (W - PAD - 70.0, 0.0, 70.0, TALL);
+                let area = (width - PAD - 70.0, 0.0, 70.0, TALL);
                 c.text.draw(c.dc, &time, style(20.0, 600.0, Align::Right), area, &c.white(1.0)?)
             }),
         }
@@ -136,8 +141,12 @@ impl Runs {
 }
 
 impl Activity for Runs {
+    fn repaint(&mut self, ui: &Ui) -> Result<()> {
+        self.draw(ui)
+    }
+
     fn size(&self, form: Form) -> (f32, f32) {
-        if form == Form::Expanded { (W, TALL) } else { (COMPACT, PILL) }
+        if form == Form::Expanded { (self.wide_card, TALL) } else { (COMPACT, PILL) }
     }
 
     fn arrange(&mut self, ui: &Ui, form: Form) -> Result<()> {
@@ -145,6 +154,17 @@ impl Activity for Runs {
         self.draw(ui)?;
         self.pill.show(ui, form == Form::Compact)?;
         self.card.show(ui, form == Form::Expanded)
+    }
+
+    fn set_column(&mut self, ui: &Ui, col: Column) -> Result<()> {
+        if self.wide_card == col.width {
+            return Ok(());
+        }
+        self.wide_card = col.width;
+        self.card.resize(ui, (col.width, TALL))?;
+        self.card.visual.SetOffset(ui.v3((col.from, 0.0)))?;
+        self.tick.place(ui, (col.from + PAD + 21.0, TALL / 2.0))?;
+        self.draw(ui)
     }
 
     fn bubble(&self) -> &Layer {

@@ -65,7 +65,7 @@ impl LauncherView {
         let over = self.over;
         let total = apps.len();
         match self.form {
-            Form::Hidden | Form::Bar(_) | Form::Wings(..) => self.bubble.redraw(ui, |c| {
+            Form::Hidden | Form::Bar(_) | Form::Wings(..) | Form::Step => self.bubble.redraw(ui, |c| {
                 let middle = (PILL / 2.0, PILL / 2.0);
                 c.disc(middle, 12.0, &c.color((0.36, 0.78, 0.98), 0.22)?);
                 tinted(c, &icons::ISLAND, middle, 17.0, (0.36, 0.78, 0.98), 1.0)
@@ -112,6 +112,10 @@ impl LauncherView {
 }
 
 impl Activity for LauncherView {
+    fn repaint(&mut self, ui: &Ui) -> Result<()> {
+        self.draw(ui)
+    }
+
     fn size(&self, form: Form) -> (f32, f32) {
         if form == Form::Expanded { (W, H) } else { (COMPACT, PILL) }
     }

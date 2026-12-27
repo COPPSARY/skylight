@@ -3,6 +3,7 @@
 [← Back to the README](../README.md) · [User guide](guide.md) · [Calls](calls.md)
 
 - [Usage](#usage)
+- [What a tool is doing](#what-a-tool-is-doing)
 - [Answer from the island](#answer-from-the-island)
 - [Connecting](#connecting)
 
@@ -13,13 +14,41 @@ ring if you turn **Show usage as numbers** off. Open it for the
 weekly limit and a list of sessions. When a session finishes, a preview of its
 reply appears. Hover to read it all.
 
+## What a tool is doing
+
+Right after you send a prompt, the closed island says so for a few seconds, such as "Claude is working
+on my-site". When the tool goes on to do something, it says that instead: "Claude updating Hero.tsx",
+"running tests" or "searching the web". Then the bar is as it was, with the small sign that
+something is working.
+
+It does not come back for every step. In a long turn it says what the tool is at about every minute and a
+half at most. With several sessions of one tool, the folder is behind it. Questions, permission requests
+and other alerts go first.
+
+It also shows while the tool's own window is in front, and over a window in the island's place. The second
+follows **Alerts while hidden** in settings.
+
+- **Show what they are doing**, under "AI tools", turns it off.
+- **With the name of the file** leaves the name out: "Claude updating a file".
+
+When it shows depends on the tool. The hooked tool and the third tool tell each step as it begins, with one more entry
+in their settings, which is only there while this is on. It starts a small program for each step.
+The third tool waits for that program, which takes a moment; the hooked tool does not. The tool that keeps logs
+needs no entry, but its log is only looked at every few seconds, so there the line can come up to eight seconds late.
+
 ## Answer from the island
 
 - **Questions:** when a tool gives you choices, they appear as buttons. Click one, tick several
   where that is allowed, or write something else.
 - **Permission:** allow or deny a command, or approve a plan. The whole text is shown, and the
-  island never allows anything without your click.
+  island never allows anything without your click. Each command begins at the left edge. An arrow in
+  front of a line means that it goes on with the one above, and one behind it that a word was too long
+  for the line. The arrows are not part of the command.
 - **Replies:** open a finished session, click "Reply", write, and press Enter. Esc stops writing.
+  The island then shows what you wrote, with "You:" in front, while the tool works and above its answer.
+
+The hooked tool's terminal cannot show a message that came from outside. It says "Reply from Skylight"
+instead, and the tool is asked to begin its answer by quoting what you wrote.
 
 You can always answer in the tool itself instead. Some tools show their own prompt only after the
 island lets go, which it does when you switch to that window, close the island, or wait a while.
@@ -40,15 +69,22 @@ The third tool counts as busy while the island waits for your reply, which is wh
 
 ## Connecting
 
-The island connects to every tool it finds when it opens. It adds a few entries to that tool's own
-settings, after saving a copy of the file beside it, with `.before-skylight` at the end of its name. "AI tools" in the settings shows each tool by name.
+When the island opens, it asks before connecting to any new tools it finds. **Connect** adds a few
+entries to the settings of each tool on the card. First it saves a copy of each existing file beside
+it, with `.before-skylight` at the end of its name. It keeps existing connections up to date.
+
+Choose **Not now** to leave those tools off. You can turn them on one at a time under **AI tools**
+in settings. If you leave the card unanswered, swipe to it on the open island or wait for the
+island to ask again the next time it starts. While it waits, it can still read local logs for usage
+and replies without changing the tool's settings.
 
 The tool that keeps logs runs nothing of others until you agree: type `/hooks` in it once and trust
 Skylight. Its usage and replies work without that. The hooked tool's usage appears after your next
 message in a terminal.
 
 To disconnect a tool, right-click, then "AI tools", and turn it off. That removes the entries, and
-it stays off.
+it stays off. Turning it off in `settings.txt` does the same, but turning it on there does not
+connect it: only the switch does, or **Connect** when the island asks at its next start.
 
 "Show AI usage" on the same page takes usage out of the bar.
 

@@ -7,10 +7,12 @@ use std::time::{Duration, Instant};
 #[cfg_attr(target_os = "macos", path = "../mac/sources/power.rs")]
 #[cfg_attr(target_os = "linux", path = "../linux/sources/power.rs")]
 mod os;
+#[cfg(windows)]
+pub use os::dark;
 pub use os::{read, start};
 
 /// Plugging in may switch the power mode as well, which is one event, not two.
-const TOGETHER: Duration = Duration::from_secs(4);
+pub const TOGETHER: Duration = Duration::from_secs(4);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
@@ -27,6 +29,18 @@ pub struct Reading {
     plugged: bool,
     percent: u8,
     saver: bool,
+}
+
+impl Reading {
+    /// Whether to do without what only looks nice.
+    pub fn thrifty(self) -> bool {
+        self.saver && !self.plugged
+    }
+
+    /// Battery level in percent, and whether it is plugged in.
+    pub fn level(self) -> (u8, bool) {
+        (self.percent, self.plugged)
+    }
 }
 
 /// Tells what is news from one reading to the next.
@@ -77,6 +91,11 @@ impl Power {
         (last != name && !self.recent(at)).then_some(Change::Mode(name))
     }
 
+    /// Somebody else already told of a change, which may move the power mode too.
+    pub fn told(&mut self, at: Instant) {
+        self.moved = Some(at);
+    }
+
     fn recent(&self, at: Instant) -> bool {
         self.moved.is_some_and(|t| at.duration_since(t) < TOGETHER)
     }
@@ -95,6 +114,13 @@ mod tests {
         let (mut p, now) = (Power::default(), Instant::now());
         assert_eq!(p.look(at(8, false, true), 20, now), None);
         assert_eq!((p.mode(2, now), p.mode(2, now)), (None, None));
+    }
+
+    #[test]
+    fn battery_saver_matters_only_on_battery() {
+        assert!(at(50, false, true).thrifty());
+        assert!(!at(50, true, true).thrifty());
+        assert!(!at(50, false, false).thrifty());
     }
 
     #[test]
@@ -130,6 +156,10 @@ mod tests {
         let later = now + TOGETHER;
         assert_eq!(p.look(at(60, true, true), 20, later), Some(Change::Saver(true)));
         assert_eq!(p.mode(2, later + TOGETHER), Some(Change::Mode("Balanced")));
+        // An app told of it first, and then not again.
+        p.told(later + TOGETHER * 3);
+        assert_eq!(p.mode(4, later + TOGETHER * 3), None);
+        assert_eq!(p.mode(2, later + TOGETHER * 5), Some(Change::Mode("Balanced")));
         // A game starts and ends.
         assert_eq!((p.mode(5, later + TOGETHER), p.mode(2, later + TOGETHER)), (None, None));
     }

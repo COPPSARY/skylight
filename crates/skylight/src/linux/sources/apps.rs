@@ -132,8 +132,11 @@ fn themed(name: &str, side: u32) -> Option<PathBuf> {
     let mut best: Option<(u32, PathBuf)> = None;
     let roots = data().into_iter().map(|d| d.join("icons"));
     for root in roots.chain([home().join(".icons")]) {
-        for theme in ["Yaru", "hicolor", "Adwaita"] {
-            for size in std::fs::read_dir(root.join(theme)).into_iter().flatten().flatten() {
+        for theme in ["Yaru", "hicolor", "breeze", "Adwaita"] {
+            // Breeze has the sizes inside the kind, the others around it.
+            let inside = theme == "breeze";
+            let folder = if inside { root.join(theme).join("apps") } else { root.join(theme) };
+            for size in std::fs::read_dir(folder).into_iter().flatten().flatten() {
                 let size = size.path();
                 let label = size.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 // Small drawn-for-symbols and double sizes are not wanted.
@@ -142,7 +145,8 @@ fn themed(name: &str, side: u32) -> Option<PathBuf> {
                 }
                 let pixels: u32 = label.split('x').next().and_then(|n| n.parse().ok()).unwrap_or(0);
                 for (ending, worth) in [("svg", 10_000), ("png", pixels)] {
-                    let file = size.join("apps").join(format!("{name}.{ending}"));
+                    let apps = if inside { size.clone() } else { size.join("apps") };
+                    let file = apps.join(format!("{name}.{ending}"));
                     // The smallest that is big enough, else the biggest.
                     let score = if worth >= side { 20_000 - worth } else { worth };
                     if best.as_ref().is_none_or(|b| score > b.0) && file.is_file() {

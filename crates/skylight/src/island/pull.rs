@@ -33,13 +33,15 @@ pub enum Step {
     Up,
 }
 
-/// What a pull looks like: shift to the side, extra width and height, blur.
+/// What a pull looks like: shift to the side, extra width and height, and how
+/// far the content has faded. Blurring all of it instead takes too long for
+/// screens that show 240 pictures a second.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Bend {
     pub shift: f32,
     pub wide: f32,
     pub tall: f32,
-    pub blur: f32,
+    pub fade: f32,
 }
 
 /// What a finished step leaves behind until the fingers rest.
@@ -212,7 +214,7 @@ impl Pull {
         let up = give(y.max(0.0), tall * 0.45);
         let down = give((-y).max(0.0), 16.0);
         let near = if free { (x.abs().max(y.max(0.0)) / SLOW).min(1.0) } else { 0.0 };
-        Bend { shift, wide: shift.abs() * 0.3 - up * 0.08, tall: down - up - shift.abs() * 0.06, blur: near * 8.0 }
+        Bend { shift, wide: shift.abs() * 0.3 - up * 0.08, tall: down - up - shift.abs() * 0.06, fade: near * 0.6 }
     }
 }
 
@@ -242,10 +244,10 @@ mod tests {
         let (a, b, c) = (at(-20.0).shift, at(-40.0).shift, at(-4000.0).shift);
         assert!(a > 0.0 && b > a && b - a < a && c > b && c < 46.0, "{a} {b} {c}");
         assert_eq!(at(20.0).shift, -a);
-        assert!(at(60.0).blur > at(20.0).blur);
+        assert!(at(60.0).fade > at(20.0).fade);
         // The same pull with nowhere to go.
         let stuck = Pull { by: (-4000.0, 0.0), ..Default::default() }.bend(200.0, false);
-        assert!(stuck.shift < 18.0 && stuck.blur == 0.0);
+        assert!(stuck.shift < 18.0 && stuck.fade == 0.0);
     }
 
     #[test]

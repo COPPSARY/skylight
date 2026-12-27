@@ -125,7 +125,7 @@ pub(super) fn random(bytes: &mut [u8]) {
     unsafe { arc4random_buf(bytes.as_mut_ptr(), bytes.len()) };
 }
 
-pub(super) fn sha256(data: &[u8]) -> [u8; 32] {
+pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
     unsafe extern "C" {
         fn CC_SHA256(data: *const u8, length: u32, out: *mut u8) -> *mut u8;
     }

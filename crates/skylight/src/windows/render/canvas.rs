@@ -30,7 +30,7 @@ impl Canvas<'_> {
         unsafe { self.dc.CreateSolidColorBrush(&D2D1_COLOR_F { r, g, b, a }, None) }
     }
     pub fn white(&self, a: f32) -> Result<ID2D1SolidColorBrush> {
-        self.color((1.0, 1.0, 1.0), a)
+        self.color(crate::theme::ink(), a)
     }
     /// A spot of colour that fades out towards `radius`.
     pub fn glow(&self, (x, y): (f32, f32), radius: f32, (r, g, b): (f32, f32, f32), a: f32) -> Result<ID2D1RadialGradientBrush> {

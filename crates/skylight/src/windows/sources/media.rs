@@ -36,7 +36,7 @@ struct Held {
 pub fn start(side: u32, icon: u32, favourite: Option<String>) -> Sender<Command> {
     let (send, receive) = channel();
     let me = send.clone();
-    std::thread::spawn(move || {
+    crate::sources::work("media", move || {
         unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
         let Ok(manager) = Manager::RequestAsync().and_then(|m| m.join()) else { return };
         let tell = me.clone();
@@ -165,6 +165,13 @@ impl Desk {
             Command::Favour(id) => {
                 let same = self.wishes.favourite.as_ref() == Some(&id);
                 self.wishes.favourite = (!same).then_some(id);
+                self.wishes.fav_ack.user_rev = self.wishes.fav_ack.user_rev.wrapping_add(1);
+            }
+            Command::SetFavourite(id, seq) => {
+                if seq >= self.wishes.fav_ack.set_seq {
+                    self.wishes.favourite = id;
+                    self.wishes.fav_ack.set_seq = seq;
+                }
             }
             Command::ToggleIn(id) => {
                 if let Some((_, held)) = self.held.iter().find(|(i, _)| *i == id) {
@@ -224,7 +231,7 @@ impl Desk {
                 favourite: favourite.as_ref() == Some(id),
             })
             .collect();
-        post(Event::Media(track, players, favourite));
+        post(Event::Media(track, players, favourite, self.wishes.fav_ack));
     }
 }
 

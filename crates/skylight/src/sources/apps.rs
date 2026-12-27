@@ -10,7 +10,7 @@ use std::sync::Arc;
 mod sys;
 pub use sys::exe;
 #[cfg(windows)]
-pub use sys::{icon, opener};
+pub use sys::{icon, notified, opener, packages};
 #[cfg(target_os = "linux")]
 pub use sys::{entries, entry, picture};
 

@@ -7,6 +7,19 @@
 mod pen;
 pub use pen::draw;
 
+/// The icon the Ribbon theme shows instead, if it has one of its own.
+pub fn themed(usual: &Icon) -> &Icon {
+    let is = |other: &Icon| (usual.fill, usual.line) == (other.fill, other.line);
+    match () {
+        _ if !crate::theme::cute() => usual,
+        _ if is(&GEAR) => &BOW,
+        _ if is(&BELL) => &CAT,
+        _ if is(&NOTE) || is(&STAR) => &HEART,
+        _ if is(&STAR_LINE) => &HEART_LINE,
+        _ => usual,
+    }
+}
+
 pub struct Icon {
     /// Absolute `M`, `L`, `C` and `Z` commands.
     pub(super) fill: &'static str,
@@ -21,6 +34,11 @@ pub const LOGO: Icon = Icon {
     fill: "M21.5 2.5 L21.5 6.375 C21.5 8.86 19.485 10.875 17 10.875 L2.5 10.875 C2.5 6.249 6.529 2.5 11.5 2.5 Z \
            M2.5 21.5 L2.5 17.625 C2.5 15.14 4.515 13.125 7 13.125 L21.5 13.125 C21.5 17.751 17.471 21.5 12.5 21.5 Z",
     line: "", pen: (0.0, 0.0),
+};
+/// An arrow that turns back.
+pub const UNDO: Icon = Icon {
+    fill: "", line: "M9 5.5 L4 10.5 L9 15.5 M4 10.5 L14.5 10.5 C18 10.5 20 12.7 20 15.5 C20 17 19.5 18 18.8 19",
+    pen: (0.0, 1.9),
 };
 pub const PLAY: Icon = Icon { fill: "M7.5 5 L19 12 L7.5 19 Z", line: "", pen: (2.6, 0.0) };
 pub const PAUSE: Icon = Icon {
@@ -49,7 +67,7 @@ pub const BELL: Icon = Icon {
 };
 pub const CHECK: Icon = Icon { fill: "", line: "M5.5 12.8 L10 17.2 L18.5 7.2", pen: (0.0, 2.6) };
 pub const ALERT: Icon = Icon {
-    fill: "M12 17.9 L12.01 17.9 L12 17.91 Z", line: "M12 5.6 L12 13.4", pen: (2.8, 2.6),
+    fill: "M12 18.7 L12.01 18.7 L12 18.71 Z", line: "M12 5.2 L12 13", pen: (3.9, 3.5),
 };
 pub const NOTE: Icon = Icon {
     fill: "M9.4 17.4 C9.4 20 4.8 20.4 4.8 17.8 C4.8 15.6 9.4 15 9.4 17.4 Z \
@@ -67,10 +85,64 @@ pub const MIXER: Icon = Icon {
     fill: "M8.2 5.2 L8.2 7.8 L9 7.8 L9 5.2 Z M15 10.7 L15 13.3 L15.8 13.3 L15.8 10.7 Z M10.2 16.2 L10.2 18.8 L11 18.8 L11 16.2 Z",
     line: "M4 6.5 L20 6.5 M4 12 L20 12 M4 17.5 L20 17.5", pen: (2.6, 1.7),
 };
+/// A Christmas tree in three layers, from the lowest, and what is on it.
+pub const TREE_LOW: Icon = Icon {
+    fill: "M12 9 L20.2 19.8 C18.6 21.6 16.8 19.9 15.2 21 C13.6 22 10.4 22 8.8 21 C7.2 19.9 5.4 21.6 3.8 19.8 Z", line: "", pen: (0.8, 0.0),
+};
+pub const TREE_MIDDLE: Icon = Icon {
+    fill: "M12 5.4 L17.9 14.4 C16.6 16 15.2 14.6 14 15.5 C13 16.2 11 16.2 10 15.5 C8.8 14.6 7.4 16 6.1 14.4 Z", line: "", pen: (0.8, 0.0),
+};
+pub const TREE_TOP: Icon = Icon {
+    fill: "M12 2.4 L15.9 9.2 C14.8 10.6 13.9 9.5 13 10.1 C12.4 10.5 11.6 10.5 11 10.1 C10.1 9.5 9.2 10.6 8.1 9.2 Z", line: "", pen: (0.8, 0.0),
+};
+pub const TREE_GARLAND: Icon = Icon {
+    fill: "", pen: (0.0, 0.36),
+    line: "M10.2 6.6 C11.4 8 13.2 7.9 14.6 7.2 M8.3 11.4 C10.6 13.6 14 13.2 16.4 12.3 M6.1 17 C9.4 19.2 14.6 18.4 18.4 17.4",
+};
+pub const TREE_SNOW: Icon = Icon {
+    fill: "", pen: (0.0, 1.1),
+    line: "M12 2.6 L13.6 5.4 M12 2.6 L10.4 5.4 M8.1 9.2 C9.2 10.6 10.1 9.5 11 10.1 M13 10.1 C13.9 9.5 14.8 10.6 15.9 9.2 \
+           M6.1 14.4 C7.4 16 8.8 14.6 10 15.5 M14 15.5 C15.2 14.6 16.6 16 17.9 14.4 \
+           M3.8 19.8 C5.4 21.6 7.2 19.9 8.8 21 M15.2 21 C16.8 19.9 18.6 21.6 20.2 19.8",
+};
+/// The two loops of a bow, and the line round them.
+const BOW_SHAPE: &str = "M12 10.6 C9.6 6.6 4.4 3.6 2.4 6.6 C0.8 9.4 0.8 15 2.6 17.4 C4.8 20 9.6 16.8 12 13.4 \
+    C14.4 16.8 19.2 20 21.4 17.4 C23.2 15 23.2 9.4 21.6 6.6 C19.6 3.6 14.4 6.6 12 10.6 Z";
+pub const BOW: Icon = Icon { fill: BOW_SHAPE, line: "", pen: (0.6, 0.0) };
+pub const BOW_LINE: Icon = Icon { fill: "", line: BOW_SHAPE, pen: (0.0, 1.3) };
+/// Shapes for the Ribbon theme's pattern.
+pub const HEART: Icon = Icon {
+    fill: "M12 20 C5 15.2 3 12 3 8.8 C3 6 5.2 4.2 7.6 4.2 C9.6 4.2 11.2 5.4 12 7 C12.8 5.4 14.4 4.2 16.4 4.2 \
+           C18.8 4.2 21 6 21 8.8 C21 12 19 15.2 12 20 Z",
+    line: "", pen: (0.0, 0.0),
+};
+pub const HEART_LINE: Icon = Icon { fill: "", line: HEART.fill, pen: (0.0, 1.6) };
+/// A cat's face: eyes shut, a little mouth and whiskers.
+pub const CAT: Icon = Icon {
+    fill: "", pen: (0.0, 1.1),
+    line: "M5.5 9.5 L5.8 3.5 L9.6 6.4 C11.2 6 12.8 6 14.4 6.4 L18.2 3.5 L18.5 9.5 C20 15 16.5 19 12 19 C7.5 19 4 15 5.5 9.5 Z \
+           M7.8 11.5 C8.5 12.5 9.7 12.5 10.4 11.5 M13.6 11.5 C14.3 12.5 15.5 12.5 16.2 11.5 \
+           M10.4 14.6 C10.8 15.5 11.7 15.5 12 14.6 C12.3 15.5 13.2 15.5 13.6 14.6 \
+           M6 13.2 L1.2 12.4 M6.2 15.2 L1.6 16.4 M18 13.2 L22.8 12.4 M17.8 15.2 L22.4 16.4",
+};
+pub const PAW: Icon = Icon {
+    fill: "M12 11.5 C15 11.5 18 15.5 17 18.2 C16 20.8 13.8 19 12 19 C10.2 19 8 20.8 7 18.2 C6 15.5 9 11.5 12 11.5 Z",
+    line: "M5.4 11.2 L5.8 12 M9 6.4 L9.3 7.6 M15 6.4 L14.7 7.6 M18.6 11.2 L18.2 12", pen: (0.8, 3.6),
+};
+/// Snowy hills in the lower part of a theme's sample, behind and in front.
+pub const HILL_BACK: Icon = Icon {
+    fill: "M0.3 14.6 C3.5 12.4 6.5 13 9.5 14.8 C13.5 13 19 11.8 23.7 14 L23.7 17.9 C23.7 19.2 22.7 20.1 21.5 20.1 L2.5 20.1 C1.3 20.1 0.3 19.2 0.3 17.9 Z",
+    line: "", pen: (0.0, 0.0),
+};
+pub const HILL: Icon = Icon {
+    fill: "M0.3 17.2 C4 15.8 8 17 12 17.9 C16 17.6 20 15.8 23.7 16.8 L23.7 17.9 C23.7 19.2 22.7 20.1 21.5 20.1 L2.5 20.1 C1.3 20.1 0.3 19.2 0.3 17.9 Z",
+    line: "", pen: (0.0, 0.0),
+};
 const STAR_SHAPE: &str = "M12 4.4 L14.3 9.3 L19.6 10 L15.7 13.7 L16.7 19 L12 16.4 L7.3 19 L8.3 13.7 L4.4 10 L9.7 9.3 Z";
 pub const STAR: Icon = Icon { fill: STAR_SHAPE, line: "", pen: (1.6, 0.0) };
 pub const STAR_LINE: Icon = Icon { fill: "", line: STAR_SHAPE, pen: (0.0, 1.6) };
 pub const BACK: Icon = Icon { fill: "", line: "M14.6 5.6 L8.2 12 L14.6 18.4", pen: (0.0, 2.4) };
+pub const DOWN: Icon = Icon { fill: "", line: "M5.6 9.4 L12 15.8 L18.4 9.4", pen: (0.0, 2.4) };
 pub const MORE: Icon = Icon { fill: "", line: "M9.4 5.6 L15.8 12 L9.4 18.4", pen: (0.0, 2.2) };
 pub const GO: Icon = Icon {
     fill: "", line: "M7 17 L17 7 M9 7 L17 7 L17 15", pen: (0.0, 2.2),
@@ -97,6 +169,31 @@ pub const LEAF: Icon = Icon {
     fill: "M19.4 4.6 C10 4.6 5 8.4 5 13.4 C5 16.6 7.4 18.6 10.4 18.6 C16.4 18.6 19.4 13 19.4 4.6 Z",
     line: "M4.4 20.4 C6 16.6 9 13 13.4 10.6", pen: (0.8, 1.6),
 };
+pub const SCREEN: Icon = Icon {
+    fill: "", pen: (0.0, 1.9),
+    line: "M5.4 4.6 L18.6 4.6 C20.2 4.6 21 5.4 21 7 L21 13.6 C21 15.2 20.2 16 18.6 16 L5.4 16 C3.8 16 3 15.2 3 13.6 L3 7 C3 5.4 3.8 4.6 5.4 4.6 Z M8.4 19.6 L15.6 19.6 M12 16 L12 19.6",
+};
+pub const BATTERY: Icon = Icon {
+    fill: "M6.6 10.4 L13 10.4 L13 13.6 L6.6 13.6 Z", pen: (1.6, 1.8),
+    line: "M5.6 6.8 L16.2 6.8 C17.8 6.8 18.8 7.8 18.8 9.4 L18.8 14.6 C18.8 16.2 17.8 17.2 16.2 17.2 L5.6 17.2 C4 17.2 3 16.2 3 14.6 L3 9.4 C3 7.8 4 6.8 5.6 6.8 Z M21.4 10.6 L21.4 13.4",
+};
+pub const PLUG: Icon = Icon {
+    fill: "M7.4 9.6 L16.6 9.6 L16.6 11.4 C16.6 14.2 14.8 16 12 16 C9.2 16 7.4 14.2 7.4 11.4 Z",
+    line: "M9.4 4 L9.4 9 M14.6 4 L14.6 9 M12 16 L12 20.6", pen: (1.4, 2.0),
+};
+pub const MOON: Icon = Icon {
+    fill: "M10 4.4 C8.4 9.6 12.6 15.8 19.2 15 C17.6 18.2 14.8 19.8 11.8 19.6 C7.6 19.4 4.4 16 4.4 11.8 C4.4 8.4 6.6 5.4 10 4.4 Z", line: "", pen: (1.4, 0.0),
+};
+/// Two sides that weigh the same.
+pub const BALANCE: Icon = Icon {
+    fill: "M2.8 13.6 L9 13.6 C8.6 15.4 7.4 16.2 5.9 16.2 C4.4 16.2 3.2 15.4 2.8 13.6 Z M15 13.6 L21.2 13.6 C20.8 15.4 19.6 16.2 18.1 16.2 C16.6 16.2 15.4 15.4 15 13.6 Z",
+    line: "M12 4 L12 19.8 M8.6 19.8 L15.4 19.8 M5.4 6.8 L18.6 6.8 M5.9 6.8 L3 13.4 M5.9 6.8 L8.8 13.4 M18.1 6.8 L15.2 13.4 M18.1 6.8 L21 13.4", pen: (0.8, 1.6),
+};
+pub const SUN: Icon = Icon {
+    fill: "M12 8.4 C14 8.4 15.6 10 15.6 12 C15.6 14 14 15.6 12 15.6 C10 15.6 8.4 14 8.4 12 C8.4 10 10 8.4 12 8.4 Z", pen: (0.6, 2.0),
+    line: "M12 3 L12 4.6 M12 19.4 L12 21 M3 12 L4.6 12 M19.4 12 L21 12 M5.6 5.6 L6.8 6.8 M17.2 17.2 L18.4 18.4 M18.4 5.6 L17.2 6.8 M6.8 17.2 L5.6 18.4",
+};
+pub const DOWNLOAD: Icon = Icon { fill: "", line: "M12 4 L12 14.6 M7.2 10.2 L12 15 L16.8 10.2 M5 19.4 L19 19.4", pen: (0.0, 2.2) };
 /// Dial, for the power mode.
 pub const GAUGE: Icon = Icon {
     fill: "M12 13.4 L12.01 13.4 L12 13.41 Z",
@@ -111,34 +208,34 @@ pub const MEMORY: Icon = Icon {
     pen: (0.0, 2.0),
 };
 pub const BLUETOOTH: Icon = Icon { fill: "", line: "M7 8 L17 16 L12 20.4 L12 3.6 L17 8 L7 16", pen: (0.0, 1.9) };
-pub const EARBUDS: Icon = Icon {
-    fill: "M9.4 5.2 C6.6 4.4 4 6 4 8.8 C4 11.4 6 12.8 8 12.4 L8 18.4 C8 19.8 10 19.8 10 18.4 L10 8.4 Z \
-           M14.6 5.2 C17.4 4.4 20 6 20 8.8 C20 11.4 18 12.8 16 12.4 L16 18.4 C16 19.8 14 19.8 14 18.4 L14 8.4 Z",
-    line: "", pen: (0.8, 0.0),
-};
 pub const KEYBOARD: Icon = Icon {
     fill: "", pen: (0.0, 1.8),
     line: "M5 6.6 L19 6.6 C20.4 6.6 21 7.4 21 8.6 L21 15.4 C21 16.6 20.4 17.4 19 17.4 L5 17.4 C3.6 17.4 3 16.6 3 15.4 L3 8.6 C3 7.4 3.6 6.6 5 6.6 Z \
            M6.8 10.2 L6.81 10.2 M10.2 10.2 L10.21 10.2 M13.6 10.2 L13.61 10.2 M17 10.2 L17.01 10.2 M8.6 14 L15.4 14",
 };
-pub const MOUSE: Icon = Icon {
-    fill: "", line: "M12 3.4 C15.4 3.4 17.4 5.8 17.4 9 L17.4 15 C17.4 18.2 15.4 20.6 12 20.6 C8.6 20.6 6.6 18.2 6.6 15 L6.6 9 C6.6 5.8 8.6 3.4 12 3.4 Z M12 7 L12 10",
-    pen: (0.0, 1.9),
-};
-pub const GAMEPAD: Icon = Icon {
-    fill: "", pen: (0.0, 1.8),
-    line: "M8 6.8 L16 6.8 C19 6.8 20.4 9 21 13 C21.6 16.6 20.4 18.4 18.6 18.4 C16.6 18.4 16 15.4 14.4 15.4 L9.6 15.4 C8 15.4 7.4 18.4 5.4 18.4 C3.6 18.4 2.4 16.6 3 13 C3.6 9 5 6.8 8 6.8 Z \
-           M8.4 9.4 L8.4 12.6 M6.8 11 L10 11 M15.6 11 L15.61 11",
-};
 pub const PHONE: Icon = Icon {
     fill: "", line: "M9 3 L15 3 C16.6 3 17.4 3.8 17.4 5.4 L17.4 18.6 C17.4 20.2 16.6 21 15 21 L9 21 C7.4 21 6.6 20.2 6.6 18.6 L6.6 5.4 C6.6 3.8 7.4 3 9 3 Z M11 5.6 L13 5.6",
     pen: (0.0, 1.9),
 };
-pub const WATCH: Icon = Icon {
-    fill: "", line: "M9 6.6 L15 6.6 C16.6 6.6 17.4 7.4 17.4 9 L17.4 15 C17.4 16.6 16.6 17.4 15 17.4 L9 17.4 C7.4 17.4 6.6 16.6 6.6 15 L6.6 9 C6.6 7.4 7.4 6.6 9 6.6 Z M9 3.4 L15 3.4 M9 20.6 L15 20.6 M12 9.6 L12 12.2 L13.8 13.4",
-    pen: (0.0, 1.8),
+pub const SEARCH: Icon = Icon {
+    fill: "", pen: (0.0, 2.1),
+    line: "M10.6 4.8 C13.8 4.8 16.4 7.4 16.4 10.6 C16.4 13.8 13.8 16.4 10.6 16.4 C7.4 16.4 4.8 13.8 4.8 10.6 C4.8 7.4 7.4 4.8 10.6 4.8 Z M15 15 L19.4 19.4",
 };
 pub const DROP: Icon = Icon { fill: "M12 3.8 C15.4 8 17.8 11 17.8 14.4 C17.8 17.8 15.2 20.2 12 20.2 C8.8 20.2 6.2 17.8 6.2 14.4 C6.2 11 8.6 8 12 3.8 Z", line: "", pen: (1.0, 0.0) };
+/// The island with cut corners, filled and as an outline, for a size of 72.
+pub const CUT: Icon = Icon {
+    fill: "M2.6 7.5 L21.4 7.5 L24 10.1 L24 13.9 L21.4 16.5 L2.6 16.5 L0 13.9 L0 10.1 Z", line: "", pen: (0.0, 0.0),
+};
+pub const CUT_LINE: Icon = Icon {
+    fill: "", line: "M2.6 7.5 L21.4 7.5 L24 10.1 L24 13.9 L21.4 16.5 L2.6 16.5 L0 13.9 L0 10.1 Z", pen: (0.0, 0.6),
+};
+/// The same with only two of them cut.
+pub const SLASH: Icon = Icon {
+    fill: "M2.6 7.5 L24 7.5 L24 13.9 L21.4 16.5 L0 16.5 L0 10.1 Z", line: "", pen: (0.0, 0.0),
+};
+pub const SLASH_LINE: Icon = Icon {
+    fill: "", line: "M2.6 7.5 L24 7.5 L24 13.9 L21.4 16.5 L0 16.5 L0 10.1 Z", pen: (0.0, 0.6),
+};
 pub const PHOTO: Icon = Icon {
     fill: "M5 17.6 L9.4 12.4 L12.2 15.4 L15 12.4 L19 17.6 Z M8.4 8.6 L8.41 8.6 L8.4 8.61 Z", pen: (1.8, 1.8),
     line: "M6 4.6 L18 4.6 C20 4.6 20.8 5.4 20.8 7.4 L20.8 16.6 C20.8 18.6 20 19.4 18 19.4 L6 19.4 C4 19.4 3.2 18.6 3.2 16.6 L3.2 7.4 C3.2 5.4 4 4.6 6 4.6 Z",
@@ -149,6 +246,8 @@ pub const TIMER: Icon = Icon {
 };
 /// The island itself.
 pub const ISLAND: Icon = Icon { fill: "M8 9 L16 9 C20 9 20 15 16 15 L8 15 C4 15 4 9 8 9 Z", line: "", pen: (1.6, 0.0) };
+/// Two arrows going round, for what comes back every day.
+pub const REPEAT: Icon = Icon { fill: "", line: "M5 11.4 C5 8.6 6.8 7 9.4 7 L18 7 M15.4 4.4 L18 7 L15.4 9.6 M19 12.6 C19 15.4 17.2 17 14.6 17 L6 17 M8.6 14.4 L6 17 L8.6 19.6", pen: (0.0, 2.0) };
 pub const CROSS: Icon = Icon { fill: "", line: "M7 7 L17 17 M17 7 L7 17", pen: (0.0, 2.6) };
 /// The arrow of a mouse, its tip at the upper left.
 pub const POINTER: Icon = Icon { fill: "M5 3 L5 19 L9.4 15.2 L12.2 21 L14.8 19.8 L12 14.2 L18 13.8 Z", line: "", pen: (1.2, 0.0) };
@@ -218,4 +317,83 @@ pub const KNOT: Icon = Icon {
            12.863 Z M9.404 10.498 L12.006 8.998 L14.613 10.498 L14.613 13.497 L12.016 14.997 L9.409 13.497 \
            L9.404 10.498 Z",
     line: "", pen: (0.0, 0.0),
+};
+pub const TRASH: Icon = Icon {
+    fill: "",
+    line: "M4.5 7 L19.5 7 M9 7 L9 4.8 C9 4.3 9.4 4 9.9 4 L14.1 4 C14.6 4 15 4.3 15 4.8 L15 7 \
+           M6.5 7 L7.3 18.8 C7.3 19.5 7.9 20 8.6 20 L15.4 20 C16.1 20 16.7 19.5 16.7 18.8 L17.5 7 \
+           M10.2 10.8 L10.2 16.2 M13.8 10.8 L13.8 16.2",
+    pen: (0.0, 1.9),
+};
+/// An eye, for a closer look.
+pub const EYE: Icon = Icon {
+    fill: "", pen: (0.0, 1.9),
+    line: "M2.8 12 C5.2 7.8 8.4 5.8 12 5.8 C15.6 5.8 18.8 7.8 21.2 12 C18.8 16.2 15.6 18.2 12 18.2 C8.4 18.2 5.2 16.2 2.8 12 Z \
+           M14.8 12 C14.8 13.6 13.6 14.8 12 14.8 C10.4 14.8 9.2 13.6 9.2 12 C9.2 10.4 10.4 9.2 12 9.2 C13.6 9.2 14.8 10.4 14.8 12 Z",
+};
+/// A tray to put things in.
+pub const SHELF: Icon = Icon {
+    fill: "", pen: (0.0, 1.9),
+    line: "M4 13.4 L6.6 6.6 C7 5.6 7.6 5.2 8.6 5.2 L15.4 5.2 C16.4 5.2 17 5.6 17.4 6.6 L20 13.4 L20 16.8 \
+           C20 18.2 19.2 19 17.8 19 L6.2 19 C4.8 19 4 18.2 4 16.8 L4 13.4 L8.8 13.4 L10 15.6 L14 15.6 L15.2 13.4 L20 13.4",
+};
+/// Lines of text.
+pub const TEXT: Icon = Icon { fill: "", line: "M5 7 L19 7 M5 12 L19 12 M5 17 L13.4 17", pen: (0.0, 2.1) };
+/// Two links of a chain.
+pub const LINK: Icon = Icon {
+    fill: "", pen: (0.0, 2.0),
+    line: "M9.4 14.6 L14.6 9.4 \
+           M11.2 7.8 L13 6 C14.6 4.4 16.8 4.4 18.2 5.8 C19.6 7.2 19.6 9.4 18 11 L16.2 12.8 \
+           M12.8 16.2 L11 18 C9.4 19.6 7.2 19.6 5.8 18.2 C4.4 16.8 4.4 14.6 6 13 L7.8 11.2",
+};
+/// A pin seen from the side, and the same pressed in.
+const PIN_SHAPE: &str = "M9 4.4 L15 4.4 L14.2 10.4 L17 13.6 L7 13.6 L9.8 10.4 Z";
+pub const PIN: Icon = Icon { fill: PIN_SHAPE, line: "M12 13.6 L12 20", pen: (1.6, 1.9) };
+pub const PIN_LINE: Icon = Icon {
+    fill: "", line: "M9 4.4 L15 4.4 L14.2 10.4 L17 13.6 L7 13.6 L9.8 10.4 Z M12 13.6 L12 20", pen: (0.0, 1.7),
+};
+pub const PLUS: Icon = Icon {
+    fill: "",
+    line: "M12 5.2 L12 18.8 M5.2 12 L18.8 12",
+    pen: (0.0, 2.3),
+};
+pub const BACKSLASH: Icon = Icon {
+    fill: "M2 7 L17 7 L22 12 L22 17 L7 17 L2 12 Z",
+    line: "",
+    pen: (0.0, 0.0),
+};
+pub const BACKSLASH_LINE: Icon = Icon {
+    fill: "",
+    line: "M2 7 L17 7 L22 12 L22 17 L7 17 L2 12 Z",
+    pen: (0.0, 1.1),
+};
+pub const SHARP: Icon = Icon {
+    fill: "M2 7 L22 7 L22 17 L2 17 Z",
+    line: "",
+    pen: (0.0, 0.0),
+};
+pub const SHARP_LINE: Icon = Icon {
+    fill: "",
+    line: "M2 7 L22 7 L22 17 L2 17 Z",
+    pen: (0.0, 1.1),
+};
+pub const HEX: Icon = Icon {
+    fill: "M6.5 7 L17.5 7 L22.5 12 L17.5 17 L6.5 17 L1.5 12 Z",
+    line: "",
+    pen: (0.0, 0.0),
+};
+pub const HEX_LINE: Icon = Icon {
+    fill: "",
+    line: "M6.5 7 L17.5 7 L22.5 12 L17.5 17 L6.5 17 L1.5 12 Z",
+    pen: (0.0, 1.1),
+};
+pub const BRACKET: Icon = Icon {
+    fill: "M3 7 L21 7 L21 17 L3 17 Z",
+    line: "",
+    pen: (0.0, 0.0),
+};
+pub const BRACKET_LINE: Icon = Icon {
+    fill: "",
+    line: "M6.2 7 L2.4 7 L2.4 17 L6.2 17 M17.8 7 L21.6 7 L21.6 17 L17.8 17",
+    pen: (0.0, 2.0),
 };

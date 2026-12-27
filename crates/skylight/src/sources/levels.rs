@@ -1,5 +1,6 @@
 //! Live loudness per frequency band of the player on show.
 //! Nothing is recorded: samples are reduced to six numbers and dropped.
+//! A Mac is not listened to at all, and its bars move by themselves.
 
 use std::f32::consts::PI;
 use std::sync::{Arc, Condvar, Mutex};
@@ -11,6 +12,7 @@ use std::time::Duration;
 mod sys;
 
 pub const BANDS: usize = 6;
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 const N: usize = 1024;
 #[cfg_attr(not(windows), allow(dead_code))]
 const FRAME: Duration = Duration::from_millis(33);
@@ -34,6 +36,7 @@ impl Levels {
 }
 
 /// Average magnitude in six bands spaced by ear, roughly 60 Hz to 9 kHz.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn analyse(samples: &[f32; N], rate: f32) -> [f32; BANDS] {
     let mut re = [0f32; N];
     let mut im = [0f32; N];

@@ -1,232 +1,58 @@
-//! Listens to what the Mac plays through a Core Audio tap. macOS asks the user
-//! once whether this is allowed, and needs 14.4 or later.
+//! Moves the level bars while something plays. Nothing is listened to: hearing
+//! what a Mac plays takes a Core Audio tap, and macOS shows a purple dot in the
+//! menu bar for as long as one runs. So here the bars dance by themselves.
 
-use super::{analyse, Levels, BANDS, FRAME, N};
-use crate::sources::audio::{self, address, Id, GLOBAL, SYSTEM};
+use super::{Levels, BANDS, FRAME};
 use crate::sources::{post, Event};
-use objc2::rc::{Allocated, Retained};
-use objc2::runtime::{AnyClass, AnyObject, Bool};
-use objc2::{class, msg_send};
-use objc2_foundation::NSString;
-use skylight_mac::cf;
-use std::ffi::c_void;
-use std::sync::Mutex;
-use std::time::Duration;
 
-type Object = Retained<AnyObject>;
-
-#[repr(C)]
-struct Buffer {
-    channels: u32,
-    bytes: u32,
-    data: *const f32,
-}
-
-#[repr(C)]
-struct BufferList {
-    count: u32,
-    first: [Buffer; 1],
-}
-
-type IoProc = unsafe extern "C" fn(
-    Id, *const c_void, *const BufferList, *const c_void, *mut c_void, *const c_void, *mut c_void,
-) -> i32;
-
-#[link(name = "CoreAudio", kind = "framework")]
-unsafe extern "C" {
-    fn AudioDeviceCreateIOProcID(device: Id, proc: IoProc, data: *mut c_void, out: *mut *mut c_void) -> i32;
-    fn AudioDeviceDestroyIOProcID(device: Id, id: *mut c_void) -> i32;
-    fn AudioDeviceStart(device: Id, id: *mut c_void) -> i32;
-    fn AudioDeviceStop(device: Id, id: *mut c_void) -> i32;
-    fn AudioHardwareCreateAggregateDevice(description: cf::CFDictionaryRef, out: *mut Id) -> i32;
-    fn AudioHardwareDestroyAggregateDevice(device: Id) -> i32;
-}
-
-/// The newest samples, and how many have come in all.
-struct Ring {
-    samples: [f32; N],
-    total: u64,
-}
-
-unsafe extern "C" fn listen(
-    _: Id, _: *const c_void, input: *const BufferList, _: *const c_void, _: *mut c_void, _: *const c_void,
-    data: *mut c_void,
-) -> i32 {
-    unsafe {
-        let ring = &*(data as *const Mutex<Ring>);
-        let Some(list) = input.as_ref().filter(|l| l.count > 0) else { return 0 };
-        // The tap comes after what the output device itself records.
-        let buffer = &*list.first.as_ptr().add(list.count as usize - 1);
-        let channels = buffer.channels.max(1) as usize;
-        let count = buffer.bytes as usize / size_of::<f32>() / channels;
-        if buffer.data.is_null() || count == 0 {
-            return 0;
-        }
-        // Never make the audio thread wait.
-        let Ok(mut ring) = ring.try_lock() else { return 0 };
-        let keep = count.min(N);
-        ring.samples.copy_within(keep.., 0);
-        for i in 0..keep {
-            ring.samples[N - keep + i] = *buffer.data.add((count - keep + i) * channels);
-        }
-        ring.total += count as u64;
-    }
-    0
-}
-
-/// Destroys what was made, in the reverse order.
-struct Tap {
-    tap: Id,
-    device: Id,
-    proc: *mut c_void,
-}
-
-impl Drop for Tap {
-    fn drop(&mut self) {
-        unsafe {
-            if !self.proc.is_null() {
-                AudioDeviceStop(self.device, self.proc);
-                AudioDeviceDestroyIOProcID(self.device, self.proc);
-            }
-            if self.device != 0 {
-                AudioHardwareDestroyAggregateDevice(self.device);
-            }
-            if let Some(destroy) = symbol::<unsafe extern "C" fn(Id) -> i32>(c"AudioHardwareDestroyProcessTap") {
-                destroy(self.tap);
-            }
-        }
-    }
-}
-
-/// A function that older systems may lack.
-fn symbol<F>(name: &std::ffi::CStr) -> Option<F> {
-    unsafe extern "C" {
-        fn dlsym(handle: *mut c_void, name: *const std::ffi::c_char) -> *mut c_void;
-    }
-    // Search everything that is loaded.
-    let found = unsafe { dlsym(-2isize as *mut c_void, name.as_ptr()) };
-    (!found.is_null()).then(|| unsafe { std::mem::transmute_copy(&found) })
-}
-
-/// The processes that play for `app`, whose helpers share its identifier.
-fn playing(app: &str) -> Vec<Id> {
-    let all = audio::processes();
-    all.iter().filter(|p| !app.is_empty() && p.bundle.starts_with(app)).map(|p| p.object).collect()
-}
-
-/// Starts to hear `app`, or everything the Mac plays.
-fn open(app: &str, ring: &Mutex<Ring>) -> Option<(Tap, f32)> {
-    let create = symbol::<unsafe extern "C" fn(*const AnyObject, *mut Id) -> i32>(c"AudioHardwareCreateProcessTap")?;
-    let class = AnyClass::get(c"CATapDescription")?;
-    let processes = playing(app);
-    let numbers: Vec<Object> =
-        processes.iter().map(|p| unsafe { msg_send![class!(NSNumber), numberWithUnsignedInt: *p] }).collect();
-    let pointers: Vec<*const AnyObject> = numbers.iter().map(Retained::as_ptr).collect();
-    unsafe {
-        let list: Object = msg_send![class!(NSArray), arrayWithObjects: pointers.as_ptr(), count: pointers.len()];
-        let made: Allocated<AnyObject> = msg_send![class, alloc];
-        let description: Option<Object> = if processes.is_empty() {
-            msg_send![made, initStereoGlobalTapButExcludeProcesses: &*list]
-        } else {
-            msg_send![made, initStereoMixdownOfProcesses: &*list]
-        };
-        let description = description?;
-        let _: () = msg_send![&*description, setPrivate: Bool::YES];
-        let uuid: Object = msg_send![&*description, UUID];
-        let uuid: Retained<NSString> = msg_send![&*uuid, UUIDString];
-
-        let mut tap = Tap { tap: 0, device: 0, proc: std::ptr::null_mut() };
-        if create(Retained::as_ptr(&description), &mut tap.tap) != 0 {
-            return None;
-        }
-        let output = audio::text(audio::default_output()?, address(b"uid ", GLOBAL))?;
-        let (yes, no) = (cf::integer(1), cf::integer(0));
-        let text = |s: &str| cf::string(s);
-        let (uid_key, output_uid, uuid) = (text("uid"), text(&output), text(&uuid.to_string()));
-        let drift = text("drift");
-        let sub = cf::dictionary(&[(uid_key.0, output_uid.0)]);
-        let tapped = cf::dictionary(&[(uid_key.0, uuid.0), (drift.0, yes.0)]);
-        let (subs, taps) = (cf::array(&[sub.0]), cf::array(&[tapped.0]));
-        // Each device needs a name of its own.
-        let own = format!("com.coppsary.skylight.meter.{}.{}", std::process::id(), tap.tap);
-        let pairs = [
-            (text("name"), text("Skylight meter")),
-            (text("uid"), text(&own)),
-        ];
-        let keys = [text("private"), text("stacked"), text("tapautostart"), text("master"), text("subdevices"), text("taps")];
-        let values = [yes.0, no.0, yes.0, output_uid.0, subs.0, taps.0];
-        let mut all: Vec<_> = pairs.iter().map(|(k, v)| (k.0, v.0)).collect();
-        all.extend(keys.iter().zip(values).map(|(k, v)| (k.0, v)));
-        let description = cf::dictionary(&all);
-        if AudioHardwareCreateAggregateDevice(description.0, &mut tap.device) != 0 {
-            return None;
-        }
-        let data = ring as *const Mutex<Ring> as *mut c_void;
-        if AudioDeviceCreateIOProcID(tap.device, listen, data, &mut tap.proc) != 0
-            || AudioDeviceStart(tap.device, tap.proc) != 0
-        {
-            return None;
-        }
-        let rate = audio::get::<f64>(tap.device, address(b"nsrt", GLOBAL)).unwrap_or(48_000.0);
-        Some((tap, rate as f32))
-    }
-}
-
-/// Returns when another app is wanted, or after a silence so a new output or
-/// process is picked up.
-fn capture(shared: &Levels, app: &str) -> Option<()> {
-    let ring = Box::new(Mutex::new(Ring { samples: [0.0; N], total: 0 }));
-    let output = audio::get::<u32>(SYSTEM, address(b"dOut", GLOBAL));
-    // Declared after the ring, so it stops writing before the ring goes.
-    let (_tap, rate) = open(app, &ring)?;
-    let mut shown = [0f32; BANDS];
-    let mut peak = 0f32;
-    let (mut quiet, mut starved, mut had, mut age) = (0, 0, 0, 0);
-    // Longer than on Windows, as making a tap costs more.
-    while shared.wants(app) && quiet < 600 {
-        std::thread::sleep(FRAME);
-        age += 1;
-        if age % 30 == 0 && audio::get::<u32>(SYSTEM, address(b"dOut", GLOBAL)) != output {
-            break;
-        }
-        let (mut samples, total) = {
-            let ring = ring.lock().unwrap();
-            (ring.samples, ring.total)
-        };
-        starved = if total == had { starved + 1 } else { 0 };
-        had = total;
-        if starved >= 4 {
-            samples = [0.0; N];
-        }
-        let bands = analyse(&samples, rate);
-        let loudest = bands.iter().copied().fold(0.0, f32::max);
-        quiet = if loudest < 1e-6 { quiet + 1 } else { 0 };
-        // Follow the song's own loudness so quiet tracks still move.
-        peak = (peak * 0.99).max(loudest).max(0.0003);
-        for (now, new) in shown.iter_mut().zip(bands) {
-            let new = (new / peak).sqrt().min(1.0);
-            *now = if new > *now { new } else { *now * 0.78 + new * 0.22 };
-        }
-        post(Event::Levels(shown));
-    }
-    Some(())
+/// Heights of the bars, from 0 to 1, after `frame` frames. Each is made of a
+/// quick and a slow wave of its own, so the whole does not seem to repeat.
+fn dance(frame: u32) -> [f32; BANDS] {
+    const QUICK: [f64; BANDS] = [7.1, 9.3, 8.2, 11.0, 9.9, 12.4];
+    const SLOW: [f64; BANDS] = [3.1, 4.3, 2.6, 5.2, 3.7, 4.9];
+    /// The middle ones reach highest, as with most music.
+    const REACH: [f64; BANDS] = [0.8, 0.95, 1.0, 0.9, 0.8, 0.7];
+    let time = f64::from(frame) * FRAME.as_secs_f64();
+    std::array::from_fn(|i| {
+        let quick = (time * QUICK[i] + i as f64).sin();
+        let slow = (time * SLOW[i]).sin();
+        ((0.5 + 0.3 * quick + 0.2 * slow) * REACH[i]) as f32
+    })
 }
 
 impl Levels {
     pub fn start() -> Self {
         let me = Self::default();
         let shared = me.clone();
-        std::thread::spawn(move || loop {
-            let (app, wake) = &*shared.0;
-            let app = wake.wait_while(app.lock().unwrap(), |app| app.is_none()).unwrap().clone();
-            let app = app.unwrap_or_default();
-            objc2::rc::autoreleasepool(|_| {
-                if capture(&shared, &app).is_none() {
-                    // No output device, not allowed, or an older system.
-                    std::thread::sleep(Duration::from_secs(10));
+        crate::sources::work("levels", move || {
+            let mut frame = 0u32;
+            loop {
+                let (app, wake) = &*shared.0;
+                let app = wake.wait_while(app.lock().unwrap(), |app| app.is_none()).unwrap().clone();
+                let app = app.unwrap_or_default();
+                while shared.wants(&app) {
+                    post(Event::Levels(dance(frame)));
+                    frame = frame.wrapping_add(1);
+                    std::thread::sleep(FRAME);
                 }
-            });
+            }
         });
         me
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_bar_moves_and_stays_in_range() {
+        let frames: Vec<_> = (0..300).map(dance).collect();
+        for band in 0..BANDS {
+            let heights = frames.iter().map(|f| f[band]);
+            let (low, high) = heights.fold((1f32, 0f32), |(low, high), h| (low.min(h), high.max(h)));
+            assert!(low >= 0.0 && high <= 1.0, "bar {band} leaves its place: {low} to {high}");
+            assert!(high - low > 0.5, "bar {band} barely moves: {low} to {high}");
+        }
     }
 }

@@ -71,22 +71,15 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>NSHighResolutionCapable</key><true/>
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>Skylight tells you when a Bluetooth device connects or leaves.</string>
-    <key>NSAudioCaptureUsageDescription</key>
-    <string>Skylight draws the level bars of what is playing. Nothing is recorded.</string>
 </dict>
 </plist>
 PLIST
 plutil -lint "$app/Contents/Info.plist" >/dev/null
 
 sign=${SIGN:--}
-# Notarizing needs the hardened runtime, which asks for sound input by name.
+# Notarizing needs the hardened runtime.
 if [ "$sign" != - ]; then
-    cat > "$work/entitlements" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict><key>com.apple.security.device.audio-input</key><true/></dict></plist>
-PLIST
-    set -- --options runtime --timestamp --entitlements "$work/entitlements"
+    set -- --options runtime --timestamp
 else
     set --
 fi

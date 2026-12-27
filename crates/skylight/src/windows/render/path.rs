@@ -30,21 +30,22 @@ impl IGeometrySource2DInterop_Impl for Source_Impl {
 
 /// The corner between the edge of the screen and one side of the notch, in a
 /// box of `side` pixels. `left` is the one left of the notch. With `edge` only
-/// the curve, to draw the outline along it.
-pub fn corner(c: &Compositor, side: f32, left: bool, edge: bool) -> Result<CompositionPathGeometry> {
+/// the curve, to draw the outline along it. A `cut` one goes straight across.
+pub fn corner(c: &Compositor, side: f32, left: bool, edge: bool, cut: bool) -> Result<CompositionPathGeometry> {
     unsafe {
         let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, None)?;
         let path = factory.CreatePathGeometry()?;
         let sink = path.Open()?;
         let at = |x: f32, y: f32| Vector2 { x: if left { x } else { side - x }, y };
         sink.BeginFigure(at(0.0, 0.0), if edge { D2D1_FIGURE_BEGIN_HOLLOW } else { D2D1_FIGURE_BEGIN_FILLED });
-        sink.AddArc(&D2D1_ARC_SEGMENT {
+        let arc = D2D1_ARC_SEGMENT {
             point: at(side, side),
             size: D2D_SIZE_F { width: side, height: side },
             rotationAngle: 0.0,
             sweepDirection: if left { D2D1_SWEEP_DIRECTION_CLOCKWISE } else { D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE },
             arcSize: D2D1_ARC_SIZE_SMALL,
-        });
+        };
+        if cut { sink.AddLine(arc.point) } else { sink.AddArc(&arc) }
         if !edge {
             sink.AddLine(at(side, 0.0));
         }

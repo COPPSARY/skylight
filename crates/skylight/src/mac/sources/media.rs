@@ -1,7 +1,7 @@
 //! Now playing, as MediaRemote has it. See `media.m` for how it is asked.
 //! macOS names one player at a time, so there is no list to choose from.
 
-use super::{accent, Art, Command, Player, Track};
+use super::{accent, Art, Command, FavouriteAck, Player, Track};
 use crate::sources::apps::{Browsers, Face, Faces};
 use crate::sources::{audio, post, Event};
 use serde_json::Value;
@@ -76,6 +76,7 @@ struct Desk {
     browsers: Browsers,
     faces: Faces,
     favourite: Option<String>,
+    fav_ack: FavouriteAck,
     /// The picture that came last, by the name the helper gave it.
     art: Option<(String, Arc<Art>)>,
     shown: Option<(Box<Track>, Face)>,
@@ -129,15 +130,27 @@ impl Desk {
                 favourite: self.favourite.as_ref() == Some(&track.app),
             })
             .collect();
-        post(Event::Media(self.shown.as_ref().map(|s| s.0.clone()), players, self.favourite.clone()));
+        post(Event::Media(self.shown.as_ref().map(|s| s.0.clone()), players, self.favourite.clone(), self.fav_ack));
     }
 
     fn handle(&mut self, command: Command) {
-        if let Command::Favour(id) = command {
-            let same = self.favourite.as_ref() == Some(&id);
-            self.favourite = (!same).then_some(id);
-            self.report();
-            return;
+        match command {
+            Command::Favour(id) => {
+                let same = self.favourite.as_ref() == Some(&id);
+                self.favourite = (!same).then_some(id);
+                self.fav_ack.user_rev = self.fav_ack.user_rev.wrapping_add(1);
+                self.report();
+                return;
+            }
+            Command::SetFavourite(id, seq) => {
+                if seq >= self.fav_ack.set_seq {
+                    self.favourite = id;
+                    self.fav_ack.set_seq = seq;
+                }
+                self.report();
+                return;
+            }
+            _ => {}
         }
         if !self.told {
             // No helper to tell yet. It is done once one has said what is
@@ -270,6 +283,7 @@ pub fn start(side: u32, icon: u32, favourite: Option<String>) -> Sender<Command>
         browsers: Browsers::load(),
         faces: Faces::new((icon as f64 * sharp) as u32),
         favourite,
+        fav_ack: FavouriteAck::default(),
         art: None,
         shown: None,
         input: None,
@@ -277,7 +291,7 @@ pub fn start(side: u32, icon: u32, favourite: Option<String>) -> Sender<Command>
         waiting: None,
     }));
     let shared = desk.clone();
-    let keeper = std::thread::spawn(move || {
+    let keeper = crate::sources::work("media", move || {
         // A helper that keeps ending early means macOS no longer allows it.
         let mut early = 0;
         // It looks once at the start, for a song that is already paused.

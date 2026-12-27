@@ -1,8 +1,9 @@
 //! Settings, opened with a right-click. The app decides what the rows are.
 
 use super::parts::icon;
-use super::{left, Activity, Form, Pointer, EXPANDED_WIDTH as W, PILL};
+use super::{left, Activity, Column, Form, Pointer, EXPANDED_WIDTH as W, PILL};
 use crate::guide::Step;
+use crate::pets::Animal;
 use crate::render::icons;
 use crate::render::text::{style, Align};
 use crate::shape::Shape;
@@ -14,7 +15,8 @@ const HEAD: f32 = 50.0;
 const ROW: f32 = 42.0;
 const FOOT: f32 = 14.0;
 /// More rows than this scroll.
-const SHOWN: usize = 8;
+/// Room for the first page with an update on top of it.
+const SHOWN: usize = 10;
 const GREEN: (f32, f32, f32) = (0.19, 0.82, 0.35);
 const RED: (f32, f32, f32) = (1.0, 0.27, 0.23);
 
@@ -24,9 +26,29 @@ pub enum Page {
     Main,
     /// Themes. In the window also colours, glass and the picture.
     Look,
+    /// Custom theme library and editor in the settings window.
+    Studio,
+    Editor,
     /// Only in the window, like the ones below it.
+    Search,
+    Colours,
+    Extras,
     Island,
+    Showing,
+    Movement,
+    System,
     Focus,
+    Todo,
+    Calendar,
+    Clips,
+    Shelf,
+    Plugins,
+    /// The settings of one of them.
+    Plugin,
+    /// The plugins others made, reached from the page above.
+    Store,
+    Bar,
+    Pet,
     Keys,
     Music,
     Ai,
@@ -35,43 +57,116 @@ pub enum Page {
     General,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CustomFlag {
+    Snow,
+    Tree,
+    Ribbon,
+    Angel,
+}
+
 /// Settings that are a number.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Slide {
     Cover,
+    /// Strength of the dynamic album-cover background tint, 0–100%.
+    CoverTintStrength,
     Blur,
     Vivid,
     Edge,
     Shine,
     Round,
+    Pen,
+    Zoom,
+    Across,
+    Down,
     Hue,
     Rich,
     Light,
+    /// Hue and richness of the outline.
+    LineHue,
+    LineRich,
     Low,
+    Visits,
     Work,
     Rest,
+    /// The glass of the settings window.
+    Black,
+    /// A setting of the plugin on show, by its place in the list.
+    Plugin(u8),
 }
 
 /// Settings with a few values.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Which {
+    BarIcon,
     Style,
+    Corner,
     Animations,
     Hide,
     Swipe,
     Memory,
     Font,
+    Language,
     NotchLayout,
     SplitLength,
+    /// Shape and colour of what is worn, by its place in the list.
+    Shape(u8),
+    Tone(u8),
+    /// As with `Slide`.
+    Plugin(u8),
+}
+
+/// What the name being typed is for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Named {
+    /// The theme in the editor.
+    Draft,
+    /// A theme in the library, by its ID.
+    Theme(String),
+    Pet(Animal),
+    /// A setting of a plugin, by both their IDs.
+    Plugin(String, String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pick {
+    /// Shows how a device of this kind comes in.
+    Example(skylight_model::Thing),
     Theme(usize),
+    /// Applies a user-created custom theme by stable unique ID.
+    CustomTheme(String),
+    /// Opens the Custom Theme Studio library.
+    OpenStudio,
+    NewCustom,
+    EditCustom(String),
+    RenameCustom(String),
+    RenameDraft,
+    /// Puts the clipboard into the name being typed.
+    PasteName,
+    SetName(Named, String),
+    /// Starts typing a nickname for this pet.
+    NamePet(Animal),
+    DuplicateCustom(String),
+    AskDeleteCustom(String, String),
+    CancelDeleteCustom,
+    ConfirmDeleteCustom(String),
+    SaveCustom,
+    /// Back to what the editor was opened with.
+    ResetCustom,
+    ExportCustom,
+    ImportCustom,
+    ChooseCustomImage,
+    RemoveCustomImage,
+    CustomBack(crate::theme::Back),
+    CustomCorner(crate::theme::Corner),
+    CustomToggle(CustomFlag),
+    CustomSlide(Slide, u32),
     /// New value, and whether it was let go.
     Slide(Slide, u32, bool),
     Choose(Which, usize),
-    /// Choose a background, or do without.
+    /// Choose a background, or do without. A theme that comes with one goes
+    /// back to that.
     Picture,
     NoPicture,
     /// A new shortcut, empty for none.
@@ -79,25 +174,62 @@ pub enum Pick {
     /// Waits for keys, or stops waiting.
     Listen,
     Quiet,
-    /// Opens the settings window.
+    /// Opens the settings window, or closes it.
     Window,
+    Close,
     Fullscreen,
     Edge,
     Alerts,
     Stretchy,
+    /// Toggle taking the island outline and light colour from the album cover.
+    CoverColours,
+    /// Toggle subtly tinting the island background using the album cover's colours.
+    CoverTint,
+    /// Another pet, or none.
+    Pet(Option<Animal>),
+    Visits,
+    VisitDone,
+    VisitNotice,
     Power,
     Devices,
     Page(Page),
     Focus,
+    Todo,
+    Calendar,
+    Clips,
+    ClipSave,
+    ClipClear,
+    Shelf,
+    ShelfCopies,
+    ShelfIcons,
+    BarClock,
+    BarDate,
+    BarAi,
+    BarBattery,
+    BarTasks,
+    /// Take the icon for the bar from the clipboard, choose a picture for it,
+    /// or do without.
+    PasteIcon,
+    IconPicture,
+    NoIcon,
     Hush,
     Wide,
+    Snow,
+    Tree,
+    Ribbon,
+    Angel,
     Idle,
     Lyrics,
+    /// The full lyrics beside the player, or over it.
+    LyricsBeside,
     /// Show or leave out this AI tool.
     Tool(usize),
     /// Ask here before each command of the third tool.
     Commands,
     Replies,
+    /// What the AI tools are doing, and in which file.
+    Steps,
+    StepFiles,
     /// AI usage in the bar.
     Usage,
     Numbers,
@@ -114,6 +246,9 @@ pub enum Pick {
     /// Show a step to an app of one's own there, or no longer.
     Guide(Step),
     Unguide,
+    /// Show messages of the chat app, and go where it is told to notify.
+    Messages,
+    ChatSettings,
     /// Take the ID of that app from the clipboard, or do without it.
     PasteApp,
     RemoveApp,
@@ -123,14 +258,50 @@ pub enum Pick {
     Site,
     AppPage,
     Start,
+    /// Get the newer version, or look for one.
+    Update,
+    /// Show what fits to what was typed in the window.
+    Search,
+    /// Not now.
+    Later,
+    /// Look for newer versions at all.
+    Updates,
+    /// Opens the page where people can sponsor the project.
+    Sponsor,
     Quit,
     /// Where the system lets an app notify without a pop-up.
     #[cfg_attr(not(windows), allow(dead_code))]
     Popups,
     /// Notifications of this app.
     App(String),
-    /// Open the app launcher.
+    /// Opens the app launcher.
     Launcher,
+    /// Switches a plugin on or off: its id, and the command the row shows.
+    Plugin(String, Vec<String>),
+    /// Opens the settings of a plugin.
+    PluginSettings(String),
+    /// Changes one of them, starts typing one, or runs the plugin with an action.
+    PluginSet(String, String, serde_json::Value),
+    PluginType(String, String),
+    PluginDo(String, String),
+    PluginFolder,
+    /// The website a plugin names.
+    PluginSite(String),
+    /// Reads the list of plugins again.
+    StoreAgain,
+    /// Installs or updates one: its id, and the command the row shows.
+    Install(String, Vec<String>),
+    Uninstall(String),
+    /// Looks for new versions, and installs them without a click.
+    PluginNews,
+    PluginAuto,
+    /// GitHub pull request notifications and category switches.
+    GitHub,
+    GitHubChecks,
+    GitHubReviewRequests,
+    GitHubReviews,
+    GitHubMerges,
+    GitHubCheck,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -163,6 +334,8 @@ impl Row {
 }
 
 pub struct Menu {
+    /// Width of the open card.
+    wide_card: f32,
     pub page: Page,
     title: &'static str,
     rows: Vec<Row>,
@@ -184,6 +357,7 @@ impl Menu {
         main.content.Children()?.InsertAtTop(&card.visual)?;
         let bubble = ui.layer((PILL, PILL), |_| Ok(()))?;
         Ok(Self {
+            wide_card: W,
             page: Page::Main, title: "", rows: vec![], from: 0, rest: 0.0, over: None, pick: None, card, bubble,
         })
     }
@@ -215,7 +389,7 @@ impl Menu {
 
     fn row_at(&self, x: f32, y: f32) -> Option<usize> {
         let row = ((y - HEAD) / ROW).floor();
-        let inside = row >= 0.0 && row < SHOWN as f32 && (0.0..=W).contains(&x);
+        let inside = row >= 0.0 && row < SHOWN as f32 && (0.0..=self.wide_card).contains(&x);
         Some(self.from + row as usize).filter(|r| inside && *r < self.rows.len())
     }
 
@@ -235,13 +409,14 @@ impl Menu {
     }
 
     fn draw_row(&self, c: &Canvas, row: &Row, y: f32, over: bool) -> Result<()> {
+        let width = self.wide_card;
         if over && row.pick.is_some() {
-            c.pill((PAD - 12.0, y + 1.0, W - PAD * 2.0 + 24.0, ROW - 2.0), &c.white(0.1)?);
+            c.pill((PAD - 12.0, y + 1.0, width - PAD * 2.0 + 24.0, ROW - 2.0), &c.white(0.1)?);
         }
         let middle = y + ROW / 2.0;
         let quit = row.pick == Some(Pick::Quit);
         let ink = if quit { c.color(RED, 1.0)? } else { c.white(if row.pick.is_some() { 1.0 } else { 0.5 })? };
-        let w = W - PAD * 2.0 - if row.end == End::Nothing { 0.0 } else { 60.0 };
+        let w = width - PAD * 2.0 - if row.end == End::Nothing { 0.0 } else { 60.0 };
         let high = if row.note.is_empty() { ROW } else { 26.0 };
         c.text.draw(c.dc, &row.label, style(15.0, 500.0, Align::Left), (PAD, y, w, high), &ink)?;
         if !row.note.is_empty() {
@@ -250,15 +425,15 @@ impl Menu {
         match row.end {
             End::Switch(on) => {
                 let (sw, sh) = (42.0, 25.0);
-                let x = W - PAD - sw;
+                let x = width - PAD - sw;
                 c.pill((x, middle - sh / 2.0, sw, sh), &if on { c.color(GREEN, 1.0)? } else { c.white(0.22)? });
                 let knob = if on { x + sw - sh / 2.0 } else { x + sh / 2.0 };
-                c.disc((knob, middle), sh / 2.0 - 2.0, &c.white(1.0)?);
+                c.disc((knob, middle), sh / 2.0 - 2.0, &c.color((1.0, 1.0, 1.0), 1.0)?);
                 Ok(())
             }
-            End::More => icon(c, &icons::MORE, (W - PAD - 6.0, middle), 18.0, 0.45),
+            End::More => icon(c, &icons::MORE, (width - PAD - 6.0, middle), 18.0, 0.45),
             End::Word(word) => {
-                c.text.draw(c.dc, word, style(15.0, 600.0, Align::Right), (W - PAD - 80.0, y, 80.0, ROW), &c.white(0.55)?)
+                c.text.draw(c.dc, word, style(15.0, 600.0, Align::Right), (width - PAD - 80.0, y, 80.0, ROW), &c.white(0.55)?)
             }
             End::Nothing => Ok(()),
         }
@@ -266,12 +441,26 @@ impl Menu {
 }
 
 impl Activity for Menu {
+    fn repaint(&mut self, ui: &Ui) -> Result<()> {
+        self.draw(ui)
+    }
+
     fn size(&self, _: Form) -> (f32, f32) {
-        (W, HEAD + ROW * self.rows.len().clamp(1, SHOWN) as f32 + FOOT)
+        (self.wide_card, HEAD + ROW * self.rows.len().clamp(1, SHOWN) as f32 + FOOT)
     }
 
     fn arrange(&mut self, ui: &Ui, form: Form) -> Result<()> {
         self.card.show(ui, form == Form::Expanded)
+    }
+
+    fn set_column(&mut self, ui: &Ui, col: Column) -> Result<()> {
+        if self.wide_card == col.width {
+            return Ok(());
+        }
+        self.wide_card = col.width;
+        self.card.resize(ui, (col.width, HEAD + ROW * SHOWN as f32 + FOOT))?;
+        self.card.visual.SetOffset(ui.v3((col.from, 0.0)))?;
+        self.draw(ui)
     }
 
     fn bubble(&self) -> &Layer {

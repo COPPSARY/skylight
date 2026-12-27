@@ -143,6 +143,9 @@ enum Prop {
     Rotation,
     Opacity,
     CornerRadius,
+    /// Ends of a line.
+    Start,
+    End,
     TrimEnd,
     Thickness,
     Color,
@@ -163,6 +166,8 @@ impl Prop {
             "RotationAngleInDegrees" => Self::Rotation,
             "Opacity" => Self::Opacity,
             "CornerRadius" => Self::CornerRadius,
+            "Start" => Self::Start,
+            "End" => Self::End,
             "TrimEnd" => Self::TrimEnd,
             "StrokeThickness" => Self::Thickness,
             "Color" => Self::Color,
@@ -214,6 +219,8 @@ impl Data {
             Prop::Rotation => one(self.rotation),
             Prop::Opacity => one(self.opacity),
             Prop::CornerRadius => two(self.radius),
+            Prop::Start => two(self.from),
+            Prop::End => two(self.to),
             Prop::TrimEnd => one(self.trim),
             Prop::Thickness => one(self.thickness),
             Prop::Color => self.color,
@@ -237,6 +244,8 @@ impl Data {
             Prop::Rotation => self.rotation = v[0],
             Prop::Opacity => self.opacity = v[0],
             Prop::CornerRadius => self.radius = [v[0], v[1]],
+            Prop::Start => self.from = [v[0], v[1]],
+            Prop::End => self.to = [v[0], v[1]],
             Prop::TrimEnd => self.trim = v[0],
             Prop::Thickness => self.thickness = v[0],
             Prop::Color => self.color = v,
@@ -333,14 +342,15 @@ fn new_object(kind: Kind) -> Handle {
     Rc::new(Object { id, data: RefCell::new(data) })
 }
 
-/// Moves every spring and key frame on by `dt` seconds. True while any is
-/// still under way.
-pub fn advance(dt: f32) -> bool {
+/// Moves every spring and key frame on by `dt` seconds. Says whether any is
+/// still under way, and whether a value changed: drawings shown one after the
+/// other hold each for many frames.
+pub fn advance(dt: f32) -> (bool, bool) {
     let moving: Vec<Handle> = MOVING.with_borrow_mut(|all| {
         all.retain(|o| o.upgrade().is_some_and(|o| o.get().listed));
         all.iter().filter_map(Weak::upgrade).collect()
     });
-    let mut busy = false;
+    let (mut busy, mut changed) = (false, false);
     for object in moving {
         let mut data = object.set();
         let mut anims = std::mem::take(&mut data.anims);
@@ -361,6 +371,7 @@ pub fn advance(dt: f32) -> bool {
                     rest &= (now[i] - goal[i]).abs() < prop.near() && speed[i].abs() < prop.near() * 20.0;
                 }
                 data.write(prop, if rest { *goal } else { now });
+                changed = true;
                 busy |= !rest;
                 !rest
             }
@@ -370,8 +381,9 @@ pub fn advance(dt: f32) -> bool {
                 }
                 *time += dt;
                 let (value, done) = frame_at(spec, *start, *time);
-                if let Some(v) = value {
+                if let Some(v) = value.filter(|v| *v != data.read(prop)) {
                     data.write(prop, v);
+                    changed = true;
                 }
                 busy |= !done;
                 !done
@@ -380,7 +392,7 @@ pub fn advance(dt: f32) -> bool {
         data.listed = anims.iter().any(|a| !matches!(a.1, Running::Formula { .. }));
         data.anims = anims;
     }
-    busy
+    (busy, changed)
 }
 
 /// Value of key frames `time` seconds after the start, and whether they ended.
@@ -399,7 +411,9 @@ fn frame_at(spec: &Spec, start: Value, time: f32) -> (Option<Value>, bool) {
     for (t, to, ease) in &spec.frames {
         if part <= *t {
             let span = t - at;
-            let x = if span <= 0.0 { 1.0 } else { (part - at) / span };
+            // Shorter than any frame, it is a jump. Halfway through one, two
+            // drawings of a flipbook would show at once.
+            let x = if span * spec.duration < 0.001 { 1.0 } else { (part - at) / span };
             let x = ease.map_or_else(|| Ease::unnamed(spec.duration), |e| e.0).at(x);
             return (Some(std::array::from_fn(|i| from[i] + (to[i] - from[i]) * x)), done);
         }
@@ -981,6 +995,13 @@ pub mod api {
         }
     }
 
+    impl CompositionClip {
+        /// Turns the outline about the origin. Its offset comes after that.
+        pub fn SetRotationAngleInDegrees(&self, v: f32) -> Result<()> {
+            self.0.edit(|d| d.rotation = v)
+        }
+    }
+
     impl CompositionRoundedRectangleGeometry {
         pub fn SetSize(&self, v: Vector2) -> Result<()> {
             self.0.edit(|d| d.size = [v.x, v.y])
@@ -1184,7 +1205,31 @@ mod tests {
         assert!((60.0..140.0).contains(&half_way), "{half_way}");
         run(1.0);
         assert_eq!(v.0.get().offset[0], 200.0);
-        assert!(!advance(0.01));
+        assert!(!advance(0.01).0);
+    }
+
+    #[test]
+    fn a_flipbook_changes_only_from_drawing_to_drawing() {
+        let c = Compositor::new().unwrap();
+        let v = c.CreateContainerVisual().unwrap();
+        let a = c.CreateScalarKeyFrameAnimation().unwrap();
+        let steady = c.CreateLinearEasingFunction().unwrap();
+        // Two drawings of half a second each, as the pet's films are made.
+        for (at, x) in [(0.0, 0.0), (0.5, 0.0), (0.50001, -40.0), (1.0, -40.0)] {
+            a.InsertKeyFrameWithEasingFunction(at, x, &steady).unwrap();
+        }
+        a.SetDuration(TimeSpan(Duration::from_secs(1))).unwrap();
+        a.SetIterationBehavior(AnimationIterationBehavior::Forever).unwrap();
+        v.StartAnimation(&"Offset.X".into(), &a).unwrap();
+        assert_eq!(advance(0.25), (true, false));
+        assert_eq!(advance(0.2), (true, false));
+        // In the middle of the jump it is already over.
+        assert_eq!(advance(0.050005), (true, true));
+        assert_eq!(v.0.get().offset[0], -40.0);
+        assert_eq!(advance(0.25), (true, false));
+        // Round again.
+        assert_eq!(advance(0.5), (true, true));
+        assert_eq!(v.0.get().offset[0], 0.0);
     }
 
     #[test]

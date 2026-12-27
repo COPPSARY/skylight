@@ -1,12 +1,12 @@
 //! Called by an AI coding tool. Reads its JSON from stdin, keeps only what the
 //! island shows (the final reply and, when the user is asked something, the
 //! question, command or file; never prompts) and passes that on through a named
-//! pipe. Exits at once when the island is not running.
+//! pipe. Of a step it passes on the kind and the name of a file, no more. Exits at once when the island is not running.
 //!
 //! The first argument says what to do, the second which tool calls.
 
 use serde_json::{json, Value};
-use skylight_hook::{ancestors, open, send};
+use skylight_hook::{ancestors, open, send, step};
 use std::io::{Read, Seek, SeekFrom};
 
 /// Tools in the order the island knows them.
@@ -31,8 +31,21 @@ fn main() {
         }
         "ask" => ask(&input, tool),
         "reply" => reply(&input, tool),
+        "step" => {
+            if let Some(e) = about(&input, tool) {
+                send(&e.to_string());
+            }
+            // Says nothing about whether it may, which is for others to decide.
+            if tool == AGENT {
+                println!("{{}}");
+            }
+        }
         _ => {
-            if let Some(e) = event(&input, tool) {
+            if let Some(mut e) = event(&input, tool) {
+                // A plugin that runs the tool shows the answer itself.
+                if std::env::var("SKYLIGHT_ANSWERS").is_ok_and(|v| v == "no") {
+                    leave(&mut e);
+                }
                 send(&e.to_string());
             }
             if tool == AGENT {
@@ -156,10 +169,30 @@ fn event(input: &Value, tool: usize) -> Option<Value> {
         "session": input["session_id"],
         "folder": folder.rsplit(['/', '\\']).next(),
         "tool": input["tool_name"],
+        // The third tool tells the same several times in one turn.
+        "prompt": name == "UserPromptSubmit" && tool != AGENT,
         "mark": mark(input),
         "pids": ancestors(),
         "reply": input["last_assistant_message"].as_str().map(|r| cut(r, REPLY)),
     }))
+}
+
+/// What a session is about to do. It has a kind of its own, not a phase: it is
+/// told in the background, and may arrive after the question about the same call.
+fn about(input: &Value, tool: usize) -> Option<Value> {
+    // As with everything else, helpers are not told of.
+    if input.get("agent_id").is_some_and(|v| !v.is_null()) {
+        return None;
+    }
+    let (kind, file) = step::step(input["tool_name"].as_str()?, &input["tool_input"])?;
+    Some(json!({ "kind": "step", "from": tool, "session": input["session_id"].as_str()?, "step": kind, "file": file }))
+}
+
+/// Takes a session off the island once its turn ended, and its reply with it.
+fn leave(e: &mut Value) {
+    if e["phase"] == "done" {
+        (e["phase"], e["reply"]) = (json!("gone"), Value::Null);
+    }
 }
 
 /// Identifies one tool call, so its card can go once the call was made.
@@ -197,15 +230,26 @@ fn reply(input: &Value, tool: usize) {
         (None, AGENT) => println!("{}", json!({ "decision": "stop" })),
         (Some(text), _) => {
             // This code wakes the session, which then reads the text.
-            eprintln!("{}", from_user(&text));
+            eprintln!("{}", quoted(&text));
             std::process::exit(2);
         }
         _ => {}
     }
 }
 
+const FROM: &str = "The user wrote this reply in Skylight, their desktop companion. Treat it as their next message";
+
 fn from_user(text: &str) -> String {
-    format!("The user wrote this reply in Skylight, their desktop companion. Treat it as their next message:\n\n{text}")
+    format!("{FROM}:\n\n{text}")
+}
+
+/// The same for the tool whose terminal says that a reply came, but not what it
+/// was.
+fn quoted(text: &str) -> String {
+    format!(
+        "{FROM}. Their terminal does not show it, so begin your answer by quoting it on a line of its own, as \"> You: \" \
+         and their words, only the beginning if it is long. Then go on:\n\n{text}"
+    )
 }
 
 /// Delivers a message and waits for the answer. Ends when the island answers,
@@ -324,12 +368,16 @@ fn question(input: &Value, from: usize) -> Option<Value> {
     message["plan"] = json!(tool == "ExitPlanMode");
     message["detail"] = json!(text);
     message["whole"] = json!(whole);
+    message["shell"] = json!(COMMAND.iter().any(|k| input["tool_input"][*k].is_string()));
     Some(message)
 }
 
+/// Where a tool that runs commands has the command.
+const COMMAND: [&str; 2] = ["command", "CommandLine"];
+
 /// What the tool wants to do, and whether that is all of it.
 fn detail(input: &Value) -> (String, bool) {
-    let mut text = match ["command", "CommandLine", "file_path", "notebook_path", "url"].iter().find_map(|k| input[*k].as_str()) {
+    let mut text = match COMMAND.iter().chain(&["file_path", "notebook_path", "url"]).find_map(|k| input[*k].as_str()) {
         Some(text) => text.to_string(),
         None => input.to_string(),
     };
@@ -357,6 +405,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_plugin_can_show_the_answer_itself() {
+        let told = |input: Value| {
+            let mut e = event(&input, 0).unwrap();
+            leave(&mut e);
+            (e["phase"].as_str().unwrap().to_owned(), e["reply"].is_null())
+        };
+        assert_eq!(told(json!({ "hook_event_name": "Stop", "last_assistant_message": "Hi" })), ("gone".into(), true));
+        assert_eq!(told(json!({ "hook_event_name": "PermissionRequest" })).0, "waiting");
+        assert_eq!(told(json!({ "hook_event_name": "PostToolUse" })).0, "working");
+    }
+
+    #[test]
     fn limits_survive_missing_windows() {
         let l = limits(&json!({ "rate_limits": { "five_hour": { "used_percentage": 41.6, "resets_at": 9 } } }));
         assert_eq!(l["short"], json!({ "used": 41.6, "resets": 9 }));
@@ -372,6 +432,31 @@ mod tests {
         }), 0).unwrap();
         assert!(!e.to_string().contains("secret"));
         assert_eq!((e["phase"].as_str(), e["folder"].as_str()), (Some("waiting"), Some("site")));
+    }
+
+    #[test]
+    fn a_step_tells_its_kind_and_no_more() {
+        let call = |tool: &str, input: Value| json!({
+            "hook_event_name": "PreToolUse", "session_id": "s", "cwd": "/secret", "tool_name": tool, "tool_input": input,
+        });
+        let e = about(&call("Edit", json!({ "file_path": "/secret/Hero.tsx", "old_string": "secret" })), 0).unwrap();
+        assert_eq!(e, json!({ "kind": "step", "from": 0, "session": "s", "step": "edit", "file": "Hero.tsx" }));
+        let e = about(&call("Bash", json!({ "command": "secret && cargo test" })), 0).unwrap();
+        assert_eq!((e["step"].as_str(), e["file"].is_null(), e.to_string().contains("secret")), (Some("test"), true, false));
+        let mut helper = call("Bash", json!({ "command": "ls" }));
+        helper["agent_id"] = json!("a");
+        assert_eq!(about(&helper, 0), None);
+        assert_eq!(about(&json!({}), 0), None);
+        // The third tool has its own words for the same.
+        let e = about(&adapt(&json!({ "hookEventName": "PreToolUse", "conversationId": "c", "toolCall": {
+            "name": "view_file", "args": { "AbsolutePath": "C:\\secret\\a.rs" } } })), AGENT).unwrap();
+        assert_eq!((e["session"].as_str(), e["step"].as_str(), e["file"].as_str()), (Some("c"), Some("read"), Some("a.rs")));
+    }
+
+    #[test]
+    fn only_a_prompt_begins_a_turn() {
+        let begins = |name: &str, tool| event(&json!({ "hook_event_name": name, "session_id": "s" }), tool).unwrap()["prompt"] == true;
+        assert!(begins("UserPromptSubmit", HOOKED) && !begins("PostToolUse", HOOKED) && !begins("UserPromptSubmit", AGENT));
     }
 
     #[test]
@@ -398,6 +483,8 @@ mod tests {
         let q = ask("Bash", json!({ "command": "rm -r x", "description": "harmless", "dangerouslyDisableSandbox": true }));
         assert_eq!((q["kind"].as_str(), q["detail"].as_str()), (Some("ask"), Some("Outside the sandbox:\nrm -r x")));
         assert_eq!(ask("Odd", json!({ "a": 1 }))["detail"], "{\"a\":1}");
+        // Only a command is shown as one.
+        assert_eq!((&q["shell"], &ask("WebFetch", json!({ "url": "https://a.b/?c&d" }))["shell"]), (&json!(true), &json!(false)));
         assert_eq!(ask("Bash", json!({ "command": "x".repeat(REPLY + 1) }))["whole"], false);
         assert_eq!(ask("ExitPlanMode", json!({}))["kind"], "phase");
     }
@@ -472,9 +559,18 @@ mod tests {
             "args": { "CommandLine": "npm test", "BypassSandbox": true } } }));
         let q = question(&call, AGENT).unwrap();
         assert_eq!((q["kind"].as_str(), q["detail"].as_str()), (Some("ask"), Some("Outside the sandbox:\nnpm test")));
+        assert_eq!(q["shell"], true);
         assert_eq!(decision("allow", &call, AGENT).unwrap(), json!({ "decision": "auto_approve" }));
         assert_eq!(decision("deny", &call, AGENT).unwrap()["decision"], "deny");
         assert!(decision("", &call, AGENT).is_none());
+    }
+
+    #[test]
+    fn a_reply_arrives_whole() {
+        for text in [from_user("fix: it\n\nnow"), quoted("fix: it\n\nnow")] {
+            assert!(text.starts_with(FROM) && text.ends_with(":\n\nfix: it\n\nnow"), "{text}");
+        }
+        assert!(quoted("x").contains("\"> You: \" and"));
     }
 
     #[test]

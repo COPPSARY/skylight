@@ -1,8 +1,10 @@
-//! What is on screen behind the island, for glass. It never leaves memory. The island itself must be left out of screenshots while
-//! this runs, or it would see itself.
+//! What is on screen behind the island, for glass. It never leaves memory.
 
-use super::{post, Event};
-use std::sync::{Arc, Condvar, Mutex};
+mod below;
+
+use super::{post, Event, Pane};
+use below::Below;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::*;
@@ -13,6 +15,9 @@ const LIVELY: Duration = Duration::from_millis(70);
 const CALM: Duration = Duration::from_millis(350);
 /// Without a change for this long it looks less often.
 const STILL: Duration = Duration::from_secs(2);
+/// The settings are large, so they are looked behind only for so long after they
+/// opened, moved or came to the front. Nothing of it stays in memory after that.
+const GLANCE: Duration = Duration::from_millis(1200);
 
 /// Small opaque BGRA image.
 #[derive(Clone, PartialEq)]
@@ -23,46 +28,107 @@ pub struct Shot {
     pub real: (u32, u32),
 }
 
+/// Whether the island has to be left out of screenshots while glass is on.
+/// Older versions of Windows can only copy the screen as a whole, where the
+/// island would see itself.
+pub fn hides() -> bool {
+    static CAN: OnceLock<bool> = OnceLock::new();
+    !*CAN.get_or_init(below::possible)
+}
+
 #[derive(Clone)]
-pub struct Behind(Arc<(Mutex<Option<RECT>>, Condvar)>);
+pub struct Behind(Arc<(Mutex<Want>, Condvar)>);
+
+#[derive(Default)]
+struct Want {
+    area: Option<RECT>,
+    /// The picture may be an old one.
+    again: bool,
+}
 
 impl Behind {
-    pub fn start() -> Self {
-        let me = Self(Arc::new((Mutex::new(None), Condvar::new())));
+    pub fn start(pane: Pane) -> Self {
+        let me = Self(Arc::default());
         let mine = me.clone();
-        std::thread::spawn(move || mine.run());
+        crate::sources::work("behind", move || mine.run(pane));
         me
     }
 
     /// Area to look at in screen pixels, or None to stop.
     pub fn watch(&self, area: Option<RECT>) {
         let mut now = self.0 .0.lock().unwrap();
-        if *now != area {
-            *now = area;
+        if now.area != area {
+            now.area = area;
             self.0 .1.notify_one();
         }
     }
 
-    fn run(&self) {
+    /// Looks once more at the same area.
+    pub fn again(&self) {
+        self.0 .0.lock().unwrap().again = true;
+        self.0 .1.notify_one();
+    }
+
+    fn run(&self, pane: Pane) {
         let (lock, wake) = &*self.0;
         let (mut last, mut changed) = (None, Instant::now());
-        let mut area = None;
+        let (mut area, mut below) = (None, None);
+        let (mut card, mut asked) = (false, Instant::now());
         loop {
             let mut want = lock.lock().unwrap();
-            if *want == area {
+            if want.area == area && !want.again {
                 let pause = if changed.elapsed() < STILL { LIVELY } else { CALM };
-                want = if want.is_none() { wake.wait(want).unwrap() } else { wake.wait_timeout(want, pause).unwrap().0 };
+                let done = pane == Pane::Settings && asked.elapsed() > GLANCE;
+                if done && below.take().is_some() {
+                    crate::thrift::rest();
+                }
+                want = if done || want.area.is_none() { wake.wait(want).unwrap() } else { wake.wait_timeout(want, pause).unwrap().0 };
             }
-            area = *want;
+            let new = std::mem::take(&mut want.again) | (want.area != area);
+            area = want.area;
             drop(want);
-            let shot = area.and_then(grab);
+            if new {
+                asked = Instant::now();
+            } else if pane == Pane::Settings && asked.elapsed() > GLANCE {
+                continue;
+            }
+            let shot = match area {
+                Some(area) if hides() => grab(area),
+                Some(area) => match look(&mut below, &mut card, area, pane) {
+                    None => continue,
+                    shot => shot,
+                },
+                None => {
+                    below = None;
+                    None
+                }
+            };
             if let Some(new) = shot.as_ref().filter(|_| shot != last) {
                 changed = Instant::now();
-                post(Event::Behind(Box::new(new.clone())));
+                post(Event::Behind(pane, Box::new(new.clone())));
             }
             last = shot;
         }
     }
+}
+
+/// Puts part of the screen together from the windows there. None if nothing
+/// changed, or after trouble. Then it starts anew, as with a graphics driver that was replaced,
+/// and with the graphics card, in case it could not see without.
+fn look(below: &mut Option<Below>, card: &mut bool, area: RECT, pane: Pane) -> Option<Shot> {
+    let (w, h) = (area.right - area.left, area.bottom - area.top);
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    if below.is_none() {
+        *below = Below::new(*card, pane).ok();
+    }
+    let seen = below.as_mut()?.look(area);
+    if seen.is_err() {
+        *below = None;
+        *card = true;
+    }
+    Some(shrink(&seen.ok()??, w as usize, h as usize))
 }
 
 /// Copies part of the screen.
@@ -103,18 +169,21 @@ fn grab(area: RECT) -> Option<Shot> {
 fn shrink(pixels: &[u8], w: usize, h: usize) -> Shot {
     let (sw, sh) = (w.div_ceil(LESS), h.div_ceil(LESS));
     let mut out = Vec::with_capacity(sw * sh * 4);
-    for y in 0..sh {
-        for x in 0..sw {
-            let (mut sum, mut n) = ([0u32; 3], 0);
-            for row in y * LESS..((y + 1) * LESS).min(h) {
-                for at in x * LESS..((x + 1) * LESS).min(w) {
-                    let p = (row * w + at) * 4;
-                    (0..3).for_each(|c| sum[c] += pixels[p + c] as u32);
-                    n += 1;
+    let mut sums = vec![[0u32; 3]; sw];
+    for rows in pixels[..w * h * 4].chunks(w * 4 * LESS) {
+        sums.fill([0; 3]);
+        for row in rows.chunks_exact(w * 4) {
+            for (sum, square) in sums.iter_mut().zip(row.as_chunks::<4>().0.chunks(LESS)) {
+                for p in square {
+                    (0..3).for_each(|c| sum[c] += p[c] as u32);
                 }
             }
-            out.extend(sum.map(|s| (s / n) as u8));
-            out.push(255);
+        }
+        let tall = rows.len() / (w * 4);
+        for (x, sum) in sums.iter().enumerate() {
+            let n = (LESS.min(w - x * LESS) * tall) as u32;
+            let [b, g, r] = sum.map(|s| (s / n) as u8);
+            out.extend([b, g, r, 255]);
         }
     }
     Shot { pixels: out, size: (sw as u32, sh as u32), real: (w as u32, h as u32) }

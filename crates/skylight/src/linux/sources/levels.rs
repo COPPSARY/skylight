@@ -19,8 +19,21 @@ impl Drop for Recorder {
     }
 }
 
+/// Since PipeWire 1.4, `pw-record` needs `--raw` to write bare samples. Without it, newer
+/// versions write an AU file with big-endian samples, which reads as silence here.
+/// Older versions write bare samples anyway, and refuse the option.
+fn has_raw() -> bool {
+    Command::new("pw-record")
+        .arg("--help")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("--raw"))
+}
+
 fn record() -> Option<Recorder> {
     let child = Command::new("pw-record")
+        .args(has_raw().then_some("--raw"))
         .args(["-P", "{ stream.capture.sink = true stream.monitor = true node.name = skylight-levels }"])
         .args(["--format", "f32", "--rate", "48000", "--channels", "1", "--latency", "30ms", "-"])
         .stdin(Stdio::null())
@@ -69,7 +82,7 @@ impl Levels {
     pub fn start() -> Self {
         let me = Self::default();
         let shared = me.clone();
-        std::thread::spawn(move || loop {
+        crate::sources::work("levels", move || loop {
             let (app, wake) = &*shared.0;
             let app = wake.wait_while(app.lock().unwrap(), |app| app.is_none()).unwrap().clone();
             if capture(&shared, &app.unwrap_or_default()).is_none() {

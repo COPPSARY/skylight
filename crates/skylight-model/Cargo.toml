@@ -1,0 +1,8 @@
+[package]
+name = "skylight-model"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Draws the devices that connect as small turning models, without any picture files."

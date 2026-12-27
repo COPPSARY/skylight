@@ -1,9 +1,10 @@
 //! Now playing: artwork and waveform when compact, full controls when open.
 
 use super::lyrics::Sheet;
-use super::touch::{pop, slide, Ripple, Skip, Toggle};
+use super::touch::{pop, slide, Bead, Skip, Toggle};
 use super::parts::{icon, tinted, Bars, Cover, Slider, BARS};
 use super::{left, Activity, Column, Form, Pointer, EXPANDED_WIDTH as W, PILL};
+use crate::i18n::tr;
 use crate::launch;
 use crate::render::icons;
 use crate::render::text::{style, Align};
@@ -20,7 +21,7 @@ use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::{Interface, Result};
-use windows::UI::Composition::ContainerVisual;
+use windows::UI::Composition::{ContainerVisual, Visual};
 
 const PAD: f32 = 22.0;
 const COVER: f32 = 60.0;
@@ -86,6 +87,11 @@ fn output_x(w: f32) -> f32 {
 
 fn quote_x(w: f32) -> f32 {
     w - PAD - BARS.0 - 28.0
+}
+
+/// How many player icons fit beside the button for the sound list.
+fn face_room(w: f32) -> usize {
+    (((output_x(w) - 28.0 - MIX_W - PAD) / FACE_STEP) as usize).min(MAX_FACES)
 }
 
 // Sound list columns. The volume gets shorter in a narrow card, to leave the
@@ -188,7 +194,7 @@ pub struct Music {
     back: Skip,
     toggle: Toggle,
     next: Skip,
-    ripple: Ripple,
+    bead: Bead,
     /// The button already shows what a press will do; the player answers later.
     guess: Option<Instant>,
     /// Direction of the last skip.
@@ -212,6 +218,11 @@ pub struct Music {
     col: Column,
     /// The other side of a card with two, where the full lyrics go.
     beside: Option<Column>,
+    /// The words beside the player were closed, so they stay away until the
+    /// card is opened again.
+    shut: bool,
+    /// Where the lines were last put, and their width.
+    placed: Option<((f32, f32), f32)>,
 }
 
 /// What the row of players shows of them.
@@ -234,7 +245,7 @@ impl Music {
             back: Skip::new(ui, -1.0)?,
             toggle: Toggle::new(ui, track.playing)?,
             next: Skip::new(ui, 1.0)?,
-            ripple: Ripple::new(ui, &main.content)?,
+            bead: Bead::new(ui, &main.content)?,
             guess: None,
             way: 1.0,
             loud: Slider::new(ui, loud_size(W))?,
@@ -263,6 +274,8 @@ impl Music {
             grab: None,
             col: Column::card(),
             beside: None,
+            shut: false,
+            placed: None,
         };
         let put = main.content.Children()?;
         for layer in [&me.header, &me.time, &me.loud_icons, &me.lyrics, &me.quote, &me.list, &me.strip] {
@@ -286,8 +299,14 @@ impl Music {
         Ok(me)
     }
 
-    /// Puts all that has a set place in the open view into its column.
+    /// Puts all that has a set place in the open view into its column. It glides
+    /// there if the view is open already.
     fn lay(&mut self, ui: &Ui) -> Result<()> {
+        let open = self.form == Form::Expanded;
+        let put = |v: Visual, x: f32, y: f32| {
+            let to = ui.v3((x, y));
+            if open { ui.spring_v3(&v, "Offset", to) } else { ui.put(&v, to) }
+        };
         let Column { from: x, width: w } = self.col;
         self.header.resize(ui, header_size(w))?;
         self.time.resize(ui, (w - PAD * 2.0, 18.0))?;
@@ -304,7 +323,11 @@ impl Music {
             Some(b) => ((b.from + PAD, ASIDE_Y), b.width - PAD * 2.0),
             None => ((x + PAD, SHEET_Y), w - PAD * 2.0),
         };
-        self.sheet.place(ui, at, wide)?;
+        // Placing them drops the lines, which may still be fading out.
+        if self.placed != Some((at, wide)) {
+            self.placed = Some((at, wide));
+            self.sheet.place(ui, at, wide)?;
+        }
         for (layer, at) in [
             (&self.header, (HEADER_X, HEADER_Y)),
             (&self.time, (PAD, TIME_Y - 9.0)),
@@ -314,21 +337,26 @@ impl Music {
             (&self.list, (0.0, LIST_Y)),
             (&self.strip, (0.0, STRIP_Y - STRIP_H / 2.0)),
         ] {
-            layer.visual.SetOffset(ui.v3((x + at.0, at.1)))?;
+            put(layer.visual.cast()?, x + at.0, at.1)?;
         }
         for (root, middle, side) in [
             (&self.back.root, w / 2.0 - STEP, 32.0),
             (&self.toggle.root, w / 2.0, 48.0),
             (&self.next.root, w / 2.0 + STEP, 32.0),
         ] {
-            root.SetOffset(ui.v3((x + middle - side / 2.0, CONTROLS_Y - side / 2.0)))?;
+            put(root.cast()?, x + middle - side / 2.0, CONTROLS_Y - side / 2.0)?;
         }
-        self.seek.root.SetOffset(ui.v3((x + SEEK_X, TIME_Y - 3.0)))?;
-        self.loud.root.SetOffset(ui.v3((x + LOUD_X, VOLUME_Y - 3.0)))?;
+        put(self.seek.root.cast()?, x + SEEK_X, TIME_Y - 3.0)?;
+        put(self.loud.root.cast()?, x + LOUD_X, VOLUME_Y - 3.0)?;
         for (i, level) in self.levels.iter().enumerate() {
             let y = LIST_Y + (i as f32 + 0.5) * SOUND_ROW - level_size(w).1 / 2.0;
-            level.root.SetOffset(ui.v3((x + level_x(w), y)))?;
+            put(level.root.cast()?, x + level_x(w), y)?;
         }
+        self.draw_loud_icons(ui)
+    }
+
+    fn draw_loud_icons(&self, ui: &Ui) -> Result<()> {
+        let w = self.col.width;
         self.loud_icons.redraw(ui, |c| {
             icon(c, &icons::SPEAKER, (PAD + 11.0, 15.0), 22.0, 0.65)?;
             icon(c, &icons::HEADPHONES, (output_x(w), 15.0), 24.0, 0.85)
@@ -348,6 +376,16 @@ impl Music {
     /// Words over the player, which makes a tall view of it.
     fn towers(&self) -> bool {
         self.sings() && self.beside.is_none()
+    }
+
+    /// Opens the words with the card, for when they go beside the player.
+    pub fn lead(&mut self, ui: &Ui) -> Result<()> {
+        if self.page == Page::Controls && !self.shut && self.has_lyrics() {
+            self.unroll(ui)?;
+            self.turned = Instant::now();
+            self.page = Page::Lyrics;
+        }
+        Ok(())
     }
 
     pub fn set_beside(&mut self, ui: &Ui, beside: Option<Column>) -> Result<()> {
@@ -527,7 +565,7 @@ impl Music {
         let need = self.sheet.fill(ui, &self.lines)? + SHEET_Y + FOOT;
         self.tall = need.clamp(LYRICS_Y + LYRICS_H, TOWER.min(tallest(ui.scale)));
         self.line = current(&self.lines, self.track.position() + 0.15);
-        self.sheet.tint(self.track.art.as_ref().map_or((1.0, 1.0, 1.0), |a| a.accent));
+        self.sheet.tint(crate::theme::accent(self.track.art.as_ref().map_or((1.0, 1.0, 1.0), |a| a.accent)));
         let high = match self.beside {
             Some(_) => LYRICS_Y + LYRICS_H + 8.0 - ASIDE_Y - ASIDE_FOOT,
             None => self.tall - SHEET_Y - FOOT,
@@ -538,6 +576,7 @@ impl Music {
     /// Opens or closes the tall view.
     fn sing(&mut self, ui: &Ui) -> Result<()> {
         pop(ui, &self.quote.visual.cast()?, 0.8)?;
+        self.shut = self.page == Page::Lyrics;
         if self.page == Page::Lyrics {
             self.waiting = None;
             return self.turn(ui, Page::Controls);
@@ -584,7 +623,7 @@ impl Music {
         let text = |i: usize| self.lines.get(i).map_or("", |l| l.text.as_str());
         let at = self.line.map_or(0, |i| i + 1);
         let now = self.line.map_or("\u{2022} \u{2022} \u{2022}", text);
-        let accent = self.track.art.as_ref().map_or((1.0, 1.0, 1.0), |a| a.accent);
+        let accent = crate::theme::accent(self.track.art.as_ref().map_or((1.0, 1.0, 1.0), |a| a.accent));
         self.lyrics.redraw(ui, |c| {
             if !self.lines.is_empty() {
                 let w = self.col.width - PAD * 2.0;
@@ -615,7 +654,7 @@ impl Music {
         let on = self.page == Page::Lyrics;
         self.quote.redraw(ui, |c| {
             c.disc((17.0, 17.0), 16.0, &c.white(if on { 0.92 } else { 0.13 })?);
-            let ink = if on { (0.08, 0.08, 0.1) } else { (1.0, 1.0, 1.0) };
+            let ink = if on { crate::theme::inverse() } else { crate::theme::ink() };
             tinted(c, &icons::QUOTE, (17.0, 17.5), 19.0, ink, 0.95)
         })
     }
@@ -624,7 +663,7 @@ impl Music {
         let art = self.track.art.clone();
         let art = art.as_deref();
         self.cover.paint(ui, art)?;
-        self.bars.tint(ui, art.map_or((1.0, 1.0, 1.0), |a| a.accent))?;
+        self.bars.tint(ui, crate::theme::accent(art.map_or((1.0, 1.0, 1.0), |a| a.accent)))?;
         self.draw_header(ui)?;
         let (title, artist) = (style(13.5, 620.0, Align::Left), style(13.5, 450.0, Align::Left));
         let by = if self.track.artist.is_empty() { String::new() } else { format!("\u{b7} {}", self.track.artist) };
@@ -652,9 +691,9 @@ impl Music {
         self.toggle.set(ui, self.track.playing)
     }
 
-    /// Answers a press at once with a soft circle.
+    /// Answers a press at once with a bead of glass.
     fn touch(&self, ui: &Ui, x: f32, y: f32, radius: f32) -> Result<()> {
-        self.ripple.press(ui, (self.col.from + x, y + self.low()), radius)
+        self.bead.press(ui, (self.col.from + x, y + self.low()), radius)
     }
 
     fn draw_list(&self, ui: &Ui) -> Result<()> {
@@ -677,7 +716,8 @@ impl Music {
     fn draw_strip(&self, ui: &Ui) -> Result<()> {
         self.strip.redraw(ui, |c| {
             let y = STRIP_H / 2.0;
-            for (i, p) in self.players.iter().take(MAX_FACES).enumerate() {
+            let room = face_room(self.col.width);
+            for (i, p) in self.players.iter().take(room).enumerate() {
                 let at = (PAD + FACE / 2.0 + i as f32 * FACE_STEP, y);
                 face(ui, c, p.icon.as_deref(), at, if p.shown { 1.0 } else { 0.45 })?;
                 if p.shown && self.players.len() > 1 {
@@ -689,12 +729,12 @@ impl Music {
             if self.mixes() {
                 icon(c, &icons::MIXER, (output_x(w), y), 24.0, 0.85)?;
                 let area = (output_x(w) - 20.0 - MIX_W, y - 10.0, MIX_W, 20.0);
-                c.text.draw(c.dc, "App volume", style(12.5, 550.0, Align::Right), area, &c.white(0.55)?)?;
+                c.text.draw(c.dc, tr("App volume"), style(12.5, 550.0, Align::Right), area, &c.white(0.55)?)?;
                 end = area.0 - 8.0;
             }
             // Which app the song comes from, by name.
             if let Some(p) = self.players.iter().find(|p| p.shown) {
-                let x = PAD + self.players.len().min(MAX_FACES) as f32 * FACE_STEP - (FACE_STEP - FACE) + 9.0;
+                let x = PAD + self.players.len().min(room) as f32 * FACE_STEP - (FACE_STEP - FACE) + 9.0;
                 let area = (x, y - 10.0, (end - x).max(0.0), 20.0);
                 c.text.draw(c.dc, &p.name, style(12.5, 550.0, Align::Left), area, &c.white(0.55)?)?;
             }
@@ -843,6 +883,23 @@ impl Music {
 }
 
 impl Activity for Music {
+    fn repaint(&mut self, ui: &Ui) -> Result<()> {
+        self.draw_song(ui)?;
+        self.draw_quote(ui)?;
+        self.draw_lyrics(ui)?;
+        self.draw_strip(ui)?;
+        self.draw_loud_icons(ui)?;
+        match self.page {
+            Page::Outputs => self.draw_list(ui)?,
+            Page::Sounds => self.draw_sounds(ui)?,
+            Page::Controls | Page::Lyrics => {}
+        }
+        self.sheet.tint(crate::theme::accent(self.track.art.as_ref().map_or((1.0, 1.0, 1.0), |a| a.accent)));
+        self.sheet.repaint(ui)?;
+        // The clock.
+        self.tick(ui)
+    }
+
     fn size(&self, form: Form) -> (f32, f32) {
         let w = self.col.width;
         match form {
@@ -881,6 +938,7 @@ impl Activity for Music {
             }
         }
         let open = form == Form::Expanded;
+        self.shut &= open;
         let (sung, tower) = (open && self.sings(), open && self.towers());
         // The player as usual, also with the words beside it.
         let normal = open && (self.page == Page::Controls || sung && !tower);
@@ -916,6 +974,10 @@ impl Activity for Music {
         self.tick(ui)
     }
 
+    fn bead(&self) -> Option<&Bead> {
+        Some(&self.bead)
+    }
+
     fn bubble(&self) -> &Layer {
         &self.bubble
     }
@@ -932,8 +994,9 @@ impl Activity for Music {
         match self.page {
             Page::Outputs => self.draw_list(ui),
             Page::Sounds => self.draw_sounds(ui),
-            Page::Lyrics => self.unroll(ui),
-            Page::Controls => Ok(()),
+            // Beside the player, the lines have a place of their own.
+            Page::Lyrics if self.sheet.is_empty() => self.unroll(ui),
+            Page::Lyrics | Page::Controls => Ok(()),
         }
     }
 
@@ -1047,7 +1110,7 @@ impl Activity for Music {
             self.turn(ui, Page::Sounds)?;
         } else if (y - STRIP_Y).abs() <= 18.0 {
             let at = ((x - PAD + (FACE_STEP - FACE) / 2.0) / FACE_STEP).floor();
-            let player = (at >= 0.0).then(|| self.players.iter().take(MAX_FACES).nth(at as usize)).flatten();
+            let player = (at >= 0.0).then(|| self.players.iter().take(face_room(w)).nth(at as usize)).flatten();
             let Some(player) = player else { return Ok(true) };
             self.touch(ui, PAD + FACE / 2.0 + at * FACE_STEP, STRIP_Y, 19.0)?;
             self.command(Command::Show(player.id.clone()));
@@ -1068,6 +1131,11 @@ impl Activity for Music {
         Ok(true)
     }
 
+    /// Only the words scroll, so the island can still be closed on the player.
+    fn scrolls_at(&self, x: f32, y: f32) -> bool {
+        on_words((x, y), self.col.width, self.beside.is_some(), self.tall)
+    }
+
     fn scroll(&mut self, ui: &Ui, by: f32) -> Result<bool> {
         if self.page != Page::Lyrics || self.waiting.is_some() || self.sheet.is_empty() {
             return Ok(false);
@@ -1078,6 +1146,12 @@ impl Activity for Music {
     fn open(&self) {
         launch::focus(&self.track.app);
     }
+}
+
+/// Whether a place on the open card is on the full lyrics: right of a player
+/// `w` wide, or between its two parts in a view `tall` high.
+fn on_words((x, y): (f32, f32), w: f32, beside: bool, tall: f32) -> bool {
+    if beside { x >= w } else { (SHEET_Y..tall - FOOT).contains(&y) }
 }
 
 /// App icon with rounded corners, dimmed towards the island's black.
@@ -1113,6 +1187,27 @@ mod tests {
         assert!(faces(&now) != faces(&[player(one.clone(), "Song", false)]));
         assert!(faces(&now) != faces(&[player(icon(), "Song", true)]));
         assert!(faces(&now) != faces(&[]));
+    }
+
+    #[test]
+    fn only_the_words_scroll() {
+        let half = super::super::SONG_WIDTH / 2.0;
+        // Beside the player, at any height.
+        assert!(on_words((half + 40.0, 20.0), half, true, 0.0));
+        assert!(!on_words((half - 40.0, 200.0), half, true, 0.0));
+        // Over it, neither the song above nor the buttons below them.
+        assert!(on_words((200.0, TOWER / 2.0), W, false, TOWER));
+        assert!(!on_words((200.0, HEADER_Y), W, false, TOWER));
+        assert!(!on_words((200.0, TOWER - 40.0), W, false, TOWER));
+    }
+
+    #[test]
+    fn a_narrow_player_shows_fewer_icons() {
+        assert_eq!(face_room(W), MAX_FACES);
+        for w in [310.0, super::super::SONG_WIDTH / 2.0, W] {
+            let end = PAD + face_room(w) as f32 * FACE_STEP - (FACE_STEP - FACE);
+            assert!(face_room(w) > 2 && end < output_x(w) - 20.0 - MIX_W, "{w}");
+        }
     }
 
     #[test]

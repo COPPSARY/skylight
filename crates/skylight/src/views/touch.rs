@@ -2,7 +2,10 @@
 
 use super::parts::{color, icon};
 use crate::render::icons::{self, Icon};
-use crate::ui::{ms, Layer, Ui};
+use crate::theme::ink;
+use crate::ui::{ms, Canvas, Kept, Layer, Ui};
+use std::cell::Cell;
+use std::time::{Duration, Instant};
 use windows::core::{Interface, Result};
 use windows::Foundation::Numerics::{Vector2, Vector3};
 use windows::UI::Composition::*;
@@ -16,7 +19,7 @@ fn ease(ui: &Ui) -> Result<CubicBezierEasingFunction> {
 }
 
 /// Moves `what` of a visual through `steps` of (time from 0 to 1, value).
-fn run3(ui: &Ui, on: &Visual, what: &str, steps: &[(f32, Vector3)], time: u64) -> Result<()> {
+pub fn run3(ui: &Ui, on: &Visual, what: &str, steps: &[(f32, Vector3)], time: u64) -> Result<()> {
     let a = ui.c.CreateVector3KeyFrameAnimation()?;
     let ease = ease(ui)?;
     for (at, to) in steps {
@@ -26,7 +29,7 @@ fn run3(ui: &Ui, on: &Visual, what: &str, steps: &[(f32, Vector3)], time: u64) -
     on.StartAnimation(&what.into(), &a)
 }
 
-fn run1(ui: &Ui, on: &Visual, what: &str, steps: &[(f32, f32)], time: u64) -> Result<()> {
+pub fn run1(ui: &Ui, on: &Visual, what: &str, steps: &[(f32, f32)], time: u64) -> Result<()> {
     let a = ui.c.CreateScalarKeyFrameAnimation()?;
     for (at, to) in steps {
         a.InsertKeyFrame(*at, *to)?;
@@ -52,39 +55,288 @@ pub fn slide(ui: &Ui, on: &Visual, home: (f32, f32), way: f32) -> Result<()> {
     run3(ui, on, "Offset", &[(0.0, from), (1.0, ui.v3(home))], 380)
 }
 
-/// Soft circle behind whatever was pressed.
-pub struct Ripple(SpriteVisual);
+/// How much larger a bead is while held, on each side, and how far it follows.
+const SWELL: f32 = 2.6;
+const REACH: f32 = 16.0;
+/// Side of the light under the finger.
+const GLOW: f32 = 120.0;
+/// A press shorter than this would hardly be seen.
+const TAP: Duration = Duration::from_millis(120);
+type Point = (f32, f32);
 
-impl Ripple {
+/// Follows less and less the further it goes, and never past `REACH`.
+fn rubber(by: f32) -> f32 {
+    REACH * (1.0 - 1.0 / (by.abs() / REACH * 0.55 + 1.0)) * by.signum()
+}
+
+/// How far a bead moves and how much larger it is when pulled this far: longer
+/// that way, and thinner across.
+fn pulled(by: Point) -> (Point, Point) {
+    let (x, y) = (rubber(by.0), rubber(by.1));
+    let more = (x.abs() * 0.34 - y.abs() * 0.12, y.abs() * 0.34 - x.abs() * 0.12);
+    ((x * 0.42, y * 0.42), (SWELL * 2.0 + more.0, SWELL * 2.0 + more.1))
+}
+
+/// Clear glass on whatever is pressed. It swells, glows under the finger,
+/// follows it a little and springs back, like the buttons of Skylight Control.
+pub struct Bead {
+    root: ContainerVisual,
+    body: ShapeVisual,
+    outline: CompositionRoundedRectangleGeometry,
+    glow: Layer,
+    /// Where it is at rest, as x, y, width and height.
+    area: Cell<(f32, f32, f32, f32)>,
+    /// Since when it is held, and where the finger went down.
+    held: Cell<Option<(Instant, Option<Point>)>>,
+    /// What is written on it, for one that is a button itself and always there.
+    label: Option<Layer>,
+    /// Where its parent starts on the canvas.
+    from: Cell<f32>,
+    /// Follows the ink.
+    _ink: Kept,
+}
+
+impl Bead {
+    /// Lies below everything else in `put`, and shows only while pressed.
     pub fn new(ui: &Ui, put: &ContainerVisual) -> Result<Self> {
-        const SIDE: f32 = 48.0;
-        let v = ui.c.CreateSpriteVisual()?;
-        v.SetSize(ui.v2((SIDE, SIDE)))?;
-        v.SetCenterPoint(ui.v3((SIDE / 2.0, SIDE / 2.0)))?;
-        v.SetBrush(&ui.c.CreateColorBrushWithColor(color((1.0, 1.0, 1.0), 1.0))?)?;
-        let round = ui.c.CreateEllipseGeometry()?;
-        round.SetCenter(ui.v2((SIDE / 2.0, SIDE / 2.0)))?;
-        round.SetRadius(ui.v2((SIDE / 2.0, SIDE / 2.0)))?;
-        v.SetClip(&ui.c.CreateGeometricClipWithGeometry(&round)?)?;
-        v.SetOpacity(0.0)?;
-        put.Children()?.InsertAtBottom(&v)?;
-        Ok(Self(v))
+        let me = Self::build(ui)?;
+        put.Children()?.InsertAtBottom(&me.root)?;
+        me.glow.visual.SetOpacity(1.0)?;
+        Ok(me)
     }
 
-    pub fn remove(&self, put: &VisualCollection) -> Result<()> {
-        put.Remove(&self.0)
+    /// A button of glass on top of `put`. `write` gives it a place and a label.
+    pub fn button(ui: &Ui, put: &ContainerVisual) -> Result<Self> {
+        let mut me = Self::build(ui)?;
+        let label = ui.layer((1.0, 1.0), |_| Ok(()))?;
+        label.show(ui, true)?;
+        me.root.Children()?.InsertAtTop(&label.visual)?;
+        me.label = Some(label);
+        put.Children()?.InsertAtTop(&me.root)?;
+        Ok(me)
     }
 
-    /// `at` is the centre, in the space of the parent.
-    pub fn press(&self, ui: &Ui, at: (f32, f32), radius: f32) -> Result<()> {
+    /// Puts it at `area` of its parent, which starts at `from` on the canvas.
+    pub fn write(&mut self, ui: &Ui, from: f32, area: (f32, f32, f32, f32), draw: impl FnOnce(&Canvas) -> Result<()>) -> Result<()> {
+        if let Some(label) = &mut self.label {
+            label.resize(ui, (area.2, area.3))?;
+            label.redraw(ui, draw)?;
+        }
+        self.from.set(from);
+        // It may be pressed right now, and swings back to its place then.
+        if self.area.get() != area {
+            self.lay(ui, area)?;
+        }
+        self.root.SetOpacity(1.0)
+    }
+
+    pub fn held(&self) -> bool {
+        self.held.get().is_some()
+    }
+
+    pub fn hide(&self) -> Result<()> {
+        self.root.SetOpacity(0.0)
+    }
+
+    fn build(ui: &Ui) -> Result<Self> {
+        let c = &ui.c;
+        let all = Vector2 { x: 1.0, y: 1.0 };
+        let (root, body, inner) = (c.CreateContainerVisual()?, c.CreateShapeVisual()?, c.CreateContainerVisual()?);
+        let outline = c.CreateRoundedRectangleGeometry()?;
+        let mut inks = vec![];
+        let mut gradient = |stops: &[(f32, f32)], to: Point| -> Result<CompositionLinearGradientBrush> {
+            let brush = c.CreateLinearGradientBrush()?;
+            brush.SetStartPoint(Vector2 { x: 0.0, y: 0.0 })?;
+            brush.SetEndPoint(Vector2 { x: to.0, y: to.1 })?;
+            for (at, alpha) in stops {
+                let stop = c.CreateColorGradientStopWithOffsetAndColor(*at, color(ink(), *alpha))?;
+                brush.ColorStops()?.Append(&stop)?;
+                inks.push((stop, *alpha));
+            }
+            Ok(brush)
+        };
+        let shape = c.CreateSpriteShapeWithGeometry(&outline)?;
+        shape.SetFillBrush(&gradient(&[(0.0, 0.17), (0.5, 0.09), (1.0, 0.12)], (0.0, 1.0))?)?;
+        shape.SetStrokeBrush(&gradient(&crate::shape::GLINT.map(|(at, part)| (at, part * 0.6)), (1.0, 1.0))?)?;
+        shape.SetStrokeThickness(ui.scale)?;
+        body.Shapes()?.Append(&shape)?;
+        // Many faint discs, for a light without an edge.
+        let glow = ui.still((GLOW, GLOW), |c| {
+            let faint = c.white(0.032)?;
+            (1..=16).for_each(|i| c.disc((GLOW / 2.0, GLOW / 2.0), GLOW / 2.0 * (i as f32 / 16.0).powf(0.8), &faint));
+            Ok(())
+        })?;
+        glow.look(ui, 0.0, 0.0, 1.0, 1)?;
+        glow.visual.StopAnimation(&"Opacity".into())?;
+        inner.SetRelativeSizeAdjustment(all)?;
+        inner.SetClip(&c.CreateGeometricClipWithGeometry(&outline)?)?;
+        inner.Children()?.InsertAtTop(&glow.visual)?;
+        root.Children()?.InsertAtTop(&body)?;
+        root.Children()?.InsertAtTop(&inner)?;
+        root.SetOpacity(0.0)?;
+        Ok(Self {
+            root, body, outline, glow, area: Cell::default(), held: Cell::default(), label: None, from: Cell::default(),
+            _ink: ui.keep(move |_| inks.iter().try_for_each(|(stop, alpha)| stop.SetColor(color(ink(), *alpha)))),
+        })
+    }
+
+    /// A round one. `at` is the centre, in the space of the parent.
+    pub fn press(&self, ui: &Ui, at: Point, radius: f32) -> Result<()> {
+        self.press_on(ui, (at.0 - radius, at.1 - radius, radius * 2.0, radius * 2.0))
+    }
+
+    pub fn press_on(&self, ui: &Ui, area: (f32, f32, f32, f32)) -> Result<()> {
         if !ui.motion {
             return Ok(());
         }
-        let zoom = radius / 24.0;
-        self.0.SetOffset(ui.v3((at.0 - 24.0, at.1 - 24.0)))?;
-        let v: Visual = self.0.cast()?;
-        run1(ui, &v, "Opacity", &[(0.0, 0.0), (0.2, 0.2), (0.45, 0.16), (1.0, 0.0)], 480)?;
-        run3(ui, &v, "Scale", &[(0.0, even(zoom * 0.7)), (0.35, even(zoom)), (1.0, even(zoom * 1.08))], 480)
+        let (x, y, w, h) = area;
+        self.held.set(Some((Instant::now(), None)));
+        self.lay(ui, area)?;
+        self.shine(ui, (self.from.get() + x + w / 2.0, y + h / 2.0))?;
+        ui.ease(&self.fades()?, "Opacity", 1.0, 100)?;
+        self.pull(ui, (0.0, 0.0))
+    }
+
+    /// A button stays, so only its light goes.
+    fn fades(&self) -> Result<Visual> {
+        if self.label.is_some() { self.glow.visual.cast() } else { self.root.cast() }
+    }
+
+    fn lay(&self, ui: &Ui, area: (f32, f32, f32, f32)) -> Result<()> {
+        let (x, y, w, h) = area;
+        let size = ui.v2((w, h));
+        let round = w.min(h) / 2.0;
+        self.area.set(area);
+        for what in ["Offset", "Scale"] {
+            self.root.StopAnimation(&what.into())?;
+        }
+        self.root.SetSize(size)?;
+        self.root.SetCenterPoint(ui.v3((w / 2.0, h / 2.0)))?;
+        self.root.SetOffset(ui.v3((x, y)))?;
+        self.root.SetScale(even(1.0))?;
+        self.body.SetSize(size)?;
+        self.outline.SetSize(size)?;
+        self.outline.SetCornerRadius(ui.v2((round, round)))
+    }
+
+    /// The light, at a point on the canvas.
+    fn shine(&self, ui: &Ui, at: Point) -> Result<()> {
+        let (x, y, ..) = self.area.get();
+        self.glow.visual.SetOffset(ui.v3((at.0 - self.from.get() - x - GLOW / 2.0, at.1 - y - GLOW / 2.0)))
+    }
+
+    fn pull(&self, ui: &Ui, by: Point) -> Result<()> {
+        let (x, y, w, h) = self.area.get();
+        let (shift, more) = pulled(by);
+        ui.lively(&self.root, "Offset", ui.v3((x + shift.0, y + shift.1)))?;
+        ui.lively(&self.root, "Scale", Vector3 { x: 1.0 + more.0 / w, y: 1.0 + more.1 / h, z: 1.0 })
+    }
+
+    /// The finger is here now, on the canvas.
+    pub fn follow(&self, ui: &Ui, at: Point) -> Result<()> {
+        let Some((since, from)) = self.held.get() else { return Ok(()) };
+        self.shine(ui, at)?;
+        match from {
+            None => self.held.set(Some((since, Some(at)))),
+            Some(from) => self.pull(ui, (at.0 - from.0, at.1 - from.1))?,
+        }
+        Ok(())
+    }
+
+    pub fn let_go(&self, ui: &Ui) -> Result<()> {
+        let Some((since, _)) = self.held.take() else { return Ok(()) };
+        let (x, y, w, h) = self.area.get();
+        let v: Visual = self.root.cast()?;
+        ui.lively(&self.root, "Offset", ui.v3((x, y)))?;
+        if since.elapsed() > TAP {
+            ui.lively(&self.root, "Scale", even(1.0))?;
+            return run1(ui, &self.fades()?, "Opacity", &[(1.0, 0.0)], 480);
+        }
+        // All of it, only quicker.
+        let large = Vector3 { x: 1.0 + SWELL * 2.0 / w, y: 1.0 + SWELL * 2.0 / h, z: 1.0 };
+        run3(ui, &v, "Scale", &[(0.22, large), (0.55, even(0.985)), (1.0, even(1.0))], 520)?;
+        run1(ui, &self.fades()?, "Opacity", &[(0.18, 1.0), (0.4, 0.85), (1.0, 0.0)], 560)
+    }
+}
+
+/// How much a thumb grows on each side while it is held.
+const LIFT: f32 = 3.2;
+
+/// Glass that lies on one of several things and slides to another.
+pub struct Thumb {
+    pub root: ContainerVisual,
+    body: ShapeVisual,
+    outline: CompositionRoundedRectangleGeometry,
+    /// Where it is or on its way to, once it is anywhere.
+    area: Cell<Option<(f32, f32, f32, f32)>>,
+    /// Slides up and down, not sideways.
+    upright: bool,
+}
+
+impl Thumb {
+    /// Lies on top of all else that is in `put` so far.
+    pub fn new(ui: &Ui, put: &ContainerVisual, upright: bool) -> Result<Self> {
+        let c = &ui.c;
+        let (root, body) = (c.CreateContainerVisual()?, c.CreateShapeVisual()?);
+        let outline = c.CreateRoundedRectangleGeometry()?;
+        let gradient = |stops: &[(f32, f32)], to: Point| -> Result<CompositionLinearGradientBrush> {
+            let brush = c.CreateLinearGradientBrush()?;
+            brush.SetStartPoint(Vector2 { x: 0.0, y: 0.0 })?;
+            brush.SetEndPoint(Vector2 { x: to.0, y: to.1 })?;
+            for (at, alpha) in stops {
+                brush.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(*at, color((1.0, 1.0, 1.0), *alpha))?)?;
+            }
+            Ok(brush)
+        };
+        let shape = c.CreateSpriteShapeWithGeometry(&outline)?;
+        shape.SetFillBrush(&gradient(&[(0.0, 0.25), (0.5, 0.15), (1.0, 0.19)], (0.0, 1.0))?)?;
+        shape.SetStrokeBrush(&gradient(&crate::shape::GLINT.map(|(at, part)| (at, part * 0.6)), (1.0, 1.0))?)?;
+        shape.SetStrokeThickness(ui.scale)?;
+        body.Shapes()?.Append(&shape)?;
+        root.Children()?.InsertAtTop(&body)?;
+        root.SetOpacity(0.0)?;
+        put.Children()?.InsertAtTop(&root)?;
+        Ok(Self { root, body, outline, area: Cell::default(), upright })
+    }
+
+    /// Slides to an area, or goes away without one. It is just there the first time,
+    /// and when all that it lies on moved.
+    pub fn go(&self, ui: &Ui, area: Option<(f32, f32, f32, f32)>) -> Result<()> {
+        let before = self.area.replace(area);
+        let Some((x, y, w, h)) = area.filter(|_| before != area) else {
+            return if area.is_none() && before.is_some() { self.root.SetOpacity(0.0) } else { Ok(()) };
+        };
+        let round = (w.min(h) / 2.0).min(13.0);
+        // The shape must have room for the larger of both sizes.
+        self.root.SetCenterPoint(ui.v3((w / 2.0, h / 2.0)))?;
+        self.outline.SetCornerRadius(ui.v2((round, round)))?;
+        self.root.SetOpacity(1.0)?;
+        let slides = ui.motion && before.is_some_and(|b| self.upright || (b.1 - y).abs() < 0.5);
+        self.body.SetSize(ui.v2(if slides { (w.max(before.unwrap_or_default().2) + 30.0, h + 4.0) } else { (w, h) }))?;
+        if slides {
+            ui.spring_v3(&self.root, "Offset", ui.v3((x, y)))?;
+            return ui.spring_v2(&self.outline, "Size", ui.v2((w, h)));
+        }
+        self.root.StopAnimation(&"Offset".into())?;
+        self.outline.StopAnimation(&"Size".into())?;
+        self.root.SetOffset(ui.v3((x, y)))?;
+        self.outline.SetSize(ui.v2((w, h)))
+    }
+
+    /// Larger while it is held.
+    pub fn lift(&self, ui: &Ui, on: bool) -> Result<()> {
+        let Some((x, y, w, h)) = self.area.get() else { return Ok(()) };
+        let more = if on && ui.motion { LIFT * 2.0 } else { 0.0 };
+        if !on {
+            ui.lively(&self.root, "Offset", ui.v3((x, y)))?;
+        }
+        ui.lively(&self.root, "Scale", Vector3 { x: 1.0 + more / w, y: 1.0 + more / h, z: 1.0 })
+    }
+
+    /// Follows a finger that pulls it, by how far that is from its middle.
+    pub fn drag(&self, ui: &Ui, x: f32) -> Result<()> {
+        let Some((left, y, w, _)) = self.area.get() else { return Ok(()) };
+        ui.spring_v3(&self.root, "Offset", ui.v3((left + rubber(x - left - w / 2.0), y)))
     }
 }
 
@@ -108,7 +360,7 @@ impl Skip {
         root.SetCenterPoint(ui.v3((SKIP / 2.0, SKIP / 2.0)))?;
         let mut arrows = vec![];
         for _ in 0..3 {
-            let arrow = ui.layer((ARROW, ARROW), |c| icon(c, &icons::PLAY, (ARROW / 2.0 - 1.15, ARROW / 2.0), ARROW, 1.0))?;
+            let arrow = ui.still((ARROW, ARROW), |c| icon(c, &icons::PLAY, (ARROW / 2.0 - 1.15, ARROW / 2.0), ARROW, 1.0))?;
             // The layer's own fade is not needed: its parent is shown or not.
             arrow.show(ui, true)?;
             let holder = ui.c.CreateContainerVisual()?;
@@ -172,7 +424,7 @@ impl Toggle {
         root.SetSize(ui.v2((TOGGLE, TOGGLE)))?;
         root.SetCenterPoint(ui.v3((TOGGLE / 2.0, TOGGLE / 2.0)))?;
         let glyph = |what: &'static Icon| {
-            ui.layer((TOGGLE, TOGGLE), |c| icon(c, what, (TOGGLE / 2.0, TOGGLE / 2.0), 40.0, 1.0))
+            ui.still((TOGGLE, TOGGLE), move |c| icon(c, what, (TOGGLE / 2.0, TOGGLE / 2.0), 40.0, 1.0))
         };
         let me = Self { play: glyph(&icons::PLAY)?, pause: glyph(&icons::PAUSE)?, root, playing };
         me.root.Children()?.InsertAtTop(&me.play.visual)?;
@@ -189,5 +441,24 @@ impl Toggle {
         self.playing = playing;
         self.play.swap(ui, !playing)?;
         self.pause.swap(ui, playing)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bead_follows_only_a_little() {
+        let rest = pulled((0.0, 0.0));
+        assert_eq!(rest, ((0.0, 0.0), (SWELL * 2.0, SWELL * 2.0)));
+        let mut last = 0.0;
+        for by in [2.0, 8.0, 30.0, 200.0, 5000.0] {
+            let (at, more) = pulled((by, 0.0));
+            assert!(at.0 > last && at.0 < REACH * 0.42 && at.1 == 0.0, "{by}: {at:?}");
+            assert!(more.0 > rest.1.0 && more.1 < rest.1.1, "longer and thinner: {more:?}");
+            assert_eq!(pulled((-by, 0.0)).0.0, -at.0);
+            last = at.0;
+        }
     }
 }

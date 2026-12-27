@@ -17,6 +17,17 @@ Windows 11 on a 64-bit Intel or AMD computer. No administrator rights.
 
 ## Install
 
+### With winget (not published yet)
+
+Skylight is not in winget yet. Once it is:
+
+```sh
+winget install COPPSARY.Skylight
+```
+
+It adds the `sky` command and opens at sign-in. Open it from the Start menu the first time.
+Update it with `winget upgrade COPPSARY.Skylight`, or from the island.
+
 ### With the setup
 
 1. Download [SkylightSetup.exe](https://github.com/COPPSARY/skylight/releases/latest/download/SkylightSetup.exe) and open it.
@@ -34,7 +45,15 @@ To check a download, compare what `Get-FileHash SkylightSetup.exe` prints with
 
 ## Update
 
-Install the newer version the same way. Your settings stay.
+The island tells you when there is a newer version. Click **Update**: it downloads
+the setup, checks it against the checksum of the release, installs it and opens again. Your settings
+stay. **Later** puts it off until the next day. Nothing is installed without your click.
+A copy you run without installing it is installed by this, and the installed one opens.
+
+You can also start it yourself, or turn the daily look off, under **General** in the settings.
+
+Versions up to 0.8.7 cannot do this. Install the newer version once the same way as the first time,
+which also works for any later version. Your settings stay.
 
 Skylight was called Dynamic Islet before. Installing it replaces that version and keeps your
 settings. The command for builds and tests is now `sky`.
@@ -46,6 +65,7 @@ It does, unless you turn off **Start with Windows** in the settings, under **Gen
 
 ## Remove
 
+- Installed with winget: run `winget uninstall COPPSARY.Skylight`, or use **Installed apps**.
 - Installed with the setup: use **Installed apps** in the Windows settings.
 - Installed with the scripts: run `uninstall.ps1`. Add `-Settings` to remove your settings too.
 
@@ -64,9 +84,10 @@ Either way, what it added to other tools' settings goes too.
 |---|---|
 | The setup says Skylight is still open | Right-click the island, choose **Quit**, and try again |
 | The island is gone | It hides over app windows. Rest the pointer on the middle of the top edge, or press Ctrl+Alt+I. **Auto hide** is under **Island** in the settings |
+| An update was not installed | The version you had is kept. Click **Open page**, download the setup and open it |
 | `sky` is not found | Open a new terminal. In the setup, its box has to be ticked |
 | Nothing moves | Animations are switched off in Windows. Set **Animations** to **On**, under **Island** |
-| It is missing from screenshots | Glass themes leave it out, or it would see itself. Otherwise see **Hide from screenshots and sharing**, under **General** |
+| It is missing from screenshots | Turn off **Hide from screenshots and sharing**, under **General** |
 | A shortcut does nothing | Another app may use it. **Shortcuts** in the settings says so, and changes it |
 | Messages of a chat app do not show | See [Messages from a chat app](guide.md#messages-from-a-chat-app) |
 

@@ -13,7 +13,9 @@
 // `Interface::cast` is bound by a trait that only this crate implements.
 #![allow(private_bounds)]
 
+pub mod board;
 pub mod cf;
+pub mod dragging;
 mod comp;
 /// Implemented by every compositor object.
 pub use comp::Wrap;

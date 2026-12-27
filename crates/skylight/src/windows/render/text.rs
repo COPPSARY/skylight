@@ -8,6 +8,8 @@ use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 
 const FAMILY: &str = "Islet UI";
+/// Emoji are drawn in colour, as on the other systems.
+const COLOUR: D2D1_DRAW_TEXT_OPTIONS = D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
 
 pub struct Text {
     factory: IDWriteFactory6,
@@ -68,6 +70,7 @@ impl Text {
         let axis = |tag, value| DWRITE_FONT_AXIS_VALUE { axisTag: tag, value };
         let clock = text.chars().all(|c| c.is_ascii_digit() || ":-%".contains(c));
         let text: Vec<u16> = text.encode_utf16().collect();
+        let locale: HSTRING = crate::i18n::current().text_locale.into();
         unsafe {
             let format = self.factory.CreateTextFormat(
                 &self.family,
@@ -77,7 +80,7 @@ impl Text {
                     axis(DWRITE_FONT_AXIS_TAG_OPTICAL_SIZE, s.size.clamp(14.0, 32.0)),
                 ],
                 s.size,
-                windows::core::w!("en-us"),
+                &locale,
             )?;
             format.SetFontFallback(&self.others)?;
             format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
@@ -141,7 +144,7 @@ impl Text {
         brush: &ID2D1SolidColorBrush,
     ) -> Result<()> {
         let layout = self.wrapped(text, s, w, h)?;
-        unsafe { dc.DrawTextLayout(Vector2 { x, y }, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP) };
+        unsafe { dc.DrawTextLayout(Vector2 { x, y }, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP | COLOUR) };
         Ok(())
     }
 
@@ -166,7 +169,7 @@ impl Text {
         let area = D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h };
         unsafe {
             dc.PushAxisAlignedClip(&area, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-            dc.DrawTextLayout(Vector2 { x, y: y - from }, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            dc.DrawTextLayout(Vector2 { x, y: y - from }, &layout, brush, COLOUR);
             dc.PopAxisAlignedClip();
         }
         Ok(())
@@ -192,7 +195,7 @@ impl Text {
     ) -> Result<()> {
         let layout = self.layout(text, s, w, h)?;
         unsafe {
-            dc.DrawTextLayout(Vector2 { x, y }, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            dc.DrawTextLayout(Vector2 { x, y }, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP | COLOUR);
         }
         Ok(())
     }

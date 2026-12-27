@@ -1,6 +1,7 @@
 //! One transparent window through XWayland that the desktop does not manage.
 //! It covers the canvas, and only the island itself takes the mouse.
 
+use crate::sources::clips;
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::Arc;
@@ -37,6 +38,7 @@ x11rb::atom_manager! {
         _NET_WM_STATE_HIDDEN,
         _NET_WM_STATE_SKIP_TASKBAR,
         _NET_WM_STATE_SKIP_PAGER,
+        _NET_WM_MOVERESIZE,
         _NET_WM_WINDOW_TYPE,
         _NET_WM_WINDOW_TYPE_DESKTOP,
         _NET_WM_WINDOW_TYPE_DOCK,
@@ -85,6 +87,8 @@ pub struct X {
     pub window: Window,
     pub atoms: Atoms,
     gc: Gcontext,
+    /// What a window needs that can be seen through.
+    clear: (Visualid, Colormap),
 }
 
 thread_local!(static MINE: RefCell<Option<Arc<X>>> = const { RefCell::new(None) });
@@ -173,7 +177,7 @@ impl Windows {
         conn.xinput_xi_select_events(window, &[all]).map_err(failed)?;
 
         let scale = scale_of(&conn, root);
-        let x = Arc::new(X { conn, root, window, atoms, gc });
+        let x = Arc::new(X { conn, root, window, atoms, gc, clear: (visual, colors) });
         MINE.set(Some(x.clone()));
         let me = Self {
             x, input: window, scale, room: CANVAS.1, notch: false,
@@ -185,8 +189,25 @@ impl Windows {
             screen: Cell::default(),
         };
         me.place()?;
+        me.settle();
         me.show(true);
         Ok(me)
+    }
+
+    /// Waits until the desktop looks after windows. The first X program after
+    /// signing in is a little early, and what it opens then is never shown.
+    fn settle(&self) {
+        let start = std::time::Instant::now();
+        let ready = || {
+            let root = self.x.conn.get_window_attributes(self.x.root).ok()?.reply().ok()?;
+            let list = self.x.conn.get_property(false, self.x.root, self.x.atoms._NET_CLIENT_LIST, AtomEnum::ANY, 0, 0);
+            let listed = list.ok()?.reply().ok()?.type_ != x11rb::NONE;
+            Some(listed && root.all_event_masks.contains(EventMask::SUBSTRUCTURE_REDIRECT))
+        };
+        // There may be nobody to do so.
+        while ready() == Some(false) && start.elapsed() < std::time::Duration::from_secs(1) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 
     /// Time between two pictures on the display.
@@ -240,8 +261,13 @@ impl Windows {
 
     /// True while an app window covers part of `area`.
     pub fn covered(&self, area: RECT) -> bool {
+        crate::launch::covered(&self.whole(area))
+    }
+
+    /// The same area, from the corner of all displays together.
+    pub fn whole(&self, area: RECT) -> RECT {
         let (x, y, ..) = self.screen.get();
-        crate::launch::covered(&RECT { left: area.left + x, top: area.top + y, right: area.right + x, bottom: area.bottom + y })
+        RECT { left: area.left + x, top: area.top + y, right: area.right + x, bottom: area.bottom + y }
     }
 
     fn origin(&self) -> i32 {
@@ -352,19 +378,39 @@ impl Windows {
 }
 
 impl X {
-    /// Makes a window that the desktop manages and gives the keyboard to. A
-    /// `helper` is never seen.
+    /// Lets the desktop move a window until the button is let go.
+    pub fn drag(&self, window: Window, at: (i16, i16)) {
+        let what = [at.0 as u32, at.1 as u32, 8, 1, 1];
+        let event = ClientMessageEvent::new(32, window, self.atoms._NET_WM_MOVERESIZE, what);
+        let to = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+        // The press belongs to this program until it says otherwise.
+        let _ = self.conn.ungrab_pointer(x11rb::CURRENT_TIME);
+        let _ = self.conn.send_event(false, self.root, to, event);
+        let _ = self.conn.flush();
+    }
+
+    /// Names a window, for old desktops and for current ones.
+    pub fn rename(&self, window: Window, title: &str) -> Result<()> {
+        let names = [(AtomEnum::WM_NAME.into(), AtomEnum::STRING.into()), (self.atoms._NET_WM_NAME, self.atoms.UTF8_STRING)];
+        for (what, kind) in names {
+            self.conn.change_property8(PropMode::REPLACE, window, what, kind, title.as_bytes()).map(drop).map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    /// Makes a window that the desktop manages and gives the keyboard to, without
+    /// a title bar. A `helper` is never seen.
     pub fn managed(&self, title: &str, (x, y, w, h): (i32, i32, u16, u16), helper: bool, events: EventMask) -> Result<Window> {
         let window = self.conn.generate_id().map_err(failed)?;
-        let aux = CreateWindowAux::new().event_mask(events).background_pixel(0x1d1d20);
+        let (visual, colours) = self.clear;
+        let aux = CreateWindowAux::new().event_mask(events).background_pixel(0).border_pixel(0).colormap(colours);
         let kind = WindowClass::INPUT_OUTPUT;
-        self.conn.create_window(0, window, self.root, x as i16, y as i16, w, h, 0, kind, 0, &aux).map_err(failed)?;
+        self.conn.create_window(32, window, self.root, x as i16, y as i16, w, h, 0, kind, visual, &aux).map_err(failed)?;
         let a = &self.atoms;
         let text = |what: Atom, kind: Atom, value: &[u8]| {
             self.conn.change_property8(PropMode::REPLACE, window, what, kind, value).map(drop).map_err(failed)
         };
-        text(AtomEnum::WM_NAME.into(), AtomEnum::STRING.into(), title.as_bytes())?;
-        text(a._NET_WM_NAME, a.UTF8_STRING, title.as_bytes())?;
+        self.rename(window, title)?;
         text(AtomEnum::WM_CLASS.into(), AtomEnum::STRING.into(), b"skylight\0Skylight\0")?;
         text(a._GTK_THEME_VARIANT, a.UTF8_STRING, b"dark")?;
         let numbers = |what: Atom, kind: AtomEnum, value: &[u32]| {
@@ -372,9 +418,9 @@ impl X {
         };
         numbers(a._NET_WM_PID, AtomEnum::CARDINAL, &[std::process::id()])?;
         numbers(a.WM_PROTOCOLS, AtomEnum::ATOM, &[a.WM_DELETE_WINDOW])?;
+        numbers(a._MOTIF_WM_HINTS, AtomEnum::CARDINAL, &[2, 0, 0, 0, 0])?;
         if helper {
-            // No title bar, no shadow, and in no list of windows.
-            numbers(a._MOTIF_WM_HINTS, AtomEnum::CARDINAL, &[2, 0, 0, 0, 0])?;
+            // No shadow, and in no list of windows.
             numbers(a._GTK_FRAME_EXTENTS, AtomEnum::CARDINAL, &[0; 4])?;
             numbers(a._NET_WM_WINDOW_TYPE, AtomEnum::ATOM, &[a._NET_WM_WINDOW_TYPE_UTILITY])?;
             numbers(a._NET_WM_STATE, AtomEnum::ATOM, &[a._NET_WM_STATE_SKIP_TASKBAR, a._NET_WM_STATE_SKIP_PAGER])?;
@@ -436,50 +482,9 @@ pub fn clipboard(_: u32) -> Option<String> {
     None
 }
 
-/// Puts text on the clipboard. X keeps none itself: whoever offers text answers
-/// each program that asks for it, until another one offers something.
-pub fn copy(_: u32, text: &str) {
-    let text = text.to_string();
-    std::thread::spawn(move || serve(&text));
-}
-
-fn serve(text: &str) -> Option<()> {
-    let (conn, number) = x11rb::connect(None).ok()?;
-    let screen = &conn.setup().roots[number];
-    let atoms = Atoms::new(&conn).ok()?.reply().ok()?;
-    let window = conn.generate_id().ok()?;
-    conn.create_window(0, window, screen.root, 0, 0, 1, 1, 0, WindowClass::INPUT_ONLY, 0, &CreateWindowAux::new()).ok()?;
-    conn.set_selection_owner(window, atoms.CLIPBOARD, x11rb::CURRENT_TIME).ok()?;
-    conn.flush().ok()?;
-    loop {
-        match conn.wait_for_event().ok()? {
-            x11rb::protocol::Event::SelectionRequest(e) => {
-                // Old programs leave the place to put it unsaid.
-                let place = if e.property == x11rb::NONE { e.target } else { e.property };
-                let done = if e.target == atoms.UTF8_STRING {
-                    conn.change_property8(PropMode::REPLACE, e.requestor, place, atoms.UTF8_STRING, text.as_bytes()).is_ok()
-                } else if e.target == atoms.TARGETS {
-                    let kinds = [atoms.TARGETS, atoms.UTF8_STRING];
-                    conn.change_property32(PropMode::REPLACE, e.requestor, place, AtomEnum::ATOM, &kinds).is_ok()
-                } else {
-                    false
-                };
-                let told = SelectionNotifyEvent {
-                    response_type: SELECTION_NOTIFY_EVENT,
-                    sequence: 0,
-                    time: e.time,
-                    requestor: e.requestor,
-                    selection: e.selection,
-                    target: e.target,
-                    property: if done { place } else { x11rb::NONE },
-                };
-                conn.send_event(false, e.requestor, EventMask::NO_EVENT, told).ok()?;
-                conn.flush().ok()?;
-            }
-            x11rb::protocol::Event::SelectionClear(_) => return None,
-            _ => {}
-        }
-    }
+/// Puts text on the clipboard.
+pub fn copy(owner: u32, text: &str) {
+    clips::put(owner, &clips::What::Text(text.into()));
 }
 
 #[cfg(test)]

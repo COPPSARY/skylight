@@ -35,8 +35,8 @@ OutputDir=..\..\target
 OutputBaseFilename={#App}Setup
 
 [Messages]
-FinishedLabel=[name] is installed.%n%nIt connects to your AI tools by adding entries to their settings files. You can turn that off in its settings, under "AI tools".
-FinishedLabelNoIcons=[name] is installed.%n%nIt connects to your AI tools by adding entries to their settings files. You can turn that off in its settings, under "AI tools".
+FinishedLabel=[name] is installed.%n%nIt asks before connecting to new AI tools. You can change your choice in settings under "AI tools".
+FinishedLabelNoIcons=[name] is installed.%n%nIt asks before connecting to new AI tools. You can change your choice in settings under "AI tools".
 
 [Tasks]
 Name: startup; Description: "Open {#App} when I sign in"
@@ -73,7 +73,7 @@ const
   CloseMessage = $0010;
 
 var
-  Open: Boolean;
+  Open, Done: Boolean;
 
 function WasOpen: Boolean;
 begin
@@ -189,6 +189,8 @@ end;
 
 procedure CurStepChanged(Step: TSetupStep);
 begin
+  if Step = ssDone then
+    Done := True;
   if Step <> ssPostInstall then
     Exit;
   { From when the app had another name. }
@@ -202,6 +204,15 @@ begin
   { Unticked during an update. }
   if not WizardIsTaskSelected('startup') then
     RegDeleteValue(HKCU, RunKey, '{#App}');
+end;
+
+{ An update that went wrong leaves the old version, which was open. }
+procedure DeinitializeSetup;
+var
+  Code: Integer;
+begin
+  if Open and not Done and WizardSilent and not CheckForMutexes(Running) then
+    Exec(ExpandConstant('{app}\skylight.exe'), '', '', SW_SHOWNORMAL, ewNoWait, Code);
 end;
 
 function InitializeUninstall: Boolean;

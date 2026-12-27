@@ -120,9 +120,7 @@ pub fn sounding() -> bool {
 
 /// Programs that have something to do with sound.
 pub struct Process {
-    pub object: Id,
     pub pid: u32,
-    pub bundle: String,
     pub listening: bool,
 }
 
@@ -132,9 +130,7 @@ pub fn processes() -> Vec<Process> {
         .filter_map(|object| {
             let pid: i32 = get(object, address(b"ppid", GLOBAL))?;
             Some(Process {
-                object,
                 pid: pid as u32,
-                bundle: text(object, address(b"pbid", GLOBAL)).unwrap_or_default(),
                 listening: get::<u32>(object, address(b"piri", GLOBAL)).is_some_and(|v| v != 0),
             })
         })

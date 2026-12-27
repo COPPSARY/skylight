@@ -17,7 +17,7 @@ type Microphone = (IMMDevice, IAudioSessionManager2);
 
 /// `side` is the icon size in pixels.
 pub fn start(side: u32) {
-    std::thread::spawn(move || {
+    crate::sources::work("calls", move || {
         unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
         let Ok(devices) = (unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }) else { return };
         let mut faces = Faces::new(side);

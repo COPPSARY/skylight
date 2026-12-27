@@ -1,25 +1,27 @@
 //! AI tools: limits as rings, and what each session is doing.
 
+use super::command::{self, Kind, Row, WIDE};
 use super::draft::{self, Draft, Key, FIELD};
 use super::mascot::{self, Mascot};
 use super::parts::tinted;
+use super::telling::{self, Teller};
 use super::tick::Tick;
+use super::touch::Bead;
+use crate::i18n::{fill, sandbox_text, tr, SANDBOX};
+use crate::theme::ink;
 use super::{left, Activity, Column, Form, Pointer, EXPANDED_WIDTH as W, PILL};
 use crate::launch;
 use crate::render::icons;
-use crate::render::text::{style, Align, Style};
+use crate::render::text::{style, Align, Style, Text};
 use crate::shape::Shape;
 use crate::sources::ai::{self, Answer, Ask, Desk, Limit, Limits, Phase, Question, Update, Want};
 use crate::ui::{Canvas, Layer, Ui};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
-use windows::core::Result;
+use windows::core::{Interface, Result};
+use windows::UI::Composition::{CompositionObject, ContainerVisual};
 
-#[cfg_attr(windows, path = "../windows/views/clock.rs")]
-#[cfg_attr(target_os = "macos", path = "../mac/views/clock.rs")]
-#[cfg_attr(target_os = "linux", path = "../linux/views/clock.rs")]
-mod clock;
-use clock::moment;
+use super::clock::moment;
 
 const PAD: f32 = 22.0;
 const ROW: f32 = 84.0;
@@ -50,7 +52,7 @@ const MAX_LIST: usize = 4;
 /// Reply page: a bar on top, then at most this much text.
 const HEAD: f32 = 54.0;
 const PAGE: f32 = 256.0;
-const BODY: Style = style(14.0, 450.0, Align::Left);
+pub(super) const BODY: Style = style(14.0, 450.0, Align::Left);
 const ASK_TOP: f32 = 64.0;
 const ASK_PAGE: f32 = 108.0;
 const BUTTON: f32 = 36.0;
@@ -68,13 +70,27 @@ const OPTION: f32 = 46.0;
 const SHEET: f32 = 520.0;
 /// Clicks this soon were meant for something else.
 const SETTLE: Duration = Duration::from_millis(500);
+/// How far beside its button a finger may be let go.
+const NEAR: f32 = 16.0;
 const NEWS_X: f32 = PAD + 56.0;
+/// The line about a step: where it starts, the longest it gets, and the room for
+/// the ring behind it.
+const LINE_X: f32 = 35.0;
+const LINE: f32 = 360.0;
+const RING: f32 = 38.0;
+const WORDS: Style = style(13.5, 500.0, Align::Left);
+const NAME: Style = style(13.5, 650.0, Align::Left);
+/// Between two parts of it.
+const SPACE: f32 = 4.0;
+/// Milliseconds the ring takes to go round.
+const ROUND: u64 = 1100;
+/// Room for the line with what the user wrote.
+const SAID: f32 = 21.0;
 
 type Rgb = (f32, f32, f32);
 const GREEN: Rgb = (0.19, 0.82, 0.35);
 const ORANGE: Rgb = (1.0, 0.62, 0.04);
 const RED: Rgb = (1.0, 0.27, 0.23);
-const WHITE: Rgb = (1.0, 1.0, 1.0);
 
 struct Session {
     id: String,
@@ -83,6 +99,8 @@ struct Session {
     pids: Vec<u32>,
     owner: Option<u32>,
     reply: Option<String>,
+    /// What the user wrote here to begin this turn. Kept in memory only.
+    said: Option<String>,
     /// Start of the current turn, and the last event.
     began: i64,
     at: i64,
@@ -131,6 +149,7 @@ pub struct News {
     pub pids: Vec<u32>,
     session: String,
     reply: Option<String>,
+    said: Option<String>,
 }
 
 /// Everything known, without any drawing.
@@ -141,9 +160,16 @@ struct Model {
 
 impl Model {
     fn apply(&mut self, tool: usize, update: Update, now: i64) -> Option<News> {
-        let a = match update {
+        let mut a = match update {
             Update::Limits(l) => {
                 self.tools[tool].limits = Some(l);
+                return None;
+            }
+            // A sign of life, and no more than that here.
+            Update::Step(id, _) => {
+                if let Some(s) = self.tools[tool].sessions.iter_mut().find(|s| s.id == id) {
+                    s.at = now;
+                }
                 return None;
             }
             Update::Activity(a) => a,
@@ -159,9 +185,15 @@ impl Model {
             Some((Phase::Working | Phase::Waiting, began)) => began,
             _ => now,
         };
+        // A turn that begins by itself was begun in the tool.
+        let elsewhere = a.phase == Phase::Working && !matches!(before, Some((Phase::Working | Phase::Waiting, _)));
+        let said = at.and_then(|i| sessions[i].said.take()).filter(|_| !elsewhere);
+        if said.is_some() {
+            a.reply = a.reply.map(unquote).filter(|r| !r.is_empty());
+        }
         let new = Session {
             id: a.session.clone(), phase: a.phase, folder: a.folder.clone(), pids: a.pids.clone(),
-            owner: a.owner, reply: a.reply.clone(), began, at: now,
+            owner: a.owner, reply: a.reply.clone(), said: said.clone(), began, at: now,
         };
         match at {
             Some(i) => sessions[i] = new,
@@ -175,7 +207,7 @@ impl Model {
         };
         tell.then_some(News {
             tool, waiting: a.phase == Phase::Waiting, folder: a.folder, pids: a.pids,
-            session: a.session, reply: a.reply,
+            session: a.session, reply: a.reply, said,
         })
     }
 
@@ -233,6 +265,9 @@ struct Card {
     since: i64,
     /// When it came to the front.
     shown: Option<Instant>,
+    /// What a tool wants to do, as it is drawn. Empty for plans and questions,
+    /// which wrap like other text.
+    rows: Vec<Row>,
     long: f32,
     from: f32,
     /// The end of the text has been on screen.
@@ -339,10 +374,31 @@ impl Card {
         false
     }
 
-    fn measure(&mut self, ui: &Ui, w: f32) -> Result<()> {
-        self.long = ui.text.height(self.text(), BODY, w - PAD * 2.0)?;
+    fn measure(&mut self, on: &Text, w: f32) -> Result<()> {
+        let wide = w - PAD * 2.0;
+        (self.rows, self.long) = match &self.ask.want {
+            Want::Leave { tool, detail, plan: false, shell, .. } => {
+                let (notice, text) = match detail.strip_prefix(SANDBOX) {
+                    Some(rest) => (sandbox_text(SANDBOX), rest),
+                    None => ("".into(), detail.as_str()),
+                };
+                command::lay(on, &notice, text, command::escape(*shell, tool), wide)?
+            }
+            _ => (vec![], on.height(&sandbox_text(self.text()), BODY, wide)?),
+        };
         self.from = 0.0;
         self.read = self.long <= ASK_PAGE;
+        Ok(())
+    }
+
+    /// After the font or the language changed. The place in the text stays
+    /// unless that moved it.
+    fn again(&mut self, on: &Text, w: f32) -> Result<()> {
+        let (rows, long, from, read) = (std::mem::take(&mut self.rows), self.long, self.from, self.read);
+        self.measure(on, w)?;
+        if self.rows == rows && self.long == long {
+            (self.from, self.read) = (from, read);
+        }
         Ok(())
     }
 }
@@ -370,6 +426,15 @@ pub struct Ai {
     form: Form,
     /// Usage in the bar as a number instead of a circle.
     pub numbers: bool,
+    /// Tell what the tools do.
+    pub steps: bool,
+    teller: Teller,
+    /// The line about it as last drawn, how long it is, and the ring that turns.
+    told: (usize, Vec<telling::Part>),
+    line_width: f32,
+    line: Layer,
+    round: Layer,
+    turning: bool,
     mark: Layer,
     ring: Layer,
     rows: Layer,
@@ -389,12 +454,19 @@ pub struct Ai {
     widths: [f32; TOOLS],
     /// Where the open view is.
     col: Column,
+    /// Deny and allow.
+    keys: [Bead; 2],
+    /// Since when the question was on screen whose button is held, and whether
+    /// that is the one that allows.
+    held: Option<(Option<Instant>, bool)>,
 }
 
 impl Ai {
     pub fn new(ui: &Ui, main: &Shape, bubble: &Shape) -> Result<Self> {
         let blank = |size| ui.layer(size, |_| Ok(()));
         let figures = |size| each(|i| Mascot::new(ui, main, i, size));
+        let rows = blank((W, SHEET))?;
+        let on: ContainerVisual = rows.visual.cast()?;
         let me = Self {
             model: Model::default(),
             news: None,
@@ -409,9 +481,17 @@ impl Ai {
             aim: None,
             form: Form::Hidden,
             numbers: false,
+            steps: true,
+            teller: Teller::default(),
+            told: (0, vec![]),
+            line_width: 0.0,
+            // Neither takes memory before it is needed.
+            line: blank((1.0, 1.0))?,
+            round: blank((1.0, 1.0))?,
+            turning: false,
             mark: blank((PILL, PILL))?,
             ring: blank((PILL, PILL))?,
-            rows: blank((W, SHEET))?,
+            rows,
             banner: blank((W, 142.0))?,
             bubble: blank((PILL, PILL))?,
             gauges: each(|_| blank((GAUGE, PILL)))?,
@@ -423,6 +503,8 @@ impl Ai {
             cheered: false,
             widths: [0.0; TOOLS],
             col: Column::card(),
+            keys: [Bead::button(ui, &on)?, Bead::button(ui, &on)?],
+            held: None,
         };
         let put = main.content.Children()?;
         for (layer, x) in [
@@ -430,6 +512,8 @@ impl Ai {
             (&me.ring, left(COMPACT) + COMPACT - PILL - 1.0),
             (&me.rows, left(W)),
             (&me.banner, left(W)),
+            (&me.line, 0.0),
+            (&me.round, 0.0),
         ] {
             layer.visual.SetOffset(ui.v3((x, 0.0)))?;
             put.InsertAtTop(&layer.visual)?;
@@ -453,12 +537,120 @@ impl Ai {
                 self.desks.retain(|(d, _)| d.session != a.session);
             }
         }
+        self.hear(tool, &update, Instant::now());
         let news = self.model.apply(tool, update, ai::now());
         if let Some(card) = self.asks.front_mut() {
             card.shown.get_or_insert_with(Instant::now);
         }
         self.draw(ui)?;
         Ok(news)
+    }
+
+    /// Follows who begins, goes on and ends, for the line about it. The model
+    /// still has what was before.
+    fn hear(&mut self, tool: usize, update: &Update, now: Instant) {
+        let phase = |id: &str| self.model.session(tool, id).map(|s| s.phase);
+        match update {
+            // One that comes late must not speak for a session that waits.
+            Update::Step(id, step) if self.steps && phase(id) == Some(Phase::Working) => {
+                self.teller.step((tool, id.clone()), step.clone(), now);
+            }
+            Update::Activity(a) if a.phase == Phase::Working => {
+                let busy = matches!(phase(&a.session), Some(Phase::Working | Phase::Waiting));
+                // The third tool does not tell a prompt from what follows it.
+                if self.steps && (a.prompt || tool == AGENT && !busy) {
+                    self.teller.begin((tool, a.session.clone()), now);
+                }
+            }
+            Update::Activity(a) => self.teller.over(&(tool, a.session.clone()), now),
+            _ => {}
+        }
+    }
+
+    /// True while there is something to tell about a tool at work.
+    pub fn telling(&self) -> bool {
+        self.teller.told().is_some()
+    }
+
+    /// Until `tell_on` has something to do.
+    pub fn telling_for(&self) -> Option<Duration> {
+        self.teller.wait(Instant::now())
+    }
+
+    /// Goes on to what is told next, or ends it.
+    pub fn tell_on(&mut self, ui: &Ui) -> Result<()> {
+        self.teller.tick(Instant::now());
+        self.draw(ui)
+    }
+
+    /// Something else is on the island now, or this is not wanted any more.
+    pub fn hush(&mut self) {
+        self.teller.hush(Instant::now());
+    }
+
+    /// Writes the line, if it says something else than before.
+    fn draw_line(&mut self, ui: &Ui, afresh: bool) -> Result<()> {
+        let Some(told) = self.teller.told() else { return Ok(()) };
+        let (tool, id) = &told.who;
+        let Some(s) = self.model.session(*tool, id) else { return Ok(()) };
+        let among = self.model.tools[*tool].sessions.len() > 1;
+        let new = (*tool, telling::line(&label(*tool), told.step.as_ref(), &s.folder, among));
+        if new == self.told && !afresh {
+            return Ok(());
+        }
+        let how = |part: &telling::Part| if part.bold { NAME } else { WORDS };
+        let gap = |i: usize| if i > 0 && new.1[i].apart { SPACE } else { 0.0 };
+        let mut widths = vec![];
+        for part in &new.1 {
+            widths.push(ui.text.width(&part.text, how(part))?.ceil() + 1.0);
+        }
+        let all = widths.iter().sum::<f32>() + (0..widths.len()).map(gap).sum::<f32>();
+        telling::fit(&mut widths, all - LINE);
+        let (mut places, mut x) = (vec![], 0.0);
+        for (i, part) in new.1.iter().enumerate() {
+            x += gap(i);
+            places.push((part, how(part), x, widths[i]));
+            x += widths[i];
+        }
+        self.line_width = x;
+        self.line.resize(ui, (x.max(1.0), PILL))?;
+        self.line.redraw(ui, |c| {
+            for (part, how, x, wide) in places {
+                let ink = c.white(if part.bold { 1.0 } else { 0.62 })?;
+                c.text.draw(c.dc, &part.text, how, (x, 0.0, wide, PILL), &ink)?;
+            }
+            Ok(())
+        })?;
+        self.round.resize(ui, (PILL, PILL))?;
+        self.round.redraw(ui, |c| {
+            let (middle, tint) = ((PILL / 2.0, PILL / 2.0), mascot::tint(new.0));
+            c.arc(middle, 7.5, 2.6, 1.0, &c.color(tint, 0.25)?)?;
+            c.arc(middle, 7.5, 2.6, 0.28, &c.color(tint, 1.0)?)
+        })?;
+        if self.form == Form::Step && !self.told.1.is_empty() && ui.motion {
+            self.line.pulse(ui)?;
+        }
+        self.told = new;
+        Ok(())
+    }
+
+    /// Puts the line and its ring in place.
+    fn place_line(&mut self, ui: &Ui, show: bool) -> Result<()> {
+        let from = left(self.size(Form::Step).0);
+        if show {
+            ui.put(&self.line.visual, ui.v3((from + LINE_X, 0.0)))?;
+            ui.put(&self.round.visual, ui.v3((from + LINE_X + self.line_width + (RING - PILL) / 2.0, 0.0)))?;
+        }
+        let turn = show && ui.motion;
+        if turn != self.turning {
+            self.turning = turn;
+            if turn {
+                return mascot::spin(ui, &self.round.visual.cast::<CompositionObject>()?, ROUND);
+            }
+            self.round.visual.StopAnimation(&"RotationAngleInDegrees".into())?;
+            self.round.visual.SetRotationAngleInDegrees(0.0)?;
+        }
+        Ok(())
     }
 
     /// True while a permission request is on screen.
@@ -487,6 +679,10 @@ impl Ai {
 
     pub fn expire(&mut self, ui: &Ui) -> Result<()> {
         self.model.expire(ai::now(), |pid| crate::sources::apps::exe(pid).is_some());
+        let told = self.teller.told().map(|t| t.who.clone());
+        if let Some(who) = told.filter(|(tool, id)| self.model.session(*tool, id).is_none()) {
+            self.teller.over(&who, Instant::now());
+        }
         self.draw(ui)
     }
 
@@ -498,9 +694,9 @@ impl Ai {
     pub fn ask(&mut self, ui: &Ui, ask: Ask) -> Result<()> {
         let answers = if matches!(ask.want, Want::Choice(_)) { vec![Answer::default()] } else { vec![] };
         let mut card = Card {
-            ask, since: ai::now(), shown: None, long: 0.0, from: 0.0, read: false, answers, draft: Draft::default(),
+            ask, since: ai::now(), shown: None, rows: vec![], long: 0.0, from: 0.0, read: false, answers, draft: Draft::default(),
         };
-        card.measure(ui, self.col.width)?;
+        card.measure(&ui.text, self.col.width)?;
         self.asks.push_back(card);
         self.front(ui)
     }
@@ -593,7 +789,7 @@ impl Ai {
             self.typing = false;
             if !card.next() {
                 card.shown = Some(Instant::now());
-                card.measure(ui, self.col.width)?;
+                card.measure(&ui.text, self.col.width)?;
                 return self.draw(ui);
             }
             if let Some(card) = self.asks.pop_front() {
@@ -608,12 +804,19 @@ impl Ai {
         }
         let (id, program) = (s.id.clone(), if tool == LOGGED { ai::program(&s.pids) } else { None });
         let text = self.draft.take();
+        let said = quote(&text);
         match (program, self.desks.iter().position(|(d, _)| d.from == tool && d.session == id)) {
             (Some(program), _) => ai::queue(program, id.clone(), text),
             (None, Some(i)) => self.desks.remove(i).0.send(&text),
             (None, None) => return Ok(()),
         }
         self.resume(tool, &id);
+        if let Some(s) = self.model.tools[tool].sessions.iter_mut().find(|s| s.id == id) {
+            s.said = Some(said);
+        }
+        if self.steps {
+            self.teller.begin((tool, id), Instant::now());
+        }
         self.typing = false;
         self.reading = None;
         self.draw(ui)
@@ -631,6 +834,7 @@ impl Ai {
     pub fn unsent(&mut self, ui: &Ui, id: String, text: String) -> Result<bool> {
         let Some(s) = self.model.tools[LOGGED].sessions.iter_mut().find(|s| s.id == id) else { return Ok(false) };
         s.phase = Phase::Idle;
+        s.said = None;
         self.read(ui, LOGGED, id)?;
         self.draft.text = text;
         self.failed = true;
@@ -705,6 +909,9 @@ impl Ai {
     /// The user switched this tool off.
     pub fn disconnect(&mut self, ui: &Ui, tool: usize) -> Result<()> {
         self.model.tools[tool] = Tool::default();
+        if self.teller.told().is_some_and(|t| t.who.0 == tool) {
+            self.hush();
+        }
         self.asks.retain(|c| c.ask.from != tool);
         self.desks.retain(|(d, _)| d.from != tool);
         self.news = None;
@@ -717,7 +924,7 @@ impl Ai {
         self.news = None;
         self.desks.clear();
         for s in self.model.tools.iter_mut().flat_map(|t| &mut t.sessions) {
-            s.reply = None;
+            (s.reply, s.said) = (None, None);
         }
     }
 
@@ -732,6 +939,11 @@ impl Ai {
         self.long.clamp(20.0, PAGE)
     }
 
+    /// Top of the open reply, below what the user wrote.
+    fn text_top(&self) -> f32 {
+        HEAD + if self.open_reply().is_some_and(|(_, s, ..)| s.said.is_some()) { SAID + 3.0 } else { 0.0 }
+    }
+
     /// Top of the session list.
     fn list_top(&self) -> f32 {
         TOP + ROW * self.model.known().len() as f32
@@ -742,7 +954,58 @@ impl Ai {
         !self.model.known().is_empty()
     }
 
+    /// The buttons of the question on screen.
+    fn draw_keys(&mut self, ui: &Ui) -> Result<()> {
+        let from = self.col.from;
+        let shown = self.asks.front().and_then(|card| match card.ask.want {
+            Want::Leave { whole, plan, .. } => Some((card, whole, plan)),
+            _ => None,
+        });
+        let Some((card, whole, plan)) = shown else { return self.keys.iter().try_for_each(Bead::hide) };
+        let areas = keys(card, self.col.width);
+        let bold = style(15.0, 620.0, Align::Center);
+        let [deny, allow] = &mut self.keys;
+        deny.write(ui, from, areas[0], |c| {
+            let area = (0.0, 0.0, areas[0].2, BUTTON);
+            c.text.draw(c.dc, if plan { tr("Keep planning") } else { tr("Deny") }, bold, area, &c.white(1.0)?)
+        })?;
+        let ready = card.can_allow();
+        let text = match (ready, whole) {
+            (true, _) => if plan { tr("Start") } else { tr("Allow") },
+            (_, true) => if plan { tr("Scroll to start") } else { tr("Scroll to allow") },
+            _ => if plan { tr("Too long to start here") } else { tr("Too long to allow") },
+        };
+        allow.write(ui, from, areas[1], |c| {
+            let area = (0.0, 0.0, areas[1].2, BUTTON);
+            if ready {
+                c.pill(area, &c.white(0.95)?);
+            }
+            let front = if ready { c.color(crate::theme::inverse(), 1.0)? } else { c.white(0.5)? };
+            c.text.draw(c.dc, text, bold, area, &front)
+        })
+    }
+
+    /// Answers if the button is let go where it was pressed, so that one can
+    /// still think better of it. Only the question it was pressed for.
+    fn let_go(&mut self, ui: &Ui, x: f32, y: f32) -> Result<bool> {
+        let Some((shown, allow)) = self.held.take() else { return Ok(false) };
+        let w = self.col.width;
+        let Some(card) = self.asks.front().filter(|c| c.shown == shown && c.question().is_none()) else { return Ok(true) };
+        if !lets_go_on(keys(card, w)[allow as usize], allow, w, x, y) || (allow && !card.can_allow()) {
+            return Ok(true);
+        }
+        if let Some(card) = self.asks.pop_front() {
+            self.resume(card.ask.from, &card.ask.session);
+            card.ask.answer(allow);
+        }
+        self.front(ui)?;
+        Ok(true)
+    }
+
     fn draw(&mut self, ui: &Ui) -> Result<()> {
+        if self.form == Form::Expanded {
+            self.draw_keys(ui)?;
+        }
         let now = ai::now();
         if self.open_reply().is_none() {
             self.reading = None;
@@ -754,6 +1017,8 @@ impl Ai {
         for i in self.model.known() {
             self.widths[i] = gauge(ui, self.numbers, i, &self.model.tools[i], now)?.2;
         }
+        self.draw_line(ui, false)?;
+        self.place_line(ui, self.form == Form::Step)?;
         self.place_mascots(ui)?;
         let middle = (PILL / 2.0, PILL / 2.0);
         let glyph = match self.model.top().and_then(|s| s.current(now)) {
@@ -768,6 +1033,7 @@ impl Ai {
             Form::Hidden => self.bubble.redraw(ui, |c| {
                 ring(c, middle, 11.5, 2.6, used.unwrap_or(0.0))?;
                 match glyph {
+                    Some((_, ORANGE)) => badge(c, middle, 7.5),
                     Some((glyph, tint)) => tinted(c, glyph, middle, 14.0, tint, 1.0),
                     None => mascot::draw(c, front, middle, 13.0, 1.0),
                 }
@@ -775,7 +1041,7 @@ impl Ai {
             Form::Compact | Form::Wings(..) => {
                 self.mark.redraw(ui, |c| match glyph {
                     // The tick draws itself.
-                    Some((glyph, tint)) if tint != GREEN => tinted(c, glyph, middle, 21.0, tint, 1.0),
+                    Some((_, ORANGE)) => badge(c, middle, 10.0),
                     _ => Ok(()),
                 })?;
                 // A number is that of the tool whose mark is beside it.
@@ -783,7 +1049,7 @@ impl Ai {
                 let used = if numbers { self.model.tools[front].used(now) } else { used };
                 self.ring.redraw(ui, |c| match used {
                     Some(used) if numbers => {
-                        let tint = if used >= 0.7 { strain(used) } else { WHITE };
+                        let tint = if used >= 0.7 { strain(used) } else { ink() };
                         let area = (0.0, 0.0, PILL, PILL);
                         c.text.draw(c.dc, &percent(used), PERCENT, area, &c.color(tint, 1.0)?)
                     }
@@ -791,6 +1057,7 @@ impl Ai {
                     None => Ok(()),
                 })
             }
+            Form::Step => Ok(()),
             Form::Bar(_) => {
                 for i in self.model.known() {
                     self.gauges[i].redraw(ui, |c| draw_gauge(c, self.numbers, i, &self.model.tools[i], now, &gauge(ui, self.numbers, i, &self.model.tools[i], now)?))?;
@@ -817,40 +1084,46 @@ impl Ai {
             let wide = w - PAD * 2.0 - 136.0;
             c.text.draw(c.dc, &label(i), style(17.0, 620.0, Align::Left), (PAD + LARGE + 8.0, y + 13.0, wide - LARGE - 8.0, 24.0), &c.white(1.0)?)?;
             let resets = tool.limits.and_then(|l| l.short).filter(|l| l.resets > now);
-            let resets = resets.map(|l| format!("Resets {}", moment(l.resets, now)));
+            let resets = resets.map(|l| fill(tr("Resets {}"), &[("", &moment(l.resets, now))]));
             let busy = match tool.top() {
-                Some(s) if s.phase == Phase::Waiting => Some((format!("Needs you \u{b7} {}", s.folder), ORANGE)),
-                Some(s) if s.phase == Phase::Working => Some((format!("Working \u{b7} {}", s.folder), GREEN)),
+                Some(s) if s.phase == Phase::Waiting => Some((fill(tr("Needs you · {}"), &[("", &s.folder)]), ORANGE)),
+                Some(s) if s.phase == Phase::Working => Some((fill(tr("Working · {}"), &[("", &s.folder)]), GREEN)),
                 _ => None,
             };
             // Under what the tool is doing, when the limit starts over.
             let below = busy.as_ref().and(resets.clone());
-            let (what, tint) = busy.unwrap_or_else(|| (idle(tool.limits.map(|l| l.at), resets, now), WHITE));
-            let alpha = if tint == WHITE { 0.6 } else { 1.0 };
+            let (what, tint) = busy.unwrap_or_else(|| (idle(tool.limits.map(|l| l.at), resets, now), ink()));
+            let alpha = if tint == ink() { 0.6 } else { 1.0 };
             c.text.draw(c.dc, &what, style(14.0, 500.0, Align::Left), (PAD, y + 36.0, wide, 20.0), &c.color(tint, alpha)?)?;
             if let Some(text) = below {
                 c.text.draw(c.dc, &text, style(12.0, 500.0, Align::Left), (PAD, y + 55.0, wide, 18.0), &c.white(0.4)?)?;
             }
             let Some(limits) = tool.limits else { continue };
-            dial(c, (w - PAD - 92.0, y + 34.0), limits.short, "5 h used", now)?;
-            dial(c, (w - PAD - 24.0, y + 34.0), limits.week, "Week used", now)?;
+            dial(c, (w - PAD - 92.0, y + 34.0), limits.short, tr("5 h used"), now)?;
+            dial(c, (w - PAD - 24.0, y + 34.0), limits.week, tr("Week used"), now)?;
         }
         for (i, (tool, s)) in self.model.list().into_iter().enumerate() {
             let y = self.list_top() + (i as f32 + 0.5) * LIST;
             let (what, tint) = match s.phase {
-                Phase::Waiting => ("Needs you".into(), ORANGE),
-                Phase::Working => (format!("Working {}", span(now - s.began)), GREEN),
-                Phase::Done => (format!("Finished {} ago", span(now - s.at)), WHITE),
-                _ => ("Open".into(), WHITE),
+                Phase::Waiting => (tr("Needs you").into(), ORANGE),
+                Phase::Working => (fill(tr("Working {}"), &[("", &span(now - s.began))]), GREEN),
+                Phase::Done => (fill(tr("Finished {} ago"), &[("", &span(now - s.at))]), ink()),
+                _ => (tr("Open").into(), ink()),
             };
-            let alpha = if tint == WHITE { 0.5 } else { 1.0 };
+            let alpha = if tint == ink() { 0.5 } else { 1.0 };
             c.disc((PAD + 5.0, y), 3.5, &c.color(tint, alpha)?);
             let (x, mid) = (PAD + 20.0, w - PAD - 150.0);
             let name = if s.folder.is_empty() { label(tool) } else { s.folder.clone() };
-            c.text.draw(c.dc, &name, style(14.0, 600.0, Align::Left), (x, y - 11.0, mid - x, 22.0), &c.white(0.95)?)?;
+            // While it works on what was written here, that is below.
+            let said = s.said.as_ref().filter(|_| matches!(s.phase, Phase::Working | Phase::Waiting));
+            let up = if said.is_some() { 8.0 } else { 0.0 };
+            c.text.draw(c.dc, &name, style(14.0, 600.0, Align::Left), (x, y - 11.0 - up, mid - x, 22.0), &c.white(0.95)?)?;
+            if let Some(said) = said {
+                c.text.draw(c.dc, &mine(said), style(12.0, 500.0, Align::Left), (x, y + 1.0, mid - x, 18.0), &c.white(0.55)?)?;
+            }
             c.text.draw(c.dc, &what, style(12.5, 500.0, Align::Right), (mid, y - 11.0, 126.0, 22.0), &c.color(tint, alpha)?)?;
             let mark = if s.reply.is_some() { &icons::MORE } else { &icons::GO };
-            tinted(c, mark, (w - PAD - 8.0, y), 16.0, WHITE, 0.45)?;
+            tinted(c, mark, (w - PAD - 8.0, y), 16.0, ink(), 0.45)?;
         }
         Ok(())
     }
@@ -858,15 +1131,18 @@ impl Ai {
     fn draw_reply(&self, c: &Canvas) -> Result<()> {
         let Some((tool, s, reply, from)) = self.open_reply() else { return Ok(()) };
         let w = self.col.width;
-        tinted(c, &icons::BACK, (PAD + 4.0, 30.0), 22.0, WHITE, 0.8)?;
-        tinted(c, &icons::GO, (w - PAD - 8.0, 30.0), 22.0, WHITE, 0.8)?;
-        let title = if self.failed { "That did not arrive. Try again".into() } else { format!("{} \u{b7} {}", label(tool), s.folder) };
+        tinted(c, &icons::BACK, (PAD + 4.0, 30.0), 22.0, ink(), 0.8)?;
+        tinted(c, &icons::GO, (w - PAD - 8.0, 30.0), 22.0, ink(), 0.8)?;
+        let title = if self.failed { tr("That did not arrive. Try again").into() } else { format!("{} \u{b7} {}", label(tool), s.folder) };
         c.text.draw(c.dc, &title, style(15.0, 620.0, Align::Center), (PAD + 26.0, 19.0, w - PAD * 2.0 - 56.0, 22.0), &c.white(1.0)?)?;
-        let h = self.page();
-        c.text.page(c.dc, reply, BODY, (PAD, HEAD, w - PAD * 2.0, h), from, &c.white(0.85)?)?;
-        thumb(c, HEAD, h, self.long, from, w)?;
+        if let Some(said) = &s.said {
+            c.text.draw(c.dc, &mine(said), style(13.0, 500.0, Align::Left), (PAD, HEAD - 3.0, w - PAD * 2.0, SAID), &c.white(0.5)?)?;
+        }
+        let (h, top) = (self.page(), self.text_top());
+        c.text.page(c.dc, reply, BODY, (PAD, top, w - PAD * 2.0, h), from, &c.white(0.85)?)?;
+        thumb(c, top, h, self.long, from, w)?;
         if self.hears(tool, s) {
-            draft::draw(c, &self.draft, self.typing, "Reply", !self.draft.empty(), (PAD, HEAD + h + 12.0, w - PAD * 2.0))?;
+            draft::draw(c, &self.draft, self.typing, tr("Reply"), !self.draft.empty(), (PAD, top + h + 12.0, w - PAD * 2.0))?;
         }
         Ok(())
     }
@@ -900,18 +1176,20 @@ impl Ai {
         for i in 0..TOOLS {
             let on = known.contains(&i);
             let tool = &self.model.tools[i];
-            let busy = tool.top().is_some_and(|s| s.phase == Phase::Working);
+            let telling = form == Form::Step;
+            let busy = telling || tool.top().is_some_and(|s| s.phase == Phase::Working);
             // A sign takes its place when the tool needs or finished something.
             let phase = tool.top().and_then(|s| s.current(now));
-            let sign = phase.is_some_and(|p| p != Phase::Working);
+            let sign = !telling && phase.is_some_and(|p| p != Phase::Working);
             let small = match form {
                 Form::Bar(from) => Some((from + 4.0 + x + 14.0, PILL / 2.0)),
                 Form::Compact if i == front => Some((left(COMPACT) + 1.0 + PILL / 2.0, PILL / 2.0)),
                 Form::Wings(from, _) if i == front => Some((from + 1.0 + PILL / 2.0, PILL / 2.0)),
+                Form::Step if i == self.told.0 => Some((left(self.size(form).0) + 1.0 + PILL / 2.0, PILL / 2.0)),
                 _ => None,
             }
             .filter(|_| on);
-            let tick = small.filter(|_| phase == Some(Phase::Done));
+            let tick = small.filter(|_| sign && phase == Some(Phase::Done));
             if let Some(at) = tick {
                 self.ticks[i].place(ui, at)?;
             }
@@ -951,17 +1229,26 @@ impl Ai {
 }
 
 impl Activity for Ai {
+    fn repaint(&mut self, ui: &Ui) -> Result<()> {
+        for card in &mut self.asks {
+            card.again(&ui.text, self.col.width)?;
+        }
+        self.draw_line(ui, true)?;
+        self.draw(ui)
+    }
+
     fn size(&self, form: Form) -> (f32, f32) {
         let w = self.col.width;
         match form {
             Form::Expanded if !self.asks.is_empty() => (w, self.asks[0].height()),
             Form::Expanded if self.news.as_ref().is_some_and(|n| n.reply.is_some()) => {
-                (w, 62.0 + self.preview as f32 * 19.0)
+                let said = self.news.as_ref().is_some_and(|n| n.said.is_some());
+                (w, 62.0 + self.preview as f32 * 19.0 + if said { SAID } else { 0.0 })
             }
             Form::Expanded if self.news.is_some() => (w, 84.0),
             Form::Expanded if self.reading.is_some() => {
                 let field = self.open_reply().is_some_and(|(tool, s, ..)| self.hears(tool, s));
-                (w, HEAD + self.page() + 20.0 + if field { FIELD + 8.0 } else { 0.0 })
+                (w, self.text_top() + self.page() + 20.0 + if field { FIELD + 8.0 } else { 0.0 })
             }
             Form::Expanded => {
                 let list = self.model.list().len() as f32 * LIST;
@@ -969,6 +1256,7 @@ impl Activity for Ai {
             }
             Form::Bar(_) => (10.0 + self.model.known().iter().map(|i| self.widths[*i]).sum::<f32>(), PILL),
             Form::Wings(from, to) => (to - from, PILL),
+            Form::Step => (LINE_X + self.line_width + RING, PILL),
             _ => (COMPACT, PILL),
         }
     }
@@ -992,6 +1280,8 @@ impl Activity for Ai {
         }
         self.mark.show(ui, ends.is_some())?;
         self.ring.show(ui, ends.is_some())?;
+        self.line.show(ui, form == Form::Step)?;
+        self.round.show(ui, form == Form::Step)?;
         let banner = self.news.is_some() && self.asks.is_empty();
         self.rows.show(ui, open && !banner)?;
         self.banner.show(ui, open && banner)?;
@@ -1030,7 +1320,7 @@ impl Activity for Ai {
         if resized {
             // Text wraps anew.
             for card in &mut self.asks {
-                card.measure(ui, col.width)?;
+                card.measure(&ui.text, col.width)?;
             }
             if let Some(reply) = self.open_reply().map(|(_, _, reply, _)| reply.to_owned()) {
                 self.long = ui.text.height(&reply, BODY, col.width - PAD * 2.0)?;
@@ -1039,12 +1329,20 @@ impl Activity for Ai {
         self.draw(ui)
     }
 
+    fn bead(&self) -> Option<&Bead> {
+        self.keys.iter().find(|k| k.held())
+    }
+
     fn pointer(&mut self, ui: &Ui, what: Pointer, x: f32, y: f32) -> Result<bool> {
+        if what == Pointer::Up {
+            return self.let_go(ui, x, y);
+        }
         if what != Pointer::Down {
             return Ok(false);
         }
         let w = self.col.width;
         self.aim = None;
+        self.held = None;
         if let Some(card) = self.asks.front() {
             let early = card.shown.is_none_or(|s| s.elapsed() < SETTLE);
             let top = card.height() - 16.0 - BUTTON;
@@ -1063,11 +1361,9 @@ impl Activity for Ai {
             if allow && !card.can_allow() {
                 return Ok(true);
             }
-            if let Some(card) = self.asks.pop_front() {
-                self.resume(card.ask.from, &card.ask.session);
-                card.ask.answer(allow);
-            }
-            self.front(ui)?;
+            let area = keys(card, w)[allow as usize];
+            self.held = Some((card.shown, allow));
+            self.keys[allow as usize].press_on(ui, area)?;
             return Ok(true);
         }
         if self.news.is_some() {
@@ -1079,7 +1375,7 @@ impl Activity for Ai {
                 self.draw(ui)?;
                 return Ok(true);
             }
-            if y > HEAD + self.page() + 6.0 && self.hears(tool, s) {
+            if y > self.text_top() + self.page() + 6.0 && self.hears(tool, s) {
                 if draft::on_button(x, (PAD, w - PAD * 2.0)) && !self.draft.empty() {
                     self.send(ui)?;
                 } else {
@@ -1140,23 +1436,62 @@ impl Activity for Ai {
     }
 }
 
+/// What the user wrote, as one line.
+fn quote(text: &str) -> String {
+    let line: Vec<&str> = text.split_whitespace().collect();
+    // More than this never fits.
+    format!("{YOU}{}", line.join(" ").chars().take(200).collect::<String>())
+}
+
+const YOU: &str = "You: ";
+
+/// The same as the island's language puts it.
+fn mine(said: &str) -> String {
+    fill(tr("You: {}"), &[("", &said.strip_prefix(YOU).unwrap_or(said))])
+}
+
+/// A reply without its first line, if that only repeats what the user wrote, as
+/// the hook asks for. The island shows that by itself.
+fn unquote(reply: String) -> String {
+    let (first, rest) = reply.split_once('\n').unwrap_or((&reply, ""));
+    if first.starts_with(YOU) { rest.trim_start().into() } else { reply }
+}
+
 /// Height of the sign beside a piece of news.
 fn news_y(news: &News) -> f32 {
     if news.reply.is_some() { 38.0 } else { 42.0 }
 }
 
+/// Says that a tool needs the user, where there is only room for that.
+fn badge(c: &Canvas, at: (f32, f32), radius: f32) -> Result<()> {
+    c.disc(at, radius, &c.color(ORANGE, 1.0)?);
+    tinted(c, &icons::ALERT, at, radius * 1.7, (0.16, 0.08, 0.0), 1.0)
+}
+
+/// The mark of the tool that needs the user, with a badge on its corner.
+fn needs_you(c: &Canvas, tool: usize, at: (f32, f32), size: f32) -> Result<()> {
+    mascot::draw(c, tool, at, size, 1.0)?;
+    let (corner, radius) = ((at.0 + size * 0.36, at.1 + size * 0.34), size * 0.25);
+    // Keeps the two apart, as they are much the same colour.
+    c.disc(corner, radius + 1.8, &c.color(crate::theme::inverse(), 0.75)?);
+    badge(c, corner, radius)
+}
+
 fn draw_news(c: &Canvas, news: &News, lines: u32, width: f32) -> Result<()> {
-    let title = if news.waiting { "needs your permission" } else { "finished" };
+    let title = if news.waiting { tr("needs your permission") } else { tr("finished") };
     if news.waiting {
-        let at = (PAD + 21.0, news_y(news));
-        c.disc(at, 21.0, &c.color(ORANGE, 0.2)?);
-        tinted(c, &icons::ALERT, at, 24.0, ORANGE, 1.0)?;
+        needs_you(c, news.tool, (PAD + 21.0, news_y(news)), HERO)?;
     }
     let (x, w) = (NEWS_X, width - NEWS_X - PAD);
     if let Some(reply) = &news.reply {
         let title = format!("{} \u{b7} {}", label(news.tool), news.folder);
         c.text.draw(c.dc, &title, style(15.0, 620.0, Align::Left), (x, 16.0, w, 24.0), &c.white(1.0)?)?;
-        return c.text.wrap(c.dc, &reply.replace("\n\n", "\n"), BODY, (x, 41.0, w, lines as f32 * 19.0), &c.white(0.7)?);
+        let mut top = 41.0;
+        if let Some(said) = &news.said {
+            c.text.draw(c.dc, &mine(said), style(13.0, 500.0, Align::Left), (x, 39.0, w, SAID), &c.white(0.5)?)?;
+            top += SAID;
+        }
+        return c.text.wrap(c.dc, &reply.replace("\n\n", "\n"), BODY, (x, top, w, lines as f32 * 19.0), &c.white(0.7)?);
     }
     let title = format!("{} {title}", label(news.tool));
     c.text.draw(c.dc, &title, style(16.0, 620.0, Align::Left), (x, 19.0, w, 24.0), &c.white(1.0)?)?;
@@ -1191,8 +1526,7 @@ fn draw_gauge(c: &Canvas, numbers: bool, i: usize, tool: &Tool, now: i64, (numbe
     let old = phase.is_none() && i != AGENT && tool.limits.is_none_or(|l| now - l.at > OLD);
     match phase {
         Some(Phase::Waiting) => {
-            c.disc(at, 8.5, &c.color(ORANGE, 0.25)?);
-            tinted(c, &icons::ALERT, at, 15.0, ORANGE, 1.0)?;
+            badge(c, at, 8.5)?;
         }
         // The mark and the tick are layers of their own.
         _ => {}
@@ -1201,54 +1535,83 @@ fn draw_gauge(c: &Canvas, numbers: bool, i: usize, tool: &Tool, now: i64, (numbe
     if !numbers && i != AGENT {
         ring(c, (x + DIAL + 2.0, PILL / 2.0), DIAL, 3.2, used.unwrap_or(0.0))?;
     }
-    let tint = used.filter(|u| *u >= 0.7).map_or(WHITE, strain);
+    let tint = used.filter(|u| *u >= 0.7).map_or(ink(), strain);
     c.text.draw(c.dc, &label(i), GAUGE_NAME, (27.0, 0.0, x - 30.0, PILL), &c.white(0.55 * shade)?)?;
     c.text.draw(c.dc, number, GAUGE_NUMBER, (*x, 0.0, wide - x, PILL), &c.color(tint, shade)?)
 }
 
 fn draw_ask(c: &Canvas, card: &Card, waiting: usize, typing: bool, width: f32) -> Result<()> {
     let ask = &card.ask;
-    let at = (PAD + 17.0, 34.0);
-    c.disc(at, 17.0, &c.color(ORANGE, 0.2)?);
-    tinted(c, &icons::ALERT, at, 21.0, ORANGE, 1.0)?;
+    needs_you(c, ask.from, (PAD + 17.0, 34.0), 33.0)?;
     let (x, w) = (PAD + 46.0, width - PAD * 2.0 - 46.0 - 30.0);
-    let more = if waiting > 1 { format!(" \u{b7} {} more", waiting - 1) } else { String::new() };
+    let more = if waiting > 1 { fill(tr(" · {} more"), &[("", &(waiting - 1))]) } else { String::new() };
     let title = format!("{} \u{b7} {}", label(ask.from), ask.folder);
     c.text.draw(c.dc, &title, style(15.0, 620.0, Align::Left), (x, 14.0, w, 22.0), &c.white(1.0)?)?;
     let what = match &ask.want {
-        Want::Leave { plan: true, .. } => "Wants to start on this plan".into(),
-        Want::Leave { tool, .. } => format!("Wants to use {tool}"),
+        Want::Leave { plan: true, .. } => tr("Wants to start on this plan").into(),
+        Want::Leave { tool, .. } => fill(tr("Wants to use {tool}"), &[("tool", &tool)]),
         Want::Choice(all) => {
-            let about = card.question().map(|q| q.header.as_str()).filter(|h| !h.is_empty()).unwrap_or("Has a question");
-            if all.len() > 1 { format!("{about} \u{b7} {} of {}", card.answers.len(), all.len()) } else { about.into() }
+            let about = card.question().map(|q| q.header.as_str()).filter(|h| !h.is_empty()).unwrap_or(tr("Has a question"));
+            if all.len() > 1 { fill(tr("{about} · {} of {}"), &[("about", &about), ("", &card.answers.len()), ("", &all.len())]) } else { about.into() }
         }
     };
     c.text.draw(c.dc, &(what + &more), style(13.0, 500.0, Align::Left), (x, 35.0, w, 18.0), &c.color(ORANGE, 1.0)?)?;
-    tinted(c, &icons::GO, (width - PAD - 8.0, 34.0), 22.0, WHITE, 0.8)?;
+    tinted(c, &icons::GO, (width - PAD - 8.0, 34.0), 22.0, ink(), 0.8)?;
     let h = card.page();
-    c.text.page(c.dc, card.text(), BODY, (PAD, ASK_TOP, width - PAD * 2.0, h), card.from, &c.white(0.92)?)?;
+    if card.rows.is_empty() {
+        c.text.page(c.dc, &sandbox_text(card.text()), BODY, (PAD, ASK_TOP, width - PAD * 2.0, h), card.from, &c.white(0.92)?)?;
+    } else {
+        c.within((0.0, ASK_TOP, width, h), |c| draw_rows(c, card, h, width))?;
+    }
     thumb(c, ASK_TOP, h, card.long, card.from, width)?;
     if let Some(q) = card.question() {
         return draw_options(c, card, q, typing, width);
     }
-    let (whole, plan) = match ask.want {
-        Want::Leave { whole, plan, .. } => (whole, plan),
-        _ => return Ok(()),
-    };
+    // The buttons lie on top of it.
+    Ok(())
+}
+
+/// The rows of a command that are on screen. Signs that a row goes on are drawn
+/// as shapes, so that they cannot be taken for a part of it.
+fn draw_rows(c: &Canvas, card: &Card, h: f32, width: f32) -> Result<()> {
+    let (text, notice, sign) = (c.white(0.92)?, c.color(ORANGE, 1.0)?, c.white(0.4)?);
+    for row in card.rows.iter().filter(|r| r.top + r.high > card.from && r.top < card.from + h) {
+        let (top, middle) = (ASK_TOP + row.top - card.from, ASK_TOP + row.top - card.from + row.high / 2.0);
+        let brush = if row.kind == Kind::Notice { &notice } else { &text };
+        c.text.page(c.dc, &row.text, BODY, (PAD + row.from(), top, WIDE, row.high), 0.0, brush)?;
+        if row.kind == Kind::More {
+            // Comes down from the row above and points at this one.
+            let (x, tip) = (PAD + 2.5, PAD + 10.0);
+            c.line((x, middle - 6.0), (x, middle), 1.4, &sign)?;
+            c.line((x, middle), (tip, middle), 1.4, &sign)?;
+            c.line((tip - 2.5, middle - 2.5), (tip, middle), 1.4, &sign)?;
+            c.line((tip - 2.5, middle + 2.5), (tip, middle), 1.4, &sign)?;
+        }
+        if row.torn {
+            // Goes down to the next row and back to the left.
+            let (x, tip) = (width - PAD - 1.0, width - PAD - 8.5);
+            c.line((x, middle - 6.0), (x, middle), 1.4, &sign)?;
+            c.line((x, middle), (tip, middle), 1.4, &sign)?;
+            c.line((tip + 2.5, middle - 2.5), (tip, middle), 1.4, &sign)?;
+            c.line((tip + 2.5, middle + 2.5), (tip, middle), 1.4, &sign)?;
+        }
+    }
+    Ok(())
+}
+
+/// Where deny and allow are.
+fn keys(card: &Card, width: f32) -> [(f32, f32, f32, f32); 2] {
     let top = card.height() - 16.0 - BUTTON;
     let wide = (width - PAD * 2.0 - 10.0) / 2.0;
-    let bold = style(15.0, 620.0, Align::Center);
-    let deny = (PAD, top, wide, BUTTON);
-    c.pill(deny, &c.white(0.16)?);
-    c.text.draw(c.dc, if plan { "Keep planning" } else { "Deny" }, bold, deny, &c.white(1.0)?)?;
-    let allow = (PAD + wide + 10.0, top, wide, BUTTON);
-    let (text, back, front) = match (card.can_allow(), whole) {
-        (true, _) => (if plan { "Start" } else { "Allow" }, 0.95, c.color((0.0, 0.0, 0.0), 1.0)?),
-        (_, true) => (if plan { "Scroll to start" } else { "Scroll to allow" }, 0.1, c.white(0.5)?),
-        _ => (if plan { "Too long to start here" } else { "Too long to allow" }, 0.1, c.white(0.5)?),
-    };
-    c.pill(allow, &c.white(back)?);
-    c.text.draw(c.dc, text, bold, allow, &front)
+    [(PAD, top, wide, BUTTON), (PAD + wide + 10.0, top, wide, BUTTON)]
+}
+
+/// A finger is not exact, but it never gets as far as the other button.
+fn lets_go_on(area: (f32, f32, f32, f32), allow: bool, width: f32, x: f32, y: f32) -> bool {
+    let (left, top, wide, high) = area;
+    (x > width / 2.0) == allow
+        && (left - NEAR..=left + wide + NEAR).contains(&x)
+        && (top - NEAR..=top + high + NEAR).contains(&y)
 }
 
 fn draw_options(c: &Canvas, card: &Card, q: &Question, typing: bool, width: f32) -> Result<()> {
@@ -1269,15 +1632,15 @@ fn draw_options(c: &Canvas, card: &Card, q: &Question, typing: bool, width: f32)
             let at = (PAD + wide - 20.0, y + tall / 2.0);
             c.disc(at, 9.0, &c.white(if on { 0.95 } else { 0.14 })?);
             if on {
-                tinted(c, &icons::CHECK, at, 13.0, (0.0, 0.0, 0.0), 1.0)?;
+                tinted(c, &icons::CHECK, at, 13.0, crate::theme::inverse(), 1.0)?;
             }
         }
     }
-    draft::draw(c, &card.draft, typing, "Something else", card.answered(), (PAD, card.field(), wide))
+    draft::draw(c, &card.draft, typing, tr("Something else"), card.answered(), (PAD, card.field(), wide))
 }
 
 /// Scroll position of a text `long` DIPs tall in a box of height `h`.
-fn thumb(c: &Canvas, top: f32, h: f32, long: f32, from: f32, width: f32) -> Result<()> {
+pub(super) fn thumb(c: &Canvas, top: f32, h: f32, long: f32, from: f32, width: f32) -> Result<()> {
     if long <= h {
         return Ok(());
     }
@@ -1326,9 +1689,9 @@ fn each<T>(make: impl Fn(usize) -> Result<T>) -> Result<[T; TOOLS]> {
 /// Short length of time, such as "45 s" or "2 h".
 fn span(seconds: i64) -> String {
     match seconds.max(0) {
-        s @ 0..60 => format!("{s} s"),
-        s @ 60..3600 => format!("{} min", s / 60),
-        s => format!("{} h", s / 3600),
+        s @ 0..60 => fill(tr("{s} s"), &[("s", &s)]),
+        s @ 60..3600 => fill(tr("{} min"), &[("", &(s / 60))]),
+        s => fill(tr("{} h"), &[("", &(s / 3600))]),
     }
 }
 
@@ -1336,17 +1699,17 @@ fn span(seconds: i64) -> String {
 /// figures are once that is worth knowing.
 fn idle(read: Option<i64>, resets: Option<String>, now: i64) -> String {
     match read {
-        None => "Ready".into(),
+        None => tr("Ready").into(),
         Some(at) => resets.filter(|_| now - at <= STALE).unwrap_or_else(|| age(at, now)),
     }
 }
 
 fn age(at: i64, now: i64) -> String {
     match (now - at).max(0) / 60 {
-        0 => "Updated just now".into(),
-        m @ 1..60 => format!("Updated {m} min ago"),
-        m @ 60..1440 => format!("Updated {} h ago", m / 60),
-        m => format!("Updated {} d ago", m / 1440),
+        0 => tr("Updated just now").into(),
+        m @ 1..60 => fill(tr("Updated {m} min ago"), &[("m", &m)]),
+        m @ 60..1440 => fill(tr("Updated {} h ago"), &[("", &(m / 60))]),
+        m => fill(tr("Updated {} d ago"), &[("", &(m / 1440))]),
     }
 }
 
@@ -1355,7 +1718,7 @@ mod tests {
     use super::*;
 
     fn act(session: &str, phase: Phase) -> Update {
-        Update::Activity(ai::Activity { session: session.into(), phase, folder: "site".into(), pids: vec![], owner: None, mark: None,
+        Update::Activity(ai::Activity { session: session.into(), phase, folder: "site".into(), pids: vec![], owner: None, mark: None, prompt: false,
             reply: (phase == Phase::Done).then(|| "ok".into()),
         })
     }
@@ -1374,6 +1737,32 @@ mod tests {
         m.apply(0, act("a", Phase::Working), 34);
         assert_eq!(m.session(0, "a").unwrap().reply, None);
         assert_eq!(m.apply(1, act("b", Phase::Idle), 35), None);
+    }
+
+    #[test]
+    fn what_was_written_here_stays_for_that_turn() {
+        let mut m = Model::default();
+        m.apply(0, act("a", Phase::Done), 0);
+        let said = |m: &Model| m.session(0, "a").unwrap().said.clone();
+        // As `send` leaves it.
+        let s = &mut m.tools[0].sessions[0];
+        (s.phase, s.said) = (Phase::Working, Some(quote(" fix\n it  please ")));
+        m.apply(0, act("a", Phase::Working), 1);
+        assert_eq!(said(&m).as_deref(), Some("You: fix it please"));
+        let done = match act("a", Phase::Done) {
+            Update::Activity(a) => Update::Activity(ai::Activity { reply: Some("You: fix it please\n\nDone.".into()), ..a }),
+            u => u,
+        };
+        let news = m.apply(0, done, 2).unwrap();
+        assert_eq!((news.said.as_deref(), news.reply.as_deref()), (Some("You: fix it please"), Some("Done.")));
+        // The next turn was begun in the tool, whose prompts are not known here.
+        m.apply(0, act("a", Phase::Working), 3);
+        assert_eq!(said(&m), None);
+        let own = match act("a", Phase::Done) {
+            Update::Activity(a) => Update::Activity(ai::Activity { reply: Some("You: a script".into()), ..a }),
+            u => u,
+        };
+        assert_eq!(m.apply(0, own, 4).unwrap().reply.as_deref(), Some("You: a script"));
     }
 
     #[test]
@@ -1444,7 +1833,7 @@ mod tests {
     fn card(want: Want) -> Card {
         let answers = if matches!(want, Want::Choice(_)) { vec![Answer::default()] } else { vec![] };
         Card {
-            ask: Ask::sample(want), since: 0, shown: None, long: 20.0, from: 0.0, read: true, answers, draft: Draft::default(),
+            ask: Ask::sample(want), since: 0, shown: None, rows: vec![], long: 20.0, from: 0.0, read: true, answers, draft: Draft::default(),
         }
     }
 
@@ -1488,8 +1877,49 @@ mod tests {
     #[test]
     fn a_question_is_never_simply_allowed() {
         assert!(!card(Want::Choice(vec![asked(false)])).can_allow());
-        let leave = |whole| card(Want::Leave { tool: "Shell".into(), detail: "ls".into(), whole, plan: false });
+        let leave = |whole| card(Want::Leave { tool: "Shell".into(), detail: "ls".into(), whole, plan: false, shell: true });
         assert!(leave(true).can_allow() && !leave(false).can_allow());
         assert_eq!(leave(true).press(W / 2.0, 100.0, W), Press::Nothing);
+    }
+
+    #[test]
+    fn a_command_is_allowed_once_all_of_it_was_seen() {
+        let on = Text::new(None).unwrap();
+        let ask = |detail: &str, plan| {
+            let mut c = card(Want::Leave { tool: "Bash".into(), detail: detail.into(), whole: true, plan, shell: !plan });
+            c.measure(&on, W).unwrap();
+            c
+        };
+        assert!(ask("ls; pwd", false).can_allow());
+        let mut long = ask(&"ls /tmp; ".repeat(20), false);
+        assert!(!long.can_allow());
+        // What counts is the height of what is drawn.
+        let end = long.rows.last().map(|r| r.top + r.high);
+        assert_eq!((long.rows.len(), Some(long.long)), (20, end));
+        // The same text drawn again is still read, and no longer when it moved.
+        (long.from, long.read) = (long.long - long.page(), true);
+        long.again(&on, W).unwrap();
+        assert!(long.can_allow() && long.from > 0.0);
+        long.again(&on, W * 0.2).unwrap();
+        assert!(!long.can_allow() && long.from == 0.0);
+        // The island's own words are not a part of the command.
+        let kinds: Vec<_> = ask("Outside the sandbox:\nls; pwd", false).rows.iter().map(|r| r.kind).collect();
+        assert_eq!(kinds, [Kind::Notice, Kind::Start, Kind::Start]);
+        // A plan wraps like any other text.
+        let plan = ask("1. Build; test && ship", true);
+        assert!(plan.rows.is_empty() && plan.long == on.height(plan.text(), BODY, W - PAD * 2.0).unwrap());
+    }
+
+    #[test]
+    fn letting_go_beside_a_button_answers_nothing() {
+        let (w, wide) = (400.0, (400.0 - PAD * 2.0 - 10.0) / 2.0);
+        let (deny, allow) = ((PAD, 200.0, wide, BUTTON), (PAD + wide + 10.0, 200.0, wide, BUTTON));
+        assert!(lets_go_on(deny, false, w, PAD + 5.0, 210.0) && lets_go_on(allow, true, w, w - PAD - 5.0, 210.0));
+        // A little beside it is meant, but never the other button.
+        assert!(lets_go_on(allow, true, w, w - PAD + 10.0, 190.0));
+        assert!(!lets_go_on(allow, true, w, w / 2.0 - 1.0, 210.0) && !lets_go_on(deny, false, w, w / 2.0 + 1.0, 210.0));
+        for (x, y) in [(300.0, 150.0), (300.0, 200.0 + BUTTON + 30.0), (w + 60.0, 210.0)] {
+            assert!(!lets_go_on(allow, true, w, x, y), "{x} {y}");
+        }
     }
 }

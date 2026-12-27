@@ -11,8 +11,9 @@ use windows::Win32::UI::WindowsAndMessaging::{WM_APP, WM_USER, WNDPROC};
 use skylight_mac::{cf, host};
 
 /// Canvas in points. Large enough for the biggest view plus spring overshoot.
-/// That is a bar split round a camera, with every AI tool on it.
-pub const CANVAS: (f32, f32) = (1080.0, 400.0);
+/// That is a bar split round a camera, with every AI tool on it, the user's own
+/// things at both ends and the pet.
+pub const CANVAS: (f32, f32) = (1420.0, 400.0);
 /// Air above the island when it floats.
 const TOP: f32 = 4.0;
 /// Posted when a fullscreen app comes or goes.

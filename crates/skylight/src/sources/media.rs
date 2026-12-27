@@ -11,7 +11,7 @@ pub use sys::{decode, start};
 #[cfg(target_os = "macos")]
 pub use sys::wake;
 #[cfg(target_os = "linux")]
-pub use sys::{art, raise};
+pub use sys::{art, pid, raise};
 
 #[derive(Clone)]
 pub struct Art {
@@ -54,6 +54,22 @@ impl Track {
     pub fn same_song(&self, other: &Track) -> bool {
         self.title == other.title && self.artist == other.artist
     }
+
+    #[cfg(test)]
+    pub fn sample(playing: bool, art: Option<Arc<Art>>) -> Self {
+        Self {
+            title: "Song".into(),
+            artist: "Artist".into(),
+            app: "Player".into(),
+            playing,
+            seekable: true,
+            length: 180.0,
+            position: 0.0,
+            at: Instant::now(),
+            public: true,
+            art,
+        }
+    }
 }
 
 /// One running player, for the switcher and the sound list.
@@ -66,6 +82,14 @@ pub struct Player {
     pub playing: bool,
     pub shown: bool,
     pub favourite: bool,
+}
+
+/// Ordering tokens echoed by media workers so external settings reloads and
+/// user star clicks can be reconciled deterministically.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FavouriteAck {
+    pub set_seq: u64,
+    pub user_rev: u64,
 }
 
 #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -82,6 +106,8 @@ pub enum Command {
     Show(String),
     /// Make this the favourite, or clear it when it already is.
     Favour(String),
+    /// Replace the favourite player without toggling (used after external settings edits).
+    SetFavourite(Option<String>, u64),
     /// Something changed in the session with this number.
     Refresh(usize, What),
     /// A player appeared or went away.
@@ -117,6 +143,7 @@ struct Wishes {
     /// Controlled from the island; holds until another player starts.
     touched: Option<(String, Instant)>,
     favourite: Option<String>,
+    fav_ack: FavouriteAck,
 }
 
 #[cfg_attr(target_os = "macos", allow(dead_code))]

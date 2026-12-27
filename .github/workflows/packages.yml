@@ -1,0 +1,149 @@
+# Sends a release to Homebrew, the AUR and winget once someone publishes it. A
+# store is left out until its secret is set:
+#
+#   HOMEBREW_TAP_TOKEN  a token that may write to COPPSARY/homebrew-tap
+#   AUR_SSH_KEY         the private half of a key added to the AUR account
+#   WINGET_TOKEN        a classic token with public_repo, to open the pull request
+name: Packages
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The published release to send out, such as v1.2.3
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packages
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  files:
+    # A pre-release is only for trying.
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Fill in the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$TAG" --pattern SHA256SUMS.txt
+          packaging/publish.sh "${TAG#v}" SHA256SUMS.txt out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: out
+          if-no-files-found: error
+
+  homebrew:
+    needs: files
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - id: secret
+        env:
+          SECRET: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -n "$SECRET" ]; then echo set=yes >> "$GITHUB_OUTPUT"
+          else echo "::notice::HOMEBREW_TAP_TOKEN is not set, so the tap was left as it is."; fi
+      - if: steps.secret.outputs.set
+        uses: actions/checkout@v7
+        with:
+          repository: COPPSARY/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+      - if: steps.secret.outputs.set
+        uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: out
+      - if: steps.secret.outputs.set
+        working-directory: tap
+        run: |
+          mkdir -p Casks
+          cp ../out/homebrew/Casks/skylight.rb Casks/
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/skylight.rb
+          git diff --cached --quiet || { git commit -m "Skylight ${TAG#v}" && git push origin HEAD; }
+
+  aur:
+    needs: files
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - id: secret
+        env:
+          SECRET: ${{ secrets.AUR_SSH_KEY }}
+        run: |
+          if [ -n "$SECRET" ]; then echo set=yes >> "$GITHUB_OUTPUT"
+          else echo "::notice::AUR_SSH_KEY is not set, so the AUR was left as it is."; fi
+      - if: steps.secret.outputs.set
+        uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: out
+      - name: Describe the package, as the AUR wants it
+        if: steps.secret.outputs.set
+        # makepkg is only on Arch. It does not run as root, and wants to be able to
+        # write where it is, even to print.
+        run: |
+          docker run --rm -v "$PWD/out/aur:/pkg:ro" archlinux:base-devel \
+            sh -c 'cp /pkg/* /tmp/ && cd /tmp && runuser -u nobody -- makepkg --printsrcinfo' > .SRCINFO
+          mv .SRCINFO out/aur/
+      - if: steps.secret.outputs.set
+        env:
+          KEY: ${{ secrets.AUR_SSH_KEY }}
+        run: |
+          install -d -m 700 ~/.ssh
+          (umask 077 && printf '%s\n' "$KEY" > ~/.ssh/aur)
+          # The key of the server, as https://aur.archlinux.org lists its fingerprint.
+          echo 'aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN' >> ~/.ssh/known_hosts
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/aur -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+          git clone ssh://aur@aur.archlinux.org/skylight-bin.git aur
+          cp out/aur/PKGBUILD out/aur/.SRCINFO out/aur/skylight-bin.install aur/
+          cd aur
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add PKGBUILD .SRCINFO skylight-bin.install
+          git diff --cached --quiet || { git commit -m "Skylight ${TAG#v}" && git push origin HEAD:master; }
+
+  winget:
+    needs: files
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - id: secret
+        shell: bash
+        env:
+          SECRET: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if [ -n "$SECRET" ]; then echo set=yes >> "$GITHUB_OUTPUT"
+          else echo "::notice::WINGET_TOKEN is not set, so nothing was sent to winget."; fi
+      - if: steps.secret.outputs.set
+        uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: out
+      - name: Open a pull request at microsoft/winget-pkgs
+        if: steps.secret.outputs.set
+        shell: pwsh
+        env:
+          WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
+          $version = $env:TAG.TrimStart('v')
+          .\wingetcreate.exe submit --prtitle "COPPSARY.Skylight version $version" out\winget
+          if ($LASTEXITCODE) { throw 'The pull request was not opened.' }

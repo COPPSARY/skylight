@@ -20,14 +20,14 @@ the microphone, and the face of whoever talks, for as long as they do. A red mar
 that you are muted or deafened. Open it for everyone in the call, with mute and deafen.
 
 Your first call shows a Connect button; click it, then click Authorize in the chat app. It is also
-under "Calls" in settings. It needs the chat app's desktop version, not the one in a browser.
-Without it, calls look as described above.
+under "Calls" in settings, which says whether it is connected. It needs the chat app's desktop
+version, not the one in a browser. Without it, calls look as described above.
 
 ## Setting up Discord
 
 Discord gives apps it has not approved to their testers only. If it does not let you in, the island
 shows **Set up**. That opens a guide with moving drawings of where to click, which takes a few
-minutes, once, and is free:
+minutes, once, and is free. It is also under "Calls" in settings, below Discord:
 
 1. **Make a Discord app** on the [developer site](https://discord.com/developers/applications).
 2. **Copy its ID.** Come back to the settings, and it is filled in by itself.

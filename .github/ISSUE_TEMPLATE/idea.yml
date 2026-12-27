@@ -13,4 +13,4 @@ body:
     id: system
     attributes:
       label: System
-      placeholder: Windows, Linux or both
+      placeholder: Windows, macOS, Linux or all

@@ -16,9 +16,20 @@ mod autostart;
 #[cfg_attr(target_os = "macos", path = "mac/boot.rs")]
 #[cfg_attr(target_os = "linux", path = "linux/boot.rs")]
 mod boot;
+#[cfg(windows)]
+#[path = "windows/catch.rs"]
+mod catch;
+mod angel;
+mod angel_word;
 mod config;
 mod connect;
+mod custom;
+#[cfg_attr(windows, path = "windows/drag.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/drag.rs")]
+#[cfg_attr(target_os = "linux", path = "linux/drag.rs")]
+mod drag;
 mod guide;
+mod i18n;
 mod island;
 #[cfg_attr(windows, path = "windows/keys.rs")]
 #[cfg_attr(target_os = "macos", path = "mac/keys.rs")]
@@ -28,15 +39,27 @@ mod keys;
 #[cfg_attr(target_os = "macos", path = "mac/launch.rs")]
 #[cfg_attr(target_os = "linux", path = "linux/launch.rs")]
 mod launch;
+#[cfg(windows)]
+mod lens;
 mod render;
 mod settings;
 mod shape;
+mod snow;
+mod ribbon;
+mod pets;
+mod tree;
 mod sources;
 mod theme;
 #[cfg_attr(windows, path = "windows/thrift.rs")]
 #[cfg_attr(target_os = "macos", path = "mac/thrift.rs")]
 #[cfg_attr(target_os = "linux", path = "linux/thrift.rs")]
 mod thrift;
+#[cfg(target_os = "linux")]
+#[path = "linux/desk.rs"]
+mod desk;
+#[cfg(target_os = "linux")]
+#[path = "linux/kde.rs"]
+mod kde;
 #[cfg(target_os = "linux")]
 #[path = "linux/typing.rs"]
 mod typing;

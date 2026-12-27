@@ -20,12 +20,6 @@ fn main() {
         exit(2);
     };
     let args: Vec<OsString> = args.collect();
-    let Some(path) = find(&program) else {
-        eprintln!("sky: '{}' was not found", program.to_string_lossy());
-        exit(127);
-    };
-    // Ctrl+C is for the command. This program stays to report the end.
-    os::stay();
     let name = title(&program.to_string_lossy(), args.first().map(|a| a.to_string_lossy()).as_deref());
     let folder = std::env::current_dir().ok().and_then(|d| Some(d.file_name()?.to_string_lossy().into_owned()));
     let pids = ancestors();
@@ -36,11 +30,19 @@ fn main() {
         });
         send(&run.to_string());
     };
+    let Some(path) = find(&program) else {
+        eprintln!("sky: '{}' was not found", program.to_string_lossy());
+        tell(Some(127), Instant::now());
+        exit(127);
+    };
+    // Ctrl+C is for the command. This program stays to report the end.
+    os::stay();
     let start = Instant::now();
     let mut child = match Command::new(&path).args(&args).spawn() {
         Ok(child) => child,
         Err(e) => {
             eprintln!("sky: could not start '{}': {e}", program.to_string_lossy());
+            tell(Some(126), start);
             exit(126);
         }
     };

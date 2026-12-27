@@ -1,7 +1,8 @@
 //! One notification, shown briefly.
 
 use super::parts::tinted;
-use super::{left, Activity, Form, Pointer, EXPANDED_WIDTH as W, PILL};
+use super::{left, Activity, Column, Form, Pointer, EXPANDED_WIDTH as W, PILL};
+use crate::i18n::{fill, tr};
 use crate::launch;
 use crate::render::icons;
 use crate::render::text::{style, Align};
@@ -15,12 +16,13 @@ const PAD: f32 = 22.0;
 pub const ICON: f32 = 40.0;
 const TALL: f32 = 104.0;
 const TEXT_X: f32 = PAD + ICON + 14.0;
-const TEXT_W: f32 = W - TEXT_X - PAD;
 const LINE: f32 = 19.0;
 /// Messages this close together share one preview.
 const TOGETHER: Duration = Duration::from_secs(300);
 
 pub struct Notice {
+    /// Width of the open card.
+    wide_card: f32,
     data: Data,
     /// Messages in a row with the same sender, and when the last came.
     count: u32,
@@ -35,7 +37,7 @@ impl Notice {
         let card = ui.layer((W, TALL), |_| Ok(()))?;
         card.visual.SetOffset(ui.v3((left(W), 0.0)))?;
         main.content.Children()?.InsertAtTop(&card.visual)?;
-        let mut me = Self { data, count: 1, at: Instant::now(), lines: 1, card, bubble: ui.layer((PILL, PILL), |_| Ok(()))? };
+        let mut me = Self { wide_card: W, data, count: 1, at: Instant::now(), lines: 1, card, bubble: ui.layer((PILL, PILL), |_| Ok(()))? };
         me.draw(ui)?;
         Ok(me)
     }
@@ -50,25 +52,27 @@ impl Notice {
 
     fn draw(&mut self, ui: &Ui) -> Result<()> {
         let d = &self.data;
+        let width = self.wide_card;
+        let text_w = width - TEXT_X - PAD;
         let body = style(14.0, 450.0, Align::Left);
-        self.lines = if d.body.is_empty() { 0 } else { ui.text.lines(&d.body, body, TEXT_W)?.min(2) };
+        self.lines = if d.body.is_empty() { 0 } else { ui.text.lines(&d.body, body, text_w)?.min(2) };
         let (height, lines, count) = (self.height(), self.lines, self.count);
         self.card.redraw(ui, |c| {
             let middle = (PAD + ICON / 2.0, height / 2.0);
             match &d.icon {
                 Some(i) if d.round => ui.gpu.circle(c.dc, &i.pixels, i.side, middle, ICON / 2.0)?,
                 Some(i) => ui.gpu.rounded(c.dc, &i.pixels, i.side, middle, ICON, 10.0)?,
-                None => tinted(c, &icons::BELL, middle, 28.0, (1.0, 1.0, 1.0), 0.9)?,
+                None => tinted(c, &icons::BELL, middle, 28.0, crate::theme::ink(), 0.9)?,
             }
             let top = (height - 22.0 - lines as f32 * LINE) / 2.0;
             let title = style(16.0, 620.0, Align::Left);
             let more = if count > 1 { 64.0 } else { 0.0 };
-            c.text.draw(c.dc, &d.title, title, (TEXT_X, top, TEXT_W - more, 22.0), &c.white(1.0)?)?;
+            c.text.draw(c.dc, &d.title, title, (TEXT_X, top, text_w - more, 22.0), &c.white(1.0)?)?;
             if count > 1 {
-                let area = (W - PAD - more, top, more, 22.0);
-                c.text.draw(c.dc, &format!("{count} new"), style(13.0, 560.0, Align::Right), area, &c.white(0.5)?)?;
+                let area = (width - PAD - more, top, more, 22.0);
+                c.text.draw(c.dc, &fill(tr("{count} new"), &[("count", &count)]), style(13.0, 560.0, Align::Right), area, &c.white(0.5)?)?;
             }
-            let area = (TEXT_X, top + 22.0, TEXT_W, lines as f32 * LINE);
+            let area = (TEXT_X, top + 22.0, text_w, lines as f32 * LINE);
             if lines > 0 { c.text.wrap(c.dc, &d.body, body, area, &c.white(0.65)?) } else { Ok(()) }
         })
     }
@@ -79,12 +83,26 @@ impl Notice {
 }
 
 impl Activity for Notice {
+    fn repaint(&mut self, ui: &Ui) -> Result<()> {
+        self.draw(ui)
+    }
+
     fn size(&self, form: Form) -> (f32, f32) {
-        if form == Form::Expanded { (W, self.height()) } else { (126.0, PILL) }
+        if form == Form::Expanded { (self.wide_card, self.height()) } else { (126.0, PILL) }
     }
 
     fn arrange(&mut self, ui: &Ui, form: Form) -> Result<()> {
         self.card.show(ui, form == Form::Expanded)
+    }
+
+    fn set_column(&mut self, ui: &Ui, col: Column) -> Result<()> {
+        if self.wide_card == col.width {
+            return Ok(());
+        }
+        self.wide_card = col.width;
+        self.card.resize(ui, (col.width, TALL))?;
+        self.card.visual.SetOffset(ui.v3((col.from, 0.0)))?;
+        self.draw(ui)
     }
 
     /// Never detaches, but every activity has one.

@@ -16,9 +16,20 @@
 
 ## What it needs
 
-macOS 13 or later, on Apple silicon or Intel. The level bars of what is playing need macOS 14.2 or later.
+macOS 13 or later, on Apple silicon or Intel.
 
 ## Install
+
+### With Homebrew
+
+```sh
+brew install --cask coppsary/tap/skylight
+```
+
+This also adds the `sky` command. Apple has not checked the app, so macOS still stops it the first
+time: allow it as in step 3 below. If you already have Skylight in Applications, delete it first.
+
+### With the disk image
 
 1. Download [skylight-macos.dmg](https://github.com/COPPSARY/skylight/releases/latest/download/skylight-macos.dmg) and open it.
 2. Drag Skylight onto Applications, and open it there.
@@ -33,18 +44,38 @@ To use `sky` in a terminal, add `/Applications/Skylight.app/Contents/MacOS` to y
 
 ## Permissions
 
-macOS asks before the app may see Bluetooth devices, and may ask before it listens to what is
-playing to draw the level bars. Saying no only turns that part off.
+macOS asks before the app may see Bluetooth devices. Saying no only turns that part off.
 
 ## Update
 
-Quit Skylight, then install the newer version the same way and let it replace the old one. Your settings stay.
+The island tells you when there is a newer version. Click **Update**: it downloads the disk image, checks it
+against the checksum of the release, puts the new app where the old one is and opens it. Your settings stay.
+**Later** puts it off until the next day. Nothing is installed without your click.
+
+You can also start it yourself, or turn the daily look off, under **General** in the settings.
+
+Versions up to 0.8.7 cannot do this. Quit Skylight, then install the newer version once the same way as the
+first time and let it replace the old one.
+
+An app in **Applications** is replaced where it is. One that runs from elsewhere, such as from the disk image or
+your downloads, is left there, and the new version goes into **Applications**. The button opens the download page
+for an app in **Applications** that you may not change, and for a program that is not in an app, such as one you
+run with `cargo`. macOS may ask again for the permissions below, as Apple has not checked the app.
 
 ## Open at login
 
-It does, unless you turn off **Start at login** in the settings, under **General**.
+It does not at first. Turn on **Start at login** in the settings, under **General**.
 
 ## Remove
+
+Installed with Homebrew: run this. It also takes its entries out of the AI tools' settings. Add `--zap`
+to remove your settings too.
+
+```sh
+brew uninstall --cask skylight
+```
+
+Installed with the disk image:
 
 1. Run this, which takes its entries out of the AI tools' settings and turns off starting at login:
 
@@ -53,7 +84,8 @@ It does, unless you turn off **Start at login** in the settings, under **General
    ```
 
 2. Quit it with a right-click on the island.
-3. Delete the app, and `~/Library/Application Support/Skylight`.
+3. Delete the app, `~/Library/Application Support/Skylight` and, if it was updated from the island,
+   `~/Library/Caches/Skylight`.
 
 ## What is different
 
@@ -63,13 +95,16 @@ It is built from the same code, and looks and works the same as on Windows, apar
 |---|---|
 | Where it sits | On a Mac with a notch: below the menu bar in Island style, hanging from the camera in Notch style. At the top edge otherwise |
 | Auto hide | Off at first, as app windows are nearly always under it |
-| Shortcuts | Control+Option+I, M and P |
+| Shortcuts | Control+Option+I, M, P and H |
+| Clipboard | macOS does not say when something was copied, so while the card is on, Skylight checks twice a second whether there is something new. macOS may ask whether Skylight may read what you copied from other apps |
+| Shelf | Not available yet |
 | Settings | Click the gear, or open the app again from Finder or Spotlight |
 | Notifications from other apps | Not available. macOS does not let an app read them |
 | Volume for each app | Not available. The main volume and the output can be changed |
+| Level bars | They move while something plays, but do not follow the sound. Listening to it would show a purple dot in the menu bar |
 | Players | The one macOS names as "now playing", not a list of all of them |
 | Mute in a call | Mutes the microphone for every app |
-| Glass | Uses the system's blur, so the blur and colour strength sliders do not change it |
+| Glass | On macOS 26 and later it is Apple's Liquid Glass, in the settings window too, where it is dark and frosted like Control Center. It has two kinds, so Blur only chooses between them (clear below 16 px, else regular), and colour strength does nothing. Outline and shine are drawn lighter, so that Apple's lit rim shows. Cut corners have no lit edge. Older macOS blurs the island as much as the sliders say, with no bent edge, and keeps the system's material behind the settings |
 | Hide from screenshots | Newer screen recorders may show the island anyway |
 | Memory | A click opens Activity Monitor |
 | Voice chat sign-in | Kept in your keychain |
@@ -119,7 +154,6 @@ With the **Island** style, or on a screen without a notch, none of this applies.
 |---|---|
 | macOS will not open it | Use **Open Anyway**, as under [Install](#install). A Mac managed by a company or school may not offer it |
 | **Open Anyway** is gone | Try to open the app again, then look once more |
-| The level bars do not move | They need macOS 14.2 or later, and the permission to listen to what is playing |
 | The music card stays empty | See [What is different](#what-is-different): it relies on a private interface of macOS |
 | It covers menus or status icons | Choose **Below** for **Notch layout**, or **Short** for **Split bar** |
 | Nothing moves | **Reduce motion** is on in macOS. Set **Animations** to **On**, under **Island** |

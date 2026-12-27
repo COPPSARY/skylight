@@ -54,7 +54,7 @@ pub(super) fn random(bytes: &mut [u8]) {
     filled.expect("no random numbers");
 }
 
-pub(super) fn sha256(data: &[u8]) -> [u8; 32] {
+pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
     use sha2::Digest;
     sha2::Sha256::digest(data).into()
 }

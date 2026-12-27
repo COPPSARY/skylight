@@ -1,7 +1,7 @@
 //! Looks at the paired devices now and then, to tell when one connects or
 //! leaves.
 
-use super::{Device, Kind, Told, SETTLE};
+use super::{Battery, Device, Kind, Level, Maker, Told, SETTLE};
 use crate::sources::{post, Event};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
@@ -36,20 +36,29 @@ fn answers(object: &AnyObject, what: Sel) -> bool {
     yes.as_bool()
 }
 
-/// The level of headsets, which macOS only tells through calls of its own.
-fn battery(device: &AnyObject) -> Option<u8> {
-    [sel!(batteryPercentCombined), sel!(batteryPercentSingle), sel!(batteryPercentLeft)]
-        .into_iter()
-        .filter(|what| answers(device, *what))
-        .map(|what| unsafe {
-            let level: u8 = objc2::runtime::MessageReceiver::send_message(device, what, ());
-            level
-        })
-        .find(|level| (1..=100).contains(level))
+/// A number of a device, which macOS only tells through calls of its own.
+fn number<T: objc2::encode::EncodeReturn>(device: &AnyObject, what: Sel) -> Option<T> {
+    answers(device, what).then(|| unsafe { objc2::runtime::MessageReceiver::send_message(device, what, ()) })
 }
 
-/// Each connected device by its address: name, kind and battery level.
-type Connected = HashMap<String, (String, Kind, Option<u8>)>;
+/// The levels of headsets. 0 is one that is not known.
+fn battery(device: &AnyObject) -> Battery {
+    let level = |what| {
+        let percent = number::<u8>(device, what).filter(|p| (1..=100).contains(p))?;
+        Some(Level { percent, charging: false })
+    };
+    let (left, right, case) =
+        (level(sel!(batteryPercentLeft)), level(sel!(batteryPercentRight)), level(sel!(batteryPercentCase)));
+    let whole = if left.or(right).is_some() { None } else { level(sel!(batteryPercentCombined)).or_else(|| level(sel!(batteryPercentSingle))) };
+    Battery { left, right, case, whole }
+}
+
+fn maker(device: &AnyObject) -> Maker {
+    Some((number(device, sel!(vendorID))?, number(device, sel!(productID))?)).filter(|m| m.0 != 0)
+}
+
+/// Each connected device by its address.
+type Connected = HashMap<String, Device>;
 
 fn connected() -> Connected {
     let mut found = HashMap::new();
@@ -71,7 +80,8 @@ fn connected() -> Connected {
                 (msg_send![&*device, deviceClassMajor], msg_send![&*device, deviceClassMinor]);
             let name = name.to_string();
             let kind = Kind::classic(major as i32, minor as i32).named(&name);
-            found.insert(address.to_string(), (name, kind, battery(&device)));
+            let battery = battery(&device);
+            found.insert(address.to_string(), Device { battery, ..Device::new(name, kind, maker(&device), true) });
         }
     }
     found
@@ -81,30 +91,35 @@ pub fn start() {
     if !may_ask() {
         return;
     }
-    std::thread::spawn(|| {
+    crate::sources::work("bluetooth", || {
         let mut told = Told::default();
         let mut known: Option<Connected> = None;
         loop {
             let now = objc2::rc::autoreleasepool(|_| connected());
+            now.values().for_each(super::here);
             // What is connected at the start is no news.
             if let Some(before) = &known {
-                for (address, (name, kind, level)) in &now {
-                    if before.contains_key(address) || !told.news(name, *kind, true, Instant::now()) {
+                for (address, device) in &now {
+                    if before.contains_key(address) || !told.news(&device.name, device.kind, true, Instant::now()) {
                         continue;
                     }
-                    let device = Device { name: name.clone(), kind: *kind, on: true, battery: *level };
                     post(Event::Device(device.clone()));
-                    if level.is_none() {
+                    if !device.battery.any() {
                         std::thread::sleep(SETTLE);
                         let later = objc2::rc::autoreleasepool(|_| connected());
-                        if let Some(level) = later.get(address).and_then(|d| d.2) {
-                            post(Event::Device(Device { battery: Some(level), ..device }));
+                        if let Some(later) = later.get(address).filter(|d| d.battery.any()) {
+                            post(Event::Device(later.clone()));
                         }
                     }
                 }
-                for (address, (name, kind, _)) in before {
-                    if !now.contains_key(address) && told.news(name, *kind, false, Instant::now()) {
-                        post(Event::Device(Device { name: name.clone(), kind: *kind, on: false, battery: None }));
+                for (address, device) in before {
+                    if now.contains_key(address) {
+                        continue;
+                    }
+                    let gone = Device { on: false, battery: Battery::default(), ..device.clone() };
+                    super::here(&gone);
+                    if told.news(&device.name, device.kind, false, Instant::now()) {
+                        post(Event::Device(gone));
                     }
                 }
             }

@@ -1,0 +1,21 @@
+# Skylight language file: English (base and fallback language)
+# Missing translations in any other language fall back to the English text in code.
+
+code = en
+name = English
+aliases = english
+settings_code = english
+locales = en
+text_locale = en-us
+
+# Leave weekdays and date_format empty to use the operating system's own formatting.
+# When set, weekdays are listed from Sunday through Saturday.
+weekdays =
+date_format =
+date_order = system
+moment_format =
+am_format =
+pm_format =
+meridiem_first = no
+
+[strings]

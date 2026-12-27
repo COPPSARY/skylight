@@ -1,7 +1,7 @@
 # Installs for the current user. No administrator rights needed.
 # Uses the programs beside this script, or else the ones just built.
-# When it opens, the island connects to your AI tools by adding entries to
-# their settings files. Its settings can undo that.
+# The island asks before connecting to a new AI tool. If you agree, it saves
+# a copy of the tool's settings file before adding entries to it.
 # Opens at sign-in, unless that was turned off in the island or with -NoStartup.
 param([switch]$NoStartup, [switch]$NoLaunch)
 $ErrorActionPreference = 'Stop'
@@ -33,6 +33,6 @@ if ($NoStartup -or $off) {
     Set-ItemProperty $run Skylight "`"$exe`""
 }
 if (-not $NoLaunch) { Start-Process $exe }
-"It connects to your AI tools through their settings files. Turn that off under AI tools."
+"Skylight asks before connecting to new AI tools. You can change your choice under AI tools."
 "Installed to $to. Open a new terminal to use the sky command."
 if (-not ($NoStartup -or $off)) { "It opens when you sign in. Turn that off in its settings, under General." }

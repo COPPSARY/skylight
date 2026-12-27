@@ -63,6 +63,18 @@ impl Gpu {
         scale: f32,
         draw: impl FnOnce(&ID2D1DeviceContext) -> Result<()>,
     ) -> Result<CompositionDrawingSurface> {
+        self.part((0.0, 0.0), size, scale, draw)
+    }
+
+    /// Only the part of a drawing that starts at `from`, so that it takes no more
+    /// memory than what is in it.
+    pub fn part(
+        &self,
+        from: (f32, f32),
+        size: (f32, f32),
+        scale: f32,
+        draw: impl FnOnce(&ID2D1DeviceContext) -> Result<()>,
+    ) -> Result<CompositionDrawingSurface> {
         self.drew.set(true);
         let surface = self.device.CreateDrawingSurface(
             Size {
@@ -78,8 +90,8 @@ impl Gpu {
             let dc: ID2D1DeviceContext = interop.BeginDraw(None, &mut origin)?;
             dc.SetDpi(96.0 * scale, 96.0 * scale);
             dc.SetTransform(&Matrix3x2::translation(
-                origin.x as f32 / scale,
-                origin.y as f32 / scale,
+                origin.x as f32 / scale - from.0,
+                origin.y as f32 / scale - from.1,
             ));
             dc.Clear(Some(&D2D1_COLOR_F::default()));
             // Surfaces are transparent, where subpixel text would fringe.
@@ -105,6 +117,24 @@ impl Gpu {
             dc.DrawBitmap(&bitmap(dc, pixels, size)?, None, 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
             Ok(())
         })
+    }
+
+    /// Puts other pixels into a surface that `picture` made for one of the same size.
+    /// False where that cannot be done.
+    pub fn again(&self, surface: &CompositionDrawingSurface, pixels: &[u8], (w, h): (u32, u32)) -> Result<bool> {
+        self.drew.set(true);
+        let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
+        unsafe {
+            let mut origin = POINT::default();
+            let dc: ID2D1DeviceContext = interop.BeginDraw(None, &mut origin)?;
+            let (left, top) = (origin.x as u32, origin.y as u32);
+            let place = D2D_RECT_U { left, top, right: left + w, bottom: top + h };
+            debug_assert!(pixels.len() as u32 == w * h * 4);
+            // Copied, as drawing it is slow without a graphics card.
+            let copied = dc.GetTarget().and_then(|t| t.cast::<ID2D1Bitmap>()).and_then(|t| t.CopyFromMemory(Some(&place), pixels.as_ptr().cast(), w * 4));
+            interop.EndDraw()?;
+            Ok(copied.is_ok())
+        }
     }
 
     /// Draws the image cut to a circle.
@@ -137,6 +167,11 @@ impl Gpu {
             dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: radius, radiusY: radius }, &brush);
         }
         Ok(())
+    }
+
+    /// Pixels of a picture for one of the screen as the compositor counts them.
+    pub fn fine(&self) -> f32 {
+        1.0
     }
 
     /// True when something was drawn since the last call.

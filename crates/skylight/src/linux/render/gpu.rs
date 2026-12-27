@@ -104,9 +104,21 @@ impl Gpu {
         scale: f32,
         draw: impl FnOnce(&Dc) -> Result<()>,
     ) -> Result<CompositionDrawingSurface> {
+        self.part((0.0, 0.0), size, scale, draw)
+    }
+
+    /// Only the part of a drawing that starts at `from`, so that it takes no more
+    /// memory than what is in it.
+    pub fn part(
+        &self,
+        from: (f32, f32),
+        size: (f32, f32),
+        scale: f32,
+        draw: impl FnOnce(&Dc) -> Result<()>,
+    ) -> Result<CompositionDrawingSurface> {
         self.drew.set(true);
         let pixels = surface((size.0 * scale).ceil() as u32, (size.1 * scale).ceil() as u32)?;
-        let dc = Dc { pixels: RefCell::new(pixels), at: Transform::from_scale(scale, scale) };
+        let dc = Dc { pixels: RefCell::new(pixels), at: Transform::from_scale(scale, scale).pre_translate(-from.0, -from.1) };
         draw(&dc)?;
         Ok(CompositionDrawingSurface::new(dc.pixels.into_inner()))
     }
@@ -119,6 +131,12 @@ impl Gpu {
     /// The same for an image of any shape.
     pub fn picture(&self, pixels: &[u8], size: (u32, u32)) -> Result<CompositionDrawingSurface> {
         Ok(CompositionDrawingSurface::new(bitmap(pixels, size)?))
+    }
+
+    /// Whether other pixels were put into a surface that is there already. Here a
+    /// new one costs no more.
+    pub fn again(&self, _: &CompositionDrawingSurface, _: &[u8], _: (u32, u32)) -> Result<bool> {
+        Ok(false)
     }
 
     /// Draws the image cut to a circle.
@@ -142,6 +160,11 @@ impl Gpu {
             dc.fill(&path, &paint, FillRule::Winding, Transform::identity(), None);
         }
         Ok(())
+    }
+
+    /// Pixels of a picture for one of the screen as the compositor counts them.
+    pub fn fine(&self) -> f32 {
+        1.0
     }
 
     /// True when something was drawn since the last call.
@@ -189,7 +212,7 @@ impl Canvas<'_> {
         self.dc.pixels.borrow_mut().fill(Color::from_rgba(r, g, b, 1.0).unwrap_or(Color::BLACK));
     }
     pub fn white(&self, a: f32) -> Result<Brush> {
-        self.color((1.0, 1.0, 1.0), a)
+        self.color(crate::theme::ink(), a)
     }
     /// A spot of colour that fades out towards `radius`.
     pub fn glow(&self, at: (f32, f32), radius: f32, (r, g, b): (f32, f32, f32), a: f32) -> Result<Brush> {

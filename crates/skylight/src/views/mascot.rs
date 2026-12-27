@@ -5,9 +5,9 @@ use super::parts::tinted;
 use crate::render::icons;
 use crate::shape::Shape;
 use crate::ui::{ms, Canvas, Layer, Ui};
-use windows::core::Result;
+use windows::core::{Interface, Result};
 use windows::Foundation::Numerics::Vector3;
-use windows::UI::Composition::{AnimationDelayBehavior, AnimationIterationBehavior, ContainerVisual};
+use windows::UI::Composition::{AnimationDelayBehavior, AnimationIterationBehavior, CompositionObject, ContainerVisual};
 
 const CORAL: (f32, f32, f32) = (0.85, 0.47, 0.34);
 const SKY: (f32, f32, f32) = (0.24, 0.55, 1.0);
@@ -21,12 +21,12 @@ const GLOWS: [((f32, f32), f32, (f32, f32, f32)); 3] = [
 
 /// Draws the mark of a tool.
 pub fn draw(c: &Canvas, tool: usize, at: (f32, f32), size: f32, alpha: f32) -> Result<()> {
-    let (icon, tint) = match tool {
-        0 => (&icons::SPARK, CORAL),
-        1 => (&icons::KNOT, (1.0, 1.0, 1.0)),
-        _ => (&icons::ARCH, SKY),
+    let icon = match tool {
+        0 => &icons::SPARK,
+        1 => &icons::KNOT,
+        _ => &icons::ARCH,
     };
-    tinted(c, icon, at, size, tint, alpha)?;
+    tinted(c, icon, at, size, tint(tool), alpha)?;
     if tool > 1 {
         for (middle, radius, tint) in GLOWS {
             let corner = (at.0 - size / 2.0, at.1 - size / 2.0, size);
@@ -35,6 +35,21 @@ pub fn draw(c: &Canvas, tool: usize, at: (f32, f32), size: f32, alpha: f32) -> R
         }
     }
     Ok(())
+}
+
+/// Turns something round and round, once in `time` milliseconds.
+pub fn spin(ui: &Ui, on: &CompositionObject, time: u64) -> Result<()> {
+    let a = ui.c.CreateScalarKeyFrameAnimation()?;
+    a.InsertKeyFrame(0.0, 0.0)?;
+    a.InsertKeyFrameWithEasingFunction(1.0, 360.0, &ui.c.CreateLinearEasingFunction()?)?;
+    a.SetDuration(ms(time))?;
+    a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+    on.StartAnimation(&"RotationAngleInDegrees".into(), &a)
+}
+
+/// The colour that stands for a tool.
+pub fn tint(tool: usize) -> (f32, f32, f32) {
+    match tool { 0 => CORAL, 1 => crate::theme::ink(), _ => SKY }
 }
 
 pub struct Mascot {
@@ -52,7 +67,7 @@ impl Mascot {
         let root = ui.c.CreateContainerVisual()?;
         root.SetSize(ui.v2((size, size)))?;
         root.SetCenterPoint(ui.v3((size / 2.0, size / 2.0)))?;
-        let layer = ui.layer((size, size), |c| draw(c, tool, (size / 2.0, size / 2.0), mark, 1.0))?;
+        let layer = ui.still((size, size), move |c| draw(c, tool, (size / 2.0, size / 2.0), mark, 1.0))?;
         root.Children()?.InsertAtTop(&layer.visual)?;
         main.content.Children()?.InsertAtTop(&root)?;
         Ok(Self { root, layer, tool, size, moving: false })
@@ -103,12 +118,7 @@ impl Mascot {
         // an up and a down, so it only breathes.
         let (turn, beat, low) = match self.tool { 0 => (9000, 1300, 0.55), 1 => (4200, 2100, 0.86), _ => (0, 1500, 0.68) };
         if turn > 0 {
-            let a = ui.c.CreateScalarKeyFrameAnimation()?;
-            a.InsertKeyFrame(0.0, 0.0)?;
-            a.InsertKeyFrameWithEasingFunction(1.0, 360.0, &ui.c.CreateLinearEasingFunction()?)?;
-            a.SetDuration(ms(turn))?;
-            a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
-            self.root.StartAnimation(&"RotationAngleInDegrees".into(), &a)?;
+            spin(ui, &self.root.cast()?, turn)?;
         }
         let b = ui.c.CreateVector3KeyFrameAnimation()?;
         for (at, zoom) in [(0.0, 1.0), (0.5, low), (1.0, 1.0)] {

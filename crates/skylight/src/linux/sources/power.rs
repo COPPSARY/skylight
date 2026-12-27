@@ -39,7 +39,13 @@ fn number(profile: &str) -> i32 {
 
 /// From now on changes arrive as events.
 pub fn start(_: u32) -> Result<()> {
-    std::thread::spawn(|| {
+    crate::sources::work("lock", || {
+        let Some(bus) = bus::session() else { return };
+        for blank in bus::blanks(&bus).into_iter().flatten() {
+            post(Event::Locked(blank));
+        }
+    });
+    crate::sources::work("power", || {
         let Some(bus) = bus::system() else { return };
         // The power modes are below the same path.
         let Some(news) = bus::changes(&bus, "/org/freedesktop/UPower") else { return };

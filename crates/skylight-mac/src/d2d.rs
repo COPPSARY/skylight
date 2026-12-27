@@ -426,6 +426,15 @@ impl ID2D1DeviceContext {
 
     pub unsafe fn FillRoundedRectangle(&self, r: &D2D1_ROUNDED_RECT, brush: &ID2D1Brush) {
         let (rect, rx, ry) = rounded(r.rect, r.radiusX, r.radiusY);
+        // A square one needs no outline made, and pixel art is made of thousands.
+        if let (ID2D1Brush::Solid(k), true) = (brush, rx == 0.0 && ry == 0.0) {
+            let c = self.context();
+            unsafe {
+                cf::CGContextSetRGBFillColor(c, k.r as f64, k.g as f64, k.b as f64, k.a as f64);
+                cf::CGContextFillRect(c, rect);
+            }
+            return;
+        }
         self.fill(brush, |c| unsafe { round_rect(c, rect, rx, ry) });
     }
 

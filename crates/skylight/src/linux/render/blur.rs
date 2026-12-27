@@ -22,8 +22,3 @@ pub fn brush<T: Interface>(factory: &CompositionEffectFactory, source: &T) -> Re
     brush.SetSourceParameter(&"source".into(), &source.cast::<CompositionBrush>()?)?;
     Ok(brush)
 }
-
-/// The same blur for a whole layer of visuals, which stands in as its source.
-pub fn whole(factory: &CompositionEffectFactory) -> Result<CompositionEffectBrush> {
-    factory.CreateBrush()
-}

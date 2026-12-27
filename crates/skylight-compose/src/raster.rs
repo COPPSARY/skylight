@@ -116,6 +116,15 @@ fn outline(g: &Obj) -> Option<Path> {
     }
 }
 
+/// The outline of a clip where the clip puts it.
+fn turned(path: Path, clip: &Obj) -> Option<Path> {
+    let (at, angle) = (clip.get("Offset"), clip.one("RotationAngleInDegrees"));
+    if at[0] == 0.0 && at[1] == 0.0 && angle == 0.0 {
+        return Some(path);
+    }
+    path.transform(Transform::from_translate(at[0], at[1]).pre_concat(Transform::from_rotate(angle)))
+}
+
 /// What a brush paints with, on something `size` large.
 fn ink(brush: &Obj, opacity: f32, (w, h): (f32, f32)) -> Option<Paint<'static>> {
     if brush.kind != Kind::GradientBrush {
@@ -228,7 +237,7 @@ fn draw(
             let [left, top, right, bottom] = clip.get("Insets");
             rounded(left, top, own_size.0 - left - right, own_size.1 - top - bottom, 0.0, 0.0)
         }
-        _ => clip.geometry.borrow().as_ref().and_then(|g| outline(g)),
+        _ => clip.geometry.borrow().as_ref().and_then(|g| outline(g)).and_then(|path| turned(path, clip)),
     });
     let narrow;
     let clip = match own {
@@ -593,6 +602,33 @@ mod tests {
         let at = |x, y| to.pixel(x, y).unwrap().alpha();
         assert!(at(10, 0) > 230 && at(10, 9) < 25 && at(10, 12) == 0);
         assert_eq!((at(2, 0), at(25, 0)), (0, 0));
+    }
+
+    #[test]
+    fn a_turned_clip_takes_the_corners_off() {
+        use crate::{Foundation::Numerics::Vector2, UI::Color};
+        let c = crate::scene::Compositor::new().unwrap();
+        let all = c.CreateSpriteVisual().unwrap();
+        all.SetSize(Vector2 { x: 60.0, y: 40.0 }).unwrap();
+        let white = Color { A: 255, R: 255, G: 255, B: 255 };
+        all.SetBrush(&c.CreateColorBrushWithColor(white).unwrap()).unwrap();
+        // Two corners cut by 10, and two left alone, as on the island.
+        let (cut, whole) = ((100.0 - 20.0) * std::f32::consts::FRAC_1_SQRT_2, 100.0);
+        let turned = c.CreateRoundedRectangleGeometry().unwrap();
+        turned.SetSize(Vector2 { x: cut, y: whole }).unwrap();
+        let tie = |on: &crate::scene::CompositionObject, how: &str| {
+            on.StartAnimation(&"Offset".into(), &c.CreateExpressionAnimationWithExpression(&how.into()).unwrap()).unwrap();
+        };
+        tie(&turned, "Vector2(-this.Target.Size.X / 2, -this.Target.Size.Y / 2)");
+        let clip = c.CreateGeometricClipWithGeometry(&turned).unwrap();
+        clip.SetRotationAngleInDegrees(45.0).unwrap();
+        tie(&clip, "Vector2(30, 20)");
+        all.SetClip(&clip).unwrap();
+        let mut to = Pixmap::new(60, 40).unwrap();
+        c.render(&all, &mut to);
+        let at = |x, y| to.pixel(x, y).unwrap().alpha();
+        assert_eq!((at(0, 0), at(3, 3), at(59, 39), at(56, 36)), (0, 0, 0, 0));
+        assert_eq!((at(6, 6), at(53, 33), at(59, 0), at(0, 39), at(30, 20)), (255, 255, 255, 255, 255));
     }
 
     fn check(soft: &Pixmap, inner: u32) {

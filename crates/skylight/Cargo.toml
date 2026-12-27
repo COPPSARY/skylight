@@ -9,17 +9,29 @@ description = "A lightweight, native island for the top of the desktop."
 
 [dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }
+notify = "8"
+skylight-model = { path = "../skylight-model" }
+unicode-segmentation = "1"
+# Both read what a tool is doing, and have to call it the same.
+skylight-hook = { path = "../skylight-hook" }
+# Plays an animated background.
+gif = { version = "0.14", default-features = false, features = ["std"] }
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.101"
 features = [
     "ApplicationModel",
     "Devices_Bluetooth",
+    "Devices_Bluetooth_Advertisement",
     "Devices_Enumeration",
     "Foundation",
     "Foundation_Numerics",
     "Foundation_Collections",
+    "Foundation_Metadata",
+    "Graphics",
+    "Graphics_Capture",
     "Graphics_DirectX",
+    "Graphics_DirectX_Direct3D11",
     "Graphics_Effects",
     "Media_Control",
     "Storage_Streams",
@@ -43,7 +55,9 @@ features = [
     "Win32_Graphics_Imaging",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
+    "Win32_Devices_Bluetooth",
     "Win32_Networking_WinHttp",
+    "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Security_Cryptography",
@@ -53,6 +67,7 @@ features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",
+    "Win32_System_JobObjects",
     "Win32_System_Pipes",
     "Win32_System_Power",
     "Win32_System_ProcessStatus",
@@ -62,9 +77,12 @@ features = [
     "Win32_System_Time",
     "Win32_System_Variant",
     "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
     "Win32_System_Threading",
     "Win32_System_WinRT",
     "Win32_System_WinRT_Composition",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture",
     "Win32_System_WinRT_Graphics_Direct2D",
     "Win32_UI_Accessibility",
     "Win32_UI_HiDpi",
@@ -88,15 +106,13 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 [target.'cfg(target_os = "linux")'.dependencies]
 # The part of the Windows drawing API the views use, done in software.
 skylight-compose = { path = "../skylight-compose" }
-skylight-hook = { path = "../skylight-hook" }
 tiny-skia = "0.11"
 rustybuzz = "0.20"
 ttf-parser = "0.25"
 fontdb = "0.23"
 unicode-bidi = "0.3"
 unicode-linebreak = "0.1"
-unicode-segmentation = "1"
-x11rb = { version = "0.13", features = ["xinput", "shape", "randr"] }
+x11rb = { version = "0.13", features = ["xinput", "shape", "randr", "xfixes"] }
 zbus = "5"
 libc = "0.2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico"] }
@@ -104,6 +120,10 @@ resvg = { version = "0.45", default-features = false }
 ureq = "3"
 sha2 = "0.10"
 xkeysym = "0.2"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# Moves the pointer on a screen that nobody sees.
+x11rb = { version = "0.13", features = ["xtest"] }
 
 [build-dependencies]
 embed-resource = "3"

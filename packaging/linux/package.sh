@@ -20,5 +20,6 @@ for f in skylight skylight-hook sky; do
 done
 cp packaging/linux/install.sh packaging/linux/uninstall.sh crates/skylight/assets/logo.svg \
     README.md LICENSE crates/skylight/assets/ui-font-license.txt crates/skylight/assets/khmer-font-license.txt "$work/$name/"
+cp -r packaging/linux/extension "$work/$name/"
 tar -czf "dist/$name.tar.gz" --owner=0 --group=0 -C "$work" "$name"
 echo "Packed $root/dist/$name.tar.gz"

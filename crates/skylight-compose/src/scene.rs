@@ -845,6 +845,14 @@ impl CompositionSpriteShape {
     }
 }
 
+impl CompositionClip {
+    /// Turns the outline about the origin. Its offset comes after that.
+    pub fn SetRotationAngleInDegrees(&self, v: f32) -> Result<()> {
+        self.obj().set("RotationAngleInDegrees", [v, 0.0, 0.0, 0.0]);
+        Ok(())
+    }
+}
+
 impl CompositionRoundedRectangleGeometry {
     pub fn SetSize(&self, v: Vector2) -> Result<()> {
         self.obj().set("Size", v2(v));

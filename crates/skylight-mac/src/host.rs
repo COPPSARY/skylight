@@ -39,11 +39,12 @@ pub enum Role {
     Visual,
     /// Invisible, and takes the pointer and the keyboard.
     Input,
-    /// An ordinary window with a title bar, of this size.
+    /// An ordinary window of this size. Its title bar is clear and empty, and
+    /// all of it belongs to the content.
     Titled(&'static str, f64, f64),
 }
 
-type Object = Retained<AnyObject>;
+pub(crate) type Object = Retained<AnyObject>;
 
 struct Window {
     id: usize,
@@ -127,7 +128,7 @@ fn send_to_input(m: u32, w: WPARAM, l: LPARAM) {
     }
 }
 
-fn class_of(cell: &OnceLock<&'static AnyClass>, name: &std::ffi::CStr, parent: &AnyClass, add: impl FnOnce(&mut ClassBuilder)) -> &'static AnyClass {
+pub(crate) fn class_of(cell: &OnceLock<&'static AnyClass>, name: &std::ffi::CStr, parent: &AnyClass, add: impl FnOnce(&mut ClassBuilder)) -> &'static AnyClass {
     cell.get_or_init(|| {
         let mut builder = ClassBuilder::new(name, parent).expect("class name is free");
         add(&mut builder);
@@ -155,6 +156,10 @@ fn panel_class() -> &'static AnyClass {
     class_of(&CLASS, c"SkylightPanel", class!(NSPanel), |b| unsafe {
         b.add_method(sel!(canBecomeKeyWindow), yes as extern "C-unwind" fn(_, _) -> _);
         b.add_method(sel!(canBecomeMainWindow), no as extern "C-unwind" fn(_, _) -> _);
+        // The island never takes focus, and Liquid Glass is flat and grey in a
+        // window that says it is not active. AppKit asks this privately, so
+        // without that question the glass is only duller.
+        b.add_method(sel!(_hasActiveAppearance), yes as extern "C-unwind" fn(_, _) -> _);
         b.add_method(
             sel!(constrainFrameRect:toScreen:),
             stay as extern "C-unwind" fn(_, _, _, _) -> _,
@@ -168,12 +173,28 @@ fn owner(view: &AnyObject) -> Option<(usize, bool)> {
     find(|w| Retained::as_ptr(&w.view) == at || Retained::as_ptr(&w.window) == at, |w| (w.id, w.titled))
 }
 
-/// The pointer in the view, packed as a message carries it.
-fn spot(view: &AnyObject, event: &AnyObject) -> LPARAM {
-    let p: CGPoint = unsafe {
+/// Where in the view an event happened.
+pub(crate) fn within(view: &AnyObject, event: &AnyObject) -> CGPoint {
+    unsafe {
         let in_window: CGPoint = msg_send![event, locationInWindow];
         msg_send![view, convertPoint: in_window, fromView: std::ptr::null::<AnyObject>()]
-    };
+    }
+}
+
+/// The view of a window with the event that is being handled, if that is of a
+/// button held down.
+pub(crate) fn pressed_view(window: HWND) -> Option<(Object, Object)> {
+    let view = find(|w| w.id == id_of(window), |w| w.view.clone())?;
+    let event: Option<Object> = unsafe { msg_send![&*app(), currentEvent] };
+    let event = event?;
+    let kind: usize = unsafe { msg_send![&*event, type] };
+    // Pressed, and moved while pressed.
+    matches!(kind, 1 | 6).then_some((view, event))
+}
+
+/// The pointer in the view, packed as a message carries it.
+fn spot(view: &AnyObject, event: &AnyObject) -> LPARAM {
+    let p = within(view, event);
     let (x, y) = (p.x.floor() as i16 as u16, p.y.floor() as i16 as u16);
     LPARAM(((y as u32) << 16 | x as u32) as isize)
 }
@@ -201,6 +222,16 @@ extern "C-unwind" fn right_up(view: &AnyObject, _: Sel, event: &AnyObject) {
     mouse(view, event, WM_RBUTTONUP);
 }
 extern "C-unwind" fn mouse_moved(view: &AnyObject, _: Sel, event: &AnyObject) {
+    // The window with the keyboard hands its view every move, also one made
+    // far outside it, which would light up what is level with the pointer.
+    let p = within(view, event);
+    let bounds: CGRect = unsafe { msg_send![view, bounds] };
+    if (0.0..=bounds.size.width).contains(&p.x) && (0.0..=bounds.size.height).contains(&p.y) {
+        mouse(view, event, WM_MOUSEMOVE);
+    }
+}
+/// A drag is followed wherever it goes, as a slider or a pull needs.
+extern "C-unwind" fn mouse_dragged(view: &AnyObject, _: Sel, event: &AnyObject) {
     mouse(view, event, WM_MOUSEMOVE);
 }
 extern "C-unwind" fn ignore(_: &AnyObject, _: Sel, _: &AnyObject) {}
@@ -248,6 +279,7 @@ fn virtual_key(code: u16, typed: &str) -> Option<usize> {
         51 => 0x08,
         117 => 0x2e,
         49 => 0x20,
+        36 | 76 => 0x0d,
         _ => match F_KEYS.iter().position(|k| *k == code) {
             Some(n) => 0x70 + n,
             None => {
@@ -280,7 +312,11 @@ fn units(code: u16, typed: &str, flags: usize) -> Vec<u16> {
         // With Option or Command, a word goes.
         51 => vec![if option || command || control { 127 } else { 8 }],
         _ if command || control => {
-            if latin(code) == Some('V') { vec![22] } else { vec![] }
+            match latin(code) {
+                Some('V') => vec![22],
+                Some('F') => vec![6],
+                _ => vec![],
+            }
         }
         // Arrows and function keys are in a range for private use.
         _ => typed.chars().filter(|c| !('\u{f700}'..='\u{f8ff}').contains(c) && !c.is_control())
@@ -301,6 +337,10 @@ fn typed(view: &AnyObject, event: &AnyObject) -> bool {
             send(hwnd(id), WM_CLOSE, WPARAM(0), LPARAM(0));
         } else if let Some(key) = virtual_key(code, &chars) {
             send(hwnd(id), WM_KEYDOWN, WPARAM(key), LPARAM(0));
+        }
+        // And what it writes, for a name being typed.
+        for unit in units(code, &chars, flags) {
+            send(hwnd(id), WM_CHAR, WPARAM(unit as usize), LPARAM(0));
         }
     } else {
         for unit in units(code, &chars, flags) {
@@ -351,6 +391,10 @@ fn view_class() -> &'static AnyClass {
     class_of(&CLASS, c"SkylightView", class!(NSView), |b| unsafe {
         b.add_method(sel!(isFlipped), yes as extern "C-unwind" fn(_, _) -> _);
         b.add_method(sel!(acceptsFirstResponder), yes as extern "C-unwind" fn(_, _) -> _);
+        b.add_method(sel!(needsPanelToBecomeKey), no as extern "C-unwind" fn(_, _) -> _);
+        // A drag near the top is the view's own. The window is moved where the
+        // view asks for it, and nowhere else.
+        b.add_method(sel!(mouseDownCanMoveWindow), no as extern "C-unwind" fn(_, _) -> _);
         b.add_method(
             sel!(acceptsFirstMouse:),
             first as extern "C-unwind" fn(_, _, _) -> _,
@@ -361,8 +405,9 @@ fn view_class() -> &'static AnyClass {
         b.add_method(sel!(rightMouseUp:), right_up as extern "C-unwind" fn(_, _, _));
         b.add_method(sel!(mouseMoved:), mouse_moved as extern "C-unwind" fn(_, _, _));
         b.add_method(sel!(mouseEntered:), mouse_moved as extern "C-unwind" fn(_, _, _));
-        b.add_method(sel!(mouseDragged:), mouse_moved as extern "C-unwind" fn(_, _, _));
+        b.add_method(sel!(mouseDragged:), mouse_dragged as extern "C-unwind" fn(_, _, _));
         b.add_method(sel!(mouseExited:), ignore as extern "C-unwind" fn(_, _, _));
+        crate::dragging::teach(b);
         b.add_method(sel!(scrollWheel:), scroll as extern "C-unwind" fn(_, _, _));
         b.add_method(sel!(keyDown:), key_down as extern "C-unwind" fn(_, _, _));
         b.add_method(sel!(performKeyEquivalent:), key_equivalent as extern "C-unwind" fn(_, _, _) -> _);
@@ -443,6 +488,11 @@ fn clear_color() -> Object {
     unsafe { msg_send![class!(NSColor), clearColor] }
 }
 
+/// Whether the glass here is Apple's Liquid Glass, as it is from macOS 26.
+pub fn liquid_glass() -> bool {
+    AnyClass::get(c"NSGlassEffectView").is_some()
+}
+
 /// Makes a hidden window.
 pub fn create(role: Role, proc: WNDPROC) -> HWND {
     let delegate = delegate();
@@ -455,7 +505,7 @@ pub fn create(role: Role, proc: WNDPROC) -> HWND {
     };
     let frame = CGRect { origin: CGPoint::default(), size };
     // Titled, closable and small, or a borderless panel that does not activate.
-    let style: usize = if titled { 1 | 2 | 4 } else { 1 << 7 };
+    let style: usize = if titled { 1 | 2 | 4 | 1 << 15 } else { 1 << 7 };
     let (window, view): (Object, Object) = unsafe {
         let class = if titled { class!(NSWindow) } else { panel_class() };
         let window: Allocated<AnyObject> = msg_send![class, alloc];
@@ -477,8 +527,23 @@ pub fn create(role: Role, proc: WNDPROC) -> HWND {
                 let _: () = msg_send![&*window, setTitle: &*NSString::from_str(title)];
                 let dark: Option<Object> = msg_send![class!(NSAppearance), appearanceNamed: NSAppearanceNameDarkAqua];
                 let _: () = msg_send![&*window, setAppearance: dark.as_deref()];
+                let _: () = msg_send![&*window, setTitlebarAppearsTransparent: Bool::YES];
+                let _: () = msg_send![&*window, setTitleVisibility: 1isize];
+                let _: () = msg_send![&*window, setOpaque: Bool::NO];
+                let _: () = msg_send![&*window, setBackgroundColor: &*clear_color()];
+                // The settings have a button of their own for this.
+                for which in 0..3usize {
+                    let button: Option<Object> = msg_send![&*window, standardWindowButton: which];
+                    if let Some(button) = button {
+                        let _: () = msg_send![&*button, setHidden: Bool::YES];
+                    }
+                }
             }
             Role::Visual | Role::Input => {
+                // What is on the island is white, so the system's glass behind
+                // it must not turn light with the rest of the Mac.
+                let dark: Option<Object> = msg_send![class!(NSAppearance), appearanceNamed: NSAppearanceNameDarkAqua];
+                let _: () = msg_send![&*window, setAppearance: dark.as_deref()];
                 let _: () = msg_send![&*window, setOpaque: Bool::NO];
                 let _: () = msg_send![&*window, setBackgroundColor: &*clear_color()];
                 let _: () = msg_send![&*window, setHasShadow: Bool::NO];
@@ -491,6 +556,9 @@ pub fn create(role: Role, proc: WNDPROC) -> HWND {
                 // clicks through.
                 let through = Bool::new(matches!(role, Role::Visual));
                 let _: () = msg_send![&*window, setIgnoresMouseEvents: through];
+                // A click leaves the keyboard with the app the user is in, as
+                // on Windows. Writing asks for it.
+                let _: () = msg_send![&*window, setBecomesKeyOnlyIfNeeded: Bool::YES];
             }
         }
         draw_in_srgb(&window);
@@ -599,6 +667,27 @@ pub fn set_frame(window: HWND, to: RECT) {
     wake();
 }
 
+/// Moves a window along with the pointer until the button is let go. Only while
+/// it is being pressed.
+pub fn drag(window: HWND) {
+    let Some(window) = window_of(id_of(window)) else { return };
+    unsafe {
+        let app: Object = msg_send![class!(NSApplication), sharedApplication];
+        let event: Option<Object> = msg_send![&*app, currentEvent];
+        if let Some(event) = event {
+            let _: () = msg_send![&*window, performWindowDragWithEvent: &*event];
+        }
+    }
+}
+
+/// Changes what a titled window is called.
+pub fn set_title(window: HWND, title: &str) {
+    let Some(window) = window_of(id_of(window)) else { return };
+    unsafe {
+        let _: () = msg_send![&*window, setTitle: &*NSString::from_str(title)];
+    }
+}
+
 /// Puts a titled window in the middle, a little low so the island stays in
 /// view.
 pub fn center(window: HWND) {
@@ -659,6 +748,13 @@ pub fn focus(window: HWND) {
         unsafe {
             let app = app();
             let _: () = msg_send![&*app, deactivate];
+            // A panel holds the keyboard without the app being in front, and
+            // only leaving the screen for a moment lets go of it.
+            let key: Option<Object> = msg_send![&*app, keyWindow];
+            if let Some(key) = key.filter(|k| owner(k).is_some_and(|(_, titled)| !titled)) {
+                let _: () = msg_send![&*key, orderOut: std::ptr::null::<AnyObject>()];
+                let _: () = msg_send![&*key, orderFrontRegardless];
+            }
         }
         return;
     };
@@ -755,6 +851,36 @@ pub fn on_space_change(notice: impl Fn() + 'static) {
     }
 }
 
+/// Calls `notice` on the main thread when the screen goes dark or comes back,
+/// with whether it is dark, and when the Mac is locked or unlocked, with
+/// `true` first.
+pub fn on_sight_change(notice: impl Fn(bool, bool) + 'static) {
+    let notice = std::rc::Rc::new(notice);
+    unsafe {
+        let workspace: Object = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let screens: Object = msg_send![&*workspace, notificationCenter];
+        let lock: Object = msg_send![class!(NSDistributedNotificationCenter), defaultCenter];
+        for (center, name, locking, on) in [
+            (&screens, "NSWorkspaceScreensDidSleepNotification", false, true),
+            (&screens, "NSWorkspaceScreensDidWakeNotification", false, false),
+            (&lock, "com.apple.screenIsLocked", true, true),
+            (&lock, "com.apple.screenIsUnlocked", true, false),
+        ] {
+            let notice = notice.clone();
+            let block = RcBlock::new(move |_: *mut AnyObject| notice(locking, on));
+            // Kept for as long as the program runs.
+            let observer: Object = msg_send![
+                &**center,
+                addObserverForName: &*NSString::from_str(name),
+                object: std::ptr::null::<AnyObject>(),
+                queue: std::ptr::null::<AnyObject>(),
+                usingBlock: &*block
+            ];
+            std::mem::forget(observer);
+        }
+    }
+}
+
 /// Calls `work` every `seconds`, also while a menu or a slider is held.
 fn repeat(seconds: f64, work: impl Fn() + 'static) -> Object {
     let block = RcBlock::new(move |_: *mut AnyObject| work());
@@ -836,8 +962,8 @@ fn look_for_leaving() {
 /// Shows a tree of visuals in a window, or nothing.
 pub fn set_root(window: HWND, root: Option<Handle>) {
     let id = id_of(window);
-    let Some(view) = find(|w| w.id == id, |w| w.view.clone()) else { return };
-    let screen = root.map(|root| Screen::new(&view, root));
+    let Some((view, titled)) = find(|w| w.id == id, |w| (w.view.clone(), w.titled)) else { return };
+    let screen = root.map(|root| Screen::new(&view, root, titled));
     let old = WINDOWS.with_borrow_mut(|all| {
         let window = all.iter_mut().find(|w| w.id == id)?;
         std::mem::replace(&mut window.screen, screen)
@@ -919,10 +1045,13 @@ extern "C-unwind" fn screen_frame(_: &AnyObject, _: Sel, link: &AnyObject) {
 /// Moves everything to where it is at `at`, in seconds, and draws it.
 fn frame_tick(at: f64) {
     let dt = LAST.replace(Some(at)).map_or(1.0 / 120.0, |was| (at - was) as f32).clamp(0.0, 0.05);
-    DIRTY.set(false);
-    let moving = comp::advance(dt);
-    comp::settle();
-    draw();
+    let edited = DIRTY.replace(false);
+    let (moving, changed) = comp::advance(dt);
+    // Handing Core Animation the same tree again is most of the work of a frame.
+    if edited || changed {
+        comp::settle();
+        draw();
+    }
     if !moving && !DIRTY.get() {
         if let Some(clock) = FRAMES.with_borrow_mut(Option::take) {
             stop(&clock);

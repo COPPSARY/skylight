@@ -62,6 +62,11 @@ fn value(name: &str) -> Option<String> {
 }
 
 pub fn main() -> Result<()> {
+    // An update asks this before it installs a new version.
+    if std::env::args().any(|a| a == "--version") {
+        println!("{}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     if std::env::args().any(|a| a == "--quit") {
         tell("quit");
         return Ok(());
@@ -73,7 +78,7 @@ pub fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--disconnect") {
         connect::leave();
-        keys::clear(0, 3);
+        keys::forget(4);
         sources::voice::forget();
         return Ok(());
     }

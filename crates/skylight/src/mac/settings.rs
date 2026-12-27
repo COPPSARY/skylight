@@ -1,9 +1,10 @@
-//! The settings window on a Mac.
+//! The settings window on a Mac: glass without a title bar.
 
+use crate::i18n::tr;
 use crate::ui::Ui;
 use skylight_mac::host;
 use windows::core::{Interface, Result};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::WNDPROC;
@@ -19,8 +20,8 @@ pub struct Frame {
 }
 
 impl Frame {
-    pub fn open(ui: &Ui, proc: Proc, size: (f32, f32), root: &ContainerVisual) -> Result<Self> {
-        let role = host::Role::Titled("Skylight settings", size.0 as f64, size.1 as f64);
+    pub fn open(ui: &Ui, proc: Proc, size: (f32, f32), _: f32, root: &ContainerVisual) -> Result<Self> {
+        let role = host::Role::Titled(tr("Skylight settings"), size.0 as f64, size.1 as f64);
         let window = host::create(role, proc);
         host::center(window);
         let target = unsafe { ui.c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(window, false)? };
@@ -30,9 +31,19 @@ impl Frame {
         Ok(Self { window, _target: target })
     }
 
+    /// Where it is on the screen.
+    pub fn area(&self) -> Option<RECT> {
+        host::frame(self.window)
+    }
+
     pub fn front(&self) {
         host::show(self.window, true);
         host::focus(self.window);
+    }
+
+    /// Changes the title bar after a language switch.
+    pub fn set_title(&self, title: &str) {
+        host::set_title(self.window, title);
     }
 
     /// Whether Control, Option, Shift and Command are held.

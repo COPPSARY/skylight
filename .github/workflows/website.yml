@@ -1,0 +1,28 @@
+# Publishes the website again when a release is published or changed, so its
+# downloads, checksums and changelog fit. If this cannot, the website still
+# does it by itself once a day.
+#
+# Needs the secret WEBSITE_TOKEN: a fine-grained token of someone in COPPSARY,
+# for the repository skylight.website only, with "Actions: Read and write".
+name: Update the website
+
+on:
+  release:
+    types: [published, edited, unpublished, deleted]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  start:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Start "Publish the site" there
+        env:
+          GH_TOKEN: ${{ secrets.WEBSITE_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ] || ! gh workflow run deploy.yml --repo COPPSARY/skylight.website --ref main; then
+            echo "::error::The secret WEBSITE_TOKEN is missing, expired or not allowed. Make a new one as the top of website.yml says, then run: gh secret set WEBSITE_TOKEN -R COPPSARY/skylight"
+            exit 1
+          fi
