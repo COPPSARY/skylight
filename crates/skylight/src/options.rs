@@ -2015,10 +2015,10 @@ impl App {
             return;
         }
         let theme = self.shown_theme();
-        let shows = self.drawn.2 > 0.0 && !self.unseen();
+        let shows = self.drawn.2 > 0.0 && !self.still();
         if let Some(reel) = &self.reel {
             let on = theme.back == Back::Picture && theme.art().as_ref() == self.loaded.as_ref().map(|l| &l.0);
-            reel.play(shows && on && self.ui.motion);
+            reel.play(shows && on && self.ui.motion && !self.thrifty);
         }
         let Some(behind) = &self.behind else { return };
         let seen = theme.back == Back::Glass && shows;

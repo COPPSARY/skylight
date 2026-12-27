@@ -201,6 +201,11 @@ pub struct App {
     /// The current press already did something, so its release must not.
     spent: bool,
     fullscreen: bool,
+    /// The user asked the computer to save its battery.
+    thrifty: bool,
+    /// The screen is off, and the computer is locked.
+    dark: bool,
+    locked: bool,
     /// The gesture that moves the island now.
     pull: Pull,
     /// Where on the screen the island was grabbed.
@@ -628,6 +633,9 @@ impl App {
             dragging: false,
             spent: false,
             fullscreen: false,
+            thrifty: false,
+            dark: false,
+            locked: false,
             pull: Pull::default(),
             press: None,
             lean: 0.0,
@@ -1247,7 +1255,7 @@ impl App {
 
     /// Shows the pet's mood, and looks again when that will change.
     fn follow_pet(&mut self) -> Result<()> {
-        let seen = self.perch.is_some() && !self.unseen();
+        let seen = self.perch.is_some() && !self.still();
         let now = Instant::now();
         let acts = self.pet.as_ref().filter(|_| self.ui.motion).map_or(&[][..], Pet::acts);
         let mood = self.mind.look(now, seen, acts);
@@ -1276,7 +1284,7 @@ impl App {
     /// while auto hide or the edge of the screen depends on it.
     #[cfg(target_os = "macos")]
     fn follow_look(&mut self) {
-        let waiting = self.config.hide != Hide::Off || self.state.away() || (self.config.edge && self.gone());
+        let waiting = !self.asleep() && (self.config.hide != Hide::Off || self.state.away() || (self.config.edge && self.gone()));
         let every = if waiting { LOOK } else { GLANCE };
         if every != self.looking {
             self.looking = every;
@@ -1301,13 +1309,44 @@ impl App {
         self.fullscreen && !self.config.fullscreen
     }
 
+    /// Nobody can see the screen.
+    fn asleep(&self) -> bool {
+        self.dark || self.locked
+    }
+
+    /// Nothing has to move, as nobody sees it. Alerts come all the same.
+    fn still(&self) -> bool {
+        self.unseen() || self.asleep()
+    }
+
+    /// The screen went dark or came back, or the computer was locked or unlocked.
+    fn sleeps(&mut self, dark: bool, locked: bool) -> Result<()> {
+        let was = self.asleep();
+        (self.dark, self.locked) = (dark, locked);
+        if self.asleep() == was {
+            return Ok(());
+        }
+        self.watch();
+        self.follow_music();
+        self.follow_pet()?;
+        #[cfg(target_os = "macos")]
+        self.follow_look();
+        if was {
+            self.look()?;
+            self.measure()
+        } else {
+            self.stop(Timer::Memory);
+            Ok(())
+        }
+    }
+
     /// Runs the clock and the audio meter only while they are visible.
     fn follow_music(&self) {
         let music = self.views.music.as_ref();
-        let heard = music.filter(|m| !self.unseen() && m.wants_levels());
+        let heard = music.filter(|m| !self.still() && m.wants_levels());
         self.levels.set(heard.map(|m| m.track().app.as_str()));
         match music.and_then(Music::next_tick) {
-            Some(after) if !self.unseen() => self.start(Timer::Tick, after),
+            Some(after) if !self.still() => self.start(Timer::Tick, after),
             _ => self.stop(Timer::Tick),
         }
     }
@@ -1385,6 +1424,8 @@ impl App {
                         view.frame(&self.ui, frame)?;
                     }
                 }
+                Event::Dark(dark) => self.sleeps(dark, self.locked)?,
+                Event::Locked(locked) => self.sleeps(self.dark, locked)?,
                 Event::PowerMode(mode) => {
                     let change = self.power.mode(mode, Instant::now());
                     if let Some(change) = change.filter(|_| self.config.power) {
@@ -1998,6 +2039,8 @@ impl App {
         if self.battery.replace(now.level()) != Some(now.level()) && self.config.bar_battery {
             self.refresh()?;
         }
+        self.thrifty = now.thrifty();
+        self.watch();
         match self.power.look(now, self.config.low, Instant::now()) {
             Some(change) if self.config.power => self.status(Status::Power(change)),
             _ => Ok(()),
@@ -2028,7 +2071,10 @@ impl App {
             }
             self.beat += 1;
         }
-        self.start(Timer::Memory, Duration::from_secs(if open { 2 } else if live { 5 } else { 20 }));
+        // Again once someone can see it.
+        if !self.asleep() {
+            self.start(Timer::Memory, Duration::from_secs(if open { 2 } else if live { 5 } else { 20 }));
+        }
         self.refresh()
     }
 

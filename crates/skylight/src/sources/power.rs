@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 #[cfg_attr(target_os = "macos", path = "../mac/sources/power.rs")]
 #[cfg_attr(target_os = "linux", path = "../linux/sources/power.rs")]
 mod os;
+#[cfg(windows)]
+pub use os::dark;
 pub use os::{read, start};
 
 /// Plugging in may switch the power mode as well, which is one event, not two.
@@ -30,6 +32,11 @@ pub struct Reading {
 }
 
 impl Reading {
+    /// Whether to do without what only looks nice.
+    pub fn thrifty(self) -> bool {
+        self.saver && !self.plugged
+    }
+
     /// Battery level in percent, and whether it is plugged in.
     pub fn level(self) -> (u8, bool) {
         (self.percent, self.plugged)

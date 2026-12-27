@@ -102,6 +102,12 @@ pub enum Event {
     Frame(crate::views::device::Frame),
     /// The system's number for the power mode now in effect.
     PowerMode(i32),
+    /// The screen went dark, or shows something again.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Dark(bool),
+    /// The computer was locked, or unlocked.
+    #[cfg_attr(windows, allow(dead_code))]
+    Locked(bool),
     /// Apps that use most memory.
     Memory(Vec<memory::App>),
     /// A picture for the background was chosen, or why that failed.
