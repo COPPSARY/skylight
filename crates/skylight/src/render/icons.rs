@@ -325,6 +325,18 @@ pub const TRASH: Icon = Icon {
            M10.2 10.8 L10.2 16.2 M13.8 10.8 L13.8 16.2",
     pen: (0.0, 1.9),
 };
+/// An eye, for a closer look.
+pub const EYE: Icon = Icon {
+    fill: "", pen: (0.0, 1.9),
+    line: "M2.8 12 C5.2 7.8 8.4 5.8 12 5.8 C15.6 5.8 18.8 7.8 21.2 12 C18.8 16.2 15.6 18.2 12 18.2 C8.4 18.2 5.2 16.2 2.8 12 Z \
+           M14.8 12 C14.8 13.6 13.6 14.8 12 14.8 C10.4 14.8 9.2 13.6 9.2 12 C9.2 10.4 10.4 9.2 12 9.2 C13.6 9.2 14.8 10.4 14.8 12 Z",
+};
+/// A tray to put things in.
+pub const SHELF: Icon = Icon {
+    fill: "", pen: (0.0, 1.9),
+    line: "M4 13.4 L6.6 6.6 C7 5.6 7.6 5.2 8.6 5.2 L15.4 5.2 C16.4 5.2 17 5.6 17.4 6.6 L20 13.4 L20 16.8 \
+           C20 18.2 19.2 19 17.8 19 L6.2 19 C4.8 19 4 18.2 4 16.8 L4 13.4 L8.8 13.4 L10 15.6 L14 15.6 L15.2 13.4 L20 13.4",
+};
 /// Lines of text.
 pub const TEXT: Icon = Icon { fill: "", line: "M5 7 L19 7 M5 12 L19 12 M5 17 L13.4 17", pen: (0.0, 2.1) };
 /// Two links of a chain.

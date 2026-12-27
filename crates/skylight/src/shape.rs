@@ -285,6 +285,21 @@ impl Shape {
         ui.ease(&self.content, "Opacity", 1.0, 240)
     }
 
+    /// Gives a little below what lands in it, after `wait` milliseconds.
+    pub fn catch(&self, ui: &Ui, wait: u64) -> Result<()> {
+        if !ui.motion {
+            return Ok(());
+        }
+        let a = ui.c.CreateScalarKeyFrameAnimation()?;
+        for (at, by) in [(0.0, 0.0), (0.3, 5.0), (0.7, -1.0), (1.0, 0.0)] {
+            a.InsertKeyFrame(at, by * ui.scale)?;
+        }
+        a.SetDuration(ms(300))?;
+        a.SetDelayTime(ms(wait))?;
+        a.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
+        self.place.StartAnimation(&HSTRING::from("tall"), &a)
+    }
+
     /// Shakes the snow, if there is any.
     fn jolt(&mut self, ui: &Ui, push: f32, force: f32) -> Result<()> {
         self.snow().map_or(Ok(()), |s| s.shake(ui, push, force))

@@ -3,6 +3,7 @@
 use crate::i18n::tr;
 use crate::sources::clips::os::{block, formats, free, named};
 use crate::sources::clips::What;
+use crate::sources::shelf::Thing;
 use crate::sources::{post, Event};
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -17,7 +18,9 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 /// the island has to go on meanwhile.
 pub const WM_DRAG: u32 = WM_APP + 2;
 
-const COPY: u32 = 1;
+/// All that is ever allowed. With a move, the app it is dropped on could take
+/// the file away from where it was.
+pub const COPY: u32 = 1;
 
 #[link(name = "ole32")]
 unsafe extern "system" {
@@ -29,26 +32,46 @@ unsafe extern "system" {
     fn SHDoDragDrop(window: *mut c_void, data: *mut c_void, source: *mut c_void, allowed: u32, done: *mut u32) -> i32;
 }
 
-thread_local!(static WHAT: RefCell<Option<What>> = const { RefCell::new(None) });
+/// What is dragged.
+enum Load {
+    What(What),
+    Things(Vec<Thing>),
+}
+
+thread_local!(static LOAD: RefCell<Option<Load>> = const { RefCell::new(None) });
 
 /// Starts to drag it, with the button held down. `Event::Dropped` tells when
 /// it is over. False if it cannot be.
 pub fn start(window: HWND, what: &What) -> bool {
-    WHAT.set(Some(what.clone()));
+    begin(window, Load::What(what.clone()))
+}
+
+/// The same for what is on the shelf.
+pub fn start_things(window: HWND, things: Vec<Thing>) -> bool {
+    begin(window, Load::Things(things))
+}
+
+fn begin(window: HWND, load: Load) -> bool {
+    LOAD.set(Some(load));
     unsafe { PostMessageW(Some(window), WM_DRAG, WPARAM(0), LPARAM(0)) }.is_ok()
 }
 
 /// Drags what was started, until it is dropped. Nothing of the island may be
 /// in use, as its windows go on hearing of everything meanwhile.
 pub fn run(window: HWND) {
-    if let Some(what) = WHAT.take() {
+    if let Some(load) = LOAD.take() {
         unsafe {
             let ready = OleInitialize(std::ptr::null_mut()) >= 0;
-            if let Ok(data) = object(&what) {
+            let data = match &load {
+                Load::What(what) => object(what),
+                Load::Things(things) => crate::catch::offer(things),
+            };
+            if let Ok(data) = data {
                 let _ = ReleaseCapture();
                 let mut done = 0;
-                // Windows draws it and follows the keys by itself.
-                SHDoDragDrop(window.0, data.as_raw(), std::ptr::null_mut(), COPY, &mut done);
+                // Windows draws it and follows the keys by itself. Never a move,
+                // so a file always stays where it was.
+                crate::catch::aside(|| SHDoDragDrop(window.0, data.as_raw(), std::ptr::null_mut(), COPY, &mut done));
             }
             if ready {
                 OleUninitialize();
@@ -87,7 +110,7 @@ fn kind(format: u32, index: i32) -> FORMATETC {
     FORMATETC { cfFormat: format as u16, ptd: std::ptr::null_mut(), dwAspect: CONTENT, lindex: index, tymed: MEMORY }
 }
 
-fn set(object: &IDataObject, format: u32, index: i32, bytes: &[u8]) -> Result<()> {
+pub fn set(object: &IDataObject, format: u32, index: i32, bytes: &[u8]) -> Result<()> {
     let block = block(bytes);
     if block.0.is_null() {
         return Err(windows::Win32::Foundation::E_OUTOFMEMORY.into());
@@ -99,7 +122,7 @@ fn set(object: &IDataObject, format: u32, index: i32, bytes: &[u8]) -> Result<()
 }
 
 /// A list of one file, as FILEGROUPDESCRIPTORW has it.
-fn file(name: &str, size: u32) -> Vec<u8> {
+pub fn file(name: &str, size: u32) -> Vec<u8> {
     const UNICODE: u32 = 0x8000_0000;
     const HAS_SIZE: u32 = 0x40;
     let mut all = vec![0; 4 + 592];

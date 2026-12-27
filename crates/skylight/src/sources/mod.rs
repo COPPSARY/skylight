@@ -14,6 +14,7 @@ pub mod calls;
 pub mod clips;
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub mod fastpair;
+pub mod favicon;
 pub mod github;
 pub mod levels;
 pub mod lyrics;
@@ -25,11 +26,13 @@ pub mod memory;
 pub mod mixer;
 pub mod notices;
 pub mod picture;
+pub mod peek;
 pub mod pins;
 pub mod plugins;
 pub mod power;
 pub mod reel;
 pub mod run;
+pub mod shelf;
 pub mod update;
 pub mod voice;
 #[cfg_attr(windows, path = "../windows/sources/volume.rs")]
@@ -90,6 +93,8 @@ pub enum Event {
     Clip(Box<clips::Clip>),
     /// What was saved because it is pinned, or None if it could not be read.
     Pins(Option<Vec<clips::Clip>>),
+    /// About files that are dragged, copied or on the shelf.
+    Shelf(shelf::News),
     /// What was dragged out of the island is let go.
     Dropped,
     /// About a newer version of this app.

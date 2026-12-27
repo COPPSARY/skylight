@@ -41,6 +41,7 @@ pub enum Page {
     Todo,
     Calendar,
     Clips,
+    Shelf,
     Plugins,
     /// The settings of one of them.
     Plugin,
@@ -198,6 +199,9 @@ pub enum Pick {
     Clips,
     ClipSave,
     ClipClear,
+    Shelf,
+    ShelfCopies,
+    ShelfIcons,
     BarClock,
     BarDate,
     BarAi,

@@ -45,6 +45,8 @@ use windows::UI::Composition::{CompositionStretch, CompositionSurfaceBrush};
 
 #[path = "options.rs"]
 mod options;
+#[path = "shelf.rs"]
+mod shelf;
 #[path = "updates.rs"]
 mod updates;
 // A Mac offers the calls of Windows, so it runs the same file.
@@ -198,6 +200,10 @@ pub struct App {
     pressed: bool,
     /// Something is on its way into another app, so the pointer is not ours.
     dragging: bool,
+    /// Something is dragged, and the island is open for it.
+    hauling: bool,
+    /// When something was put on the shelf, until it is taken out.
+    stocked: Option<Instant>,
     /// The current press already did something, so its release must not.
     spent: bool,
     fullscreen: bool,
@@ -328,6 +334,7 @@ struct Views {
     calendar: Option<Calendar>,
     reminder: Option<Reminder>,
     clips: Option<Clips>,
+    shelf: Option<crate::views::shelf::Shelf>,
     status: Option<StatusView>,
     memory: Option<Memory>,
     plugins: Option<Plugins>,
@@ -339,7 +346,7 @@ struct Views {
 impl Views {
     /// Every view there is.
     fn all(&mut self) -> impl Iterator<Item = &mut dyn Activity> {
-        let all: [Option<&mut dyn Activity>; 18] = [
+        let all: [Option<&mut dyn Activity>; 19] = [
             self.connect.as_mut().map(|v| v as _),
             self.music.as_mut().map(|v| v as _),
             self.ai.as_mut().map(|v| v as _),
@@ -352,6 +359,7 @@ impl Views {
             self.calendar.as_mut().map(|v| v as _),
             self.reminder.as_mut().map(|v| v as _),
             self.clips.as_mut().map(|v| v as _),
+            self.shelf.as_mut().map(|v| v as _),
             self.status.as_mut().map(|v| v as _),
             self.memory.as_mut().map(|v| v as _),
             self.plugins.as_mut().map(|v| v as _),
@@ -378,6 +386,7 @@ impl Views {
             Kind::Calendar => self.calendar.as_mut().map(|v| v as _),
             Kind::Reminder => self.reminder.as_mut().map(|v| v as _),
             Kind::Clips => self.clips.as_mut().map(|v| v as _),
+            Kind::Shelf => self.shelf.as_mut().map(|v| v as _),
             Kind::Status => self.status.as_mut().map(|v| v as _),
             Kind::Memory => self.memory.as_mut().map(|v| v as _),
             Kind::Plugin => self.plugins.as_mut().map(|v| v as _),
@@ -442,6 +451,7 @@ pub fn run() -> Result<()> {
         if a.config.clip_card {
             a.watch_clips()?;
         }
+        a.keep_shelf()?;
         a.battery = power::read().map(power::Reading::level);
         a.load_icon();
         a.clock();
@@ -633,6 +643,8 @@ impl App {
             keys: None,
             pressed: false,
             dragging: false,
+            hauling: false,
+            stocked: None,
             spent: false,
             fullscreen: false,
             thrifty: false,
@@ -1043,7 +1055,7 @@ impl App {
                 }
                 _ => (Form::Bar(first), Form::Bar(second)),
             };
-            for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Call, Kind::Run, Kind::Connect, Kind::Focus, Kind::Todo, Kind::Calendar, Kind::Clips, Kind::Status, Kind::Memory, Kind::Plugin, Kind::Pet, Kind::Reminder, Kind::Update, Kind::Menu] {
+            for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Call, Kind::Run, Kind::Connect, Kind::Focus, Kind::Todo, Kind::Calendar, Kind::Clips, Kind::Shelf, Kind::Status, Kind::Memory, Kind::Plugin, Kind::Pet, Kind::Reminder, Kind::Update, Kind::Menu] {
                 if let Some(a) = self.views.get(kind) {
                     let form = match (view, kind) {
                         (View::Bar { music: true, .. }, Kind::Music) => music_part,
@@ -1488,6 +1500,7 @@ impl App {
                         self.clips_changed()?;
                     }
                 }
+                Event::Shelf(news) => self.shelf(news)?,
                 Event::Dropped => self.dropped()?,
                 Event::Pins(saved) => {
                     if let Some(view) = &mut self.views.clips {
@@ -1704,10 +1717,10 @@ impl App {
         (self.pressed, self.spent, self.press) = (false, false, None);
         #[cfg(target_os = "linux")]
         os::let_go();
-        match self.views.clips.as_ref().and_then(|v| v.bead()) {
-            Some(bead) => bead.let_go(&self.ui),
-            None => Ok(()),
+        for bead in [self.views.clips.as_ref().and_then(|v| v.bead()), self.views.shelf.as_ref().and_then(|v| v.bead())].into_iter().flatten() {
+            bead.let_go(&self.ui)?;
         }
+        Ok(())
     }
 
     fn ask(&mut self, ask: ai::Ask) -> Result<()> {
@@ -1953,6 +1966,8 @@ impl App {
     fn can_show_alert(&self, kind: Kind) -> bool {
         let asks = self.views.ai.as_ref().is_some_and(|a| a.asking() || a.has_asks());
         let used = (self.hover || self.typing()) && matches!(self.state.view(), View::Expanded(k) if k != kind);
+        // Nor what files are about to be dropped on.
+        let used = used || (self.hauling && kind != Kind::Shelf);
         if kind == Kind::Ai { !used || asks } else { !(used || asks) }
     }
 
@@ -2146,7 +2161,7 @@ impl App {
             1 => {
                 self.state.reveal();
                 self.state.peek(true);
-                self.state.expand(None);
+                self.state.expand(self.shelf_first());
                 None
             }
             2 => {
@@ -2498,6 +2513,9 @@ impl App {
         if kind == Kind::Clips {
             self.clip_wanted();
         }
+        if kind == Kind::Shelf {
+            self.shelf_wanted()?;
+        }
         Ok(used)
     }
 
@@ -2556,7 +2574,7 @@ impl App {
         }
         self.light(self.on_gear(x, y))?;
         // Settings light up the row under the pointer.
-        if self.pressed || self.state.view() == View::Expanded(Kind::Menu) {
+        if self.pressed || matches!(self.state.view(), View::Expanded(Kind::Menu | Kind::Shelf)) {
             self.offer(Pointer::Move, x, y)?;
             if self.dragging {
                 // The island makes way for where it is dropped.
@@ -2712,6 +2730,9 @@ impl App {
         if let Some(menu) = &mut self.views.menu {
             menu.unhover(&self.ui)?;
         }
+        if let Some(shelf) = &mut self.views.shelf {
+            shelf.unhover(&self.ui)?;
+        }
         self.hover = false;
         self.petted = false;
         self.light(false)?;
@@ -2730,7 +2751,7 @@ impl App {
         let asked = self.views.ai.as_ref().is_some_and(Ai::has_asks);
         self.offer(Pointer::Up, x, y)?;
         // Of whichever view, as another one may be on show by now.
-        for kind in [Kind::Music, Kind::Ai, Kind::Focus, Kind::Todo, Kind::Calendar, Kind::Clips, Kind::Call, Kind::Plugin] {
+        for kind in [Kind::Music, Kind::Ai, Kind::Focus, Kind::Todo, Kind::Calendar, Kind::Clips, Kind::Shelf, Kind::Call, Kind::Plugin] {
             if let Some(bead) = self.views.get(kind).and_then(|a| a.bead()) {
                 bead.let_go(&self.ui)?;
             }
@@ -2787,7 +2808,7 @@ impl App {
             }
         }
         let under = self.cursor().and_then(|(x, _)| self.under(x));
-        self.state.expand(under);
+        self.state.expand(self.shelf_first().or(under));
         self.refresh()
     }
 
@@ -2962,6 +2983,8 @@ impl App {
         // may replace what the user has the pointer on.
         let asks = self.views.ai.as_ref().is_some_and(|a| a.asking() || a.has_asks());
         let used = (self.hover || self.typing()) && matches!(self.state.view(), View::Expanded(k) if k != kind);
+        // Nor what files are about to be dropped on.
+        let used = used || (self.hauling && kind != Kind::Shelf);
         if if kind == Kind::Ai { used && !asks } else { used || asks } {
             self.later.retain(|k| *k != kind);
             self.later.push(kind);
