@@ -164,18 +164,17 @@ impl Eraser {
         let was = self.state.replace((there, asks));
         if was != Some((there, asks)) {
             let size = ui.v2((wide, CLEAR.1));
-            // It only moves while it is seen.
-            let moves = was.is_some_and(|w| w.0) && there;
-            if moves {
-                ui.spring_v2(&self.outline, "Size", size)?;
-            } else {
-                self.outline.StopAnimation(&"Size".into())?;
+            // Its words only move while it is seen, also as it goes.
+            let moves = was.is_some_and(|w| w.0);
+            if was.is_none() {
                 self.outline.SetSize(size)?;
             }
+            // Always by a spring, also unseen. Cleared by two quick clicks, one
+            // still runs, and Windows ignores a size that is just set then.
+            ui.spring_v2(&self.outline, "Size", size)?;
             // Its right end stays where it is.
-            let at = ui.v3((WIDEST - wide, 0.0));
             for fill in &self.fills {
-                if moves { ui.spring_v3(fill, "Offset", at)? } else { ui.put(fill, at)? }
+                ui.spring_v3(fill, "Offset", ui.v3((WIDEST - wide, 0.0)))?;
             }
             for (i, (layer, own)) in self.says.iter().enumerate() {
                 // Both keep to the middle of the pill as it grows.
