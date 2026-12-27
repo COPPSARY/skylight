@@ -23,7 +23,7 @@ try {
     $release = Join-Path $metadata.target_directory 'release'
     $stage = (New-Item -ItemType Directory -Path (Join-Path $metadata.target_directory ("msix-" + [guid]::NewGuid()))).FullName
     $assets = New-Item -ItemType Directory -Path "$stage\Assets"
-    foreach ($file in 'skylight.exe','sky.exe','skylight-hook.exe') {
+    foreach ($file in 'skylight.exe','skylight-hook.exe') {
         $path = Join-Path $release $file
         $bytes = [IO.File]::ReadAllBytes($path)
         if ([BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes,60)+4) -ne 0x8664) { throw "Expected x64 $file" }

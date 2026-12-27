@@ -13,7 +13,7 @@ use std::time::Instant;
 mod os;
 use os::find;
 
-fn main() {
+pub fn main() {
     let mut args = std::env::args_os().skip(1);
     let Some(program) = args.next() else {
         eprintln!("Usage: sky <command> [arguments]\nRuns the command and shows its progress on the island.");

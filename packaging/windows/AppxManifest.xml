@@ -28,23 +28,12 @@
         <uap5:Extension Category="windows.startupTask" Executable="skylight.exe" EntryPoint="Windows.FullTrustApplication">
           <uap5:StartupTask TaskId="SkylightStartup" Enabled="false" DisplayName="Skylight Preview"/>
         </uap5:Extension>
-      </Extensions>
-    </Application>
-    <Application Id="SkyCli" Executable="sky.exe" EntryPoint="Windows.FullTrustApplication">
-      <uap:VisualElements AppListEntry="none" DisplayName="Skylight Preview" Description="Skylight command line"
-          BackgroundColor="transparent" Square44x44Logo="Assets\Small.png" Square150x150Logo="Assets\Medium.png"/>
-      <Extensions>
-        <uap5:Extension Category="windows.appExecutionAlias" Executable="sky.exe" EntryPoint="Windows.FullTrustApplication">
-          <uap5:AppExecutionAlias><uap5:ExecutionAlias Alias="sky.exe"/></uap5:AppExecutionAlias>
-        </uap5:Extension>
-      </Extensions>
-    </Application>
-    <Application Id="SkylightHook" Executable="skylight-hook.exe" EntryPoint="Windows.FullTrustApplication">
-      <uap:VisualElements AppListEntry="none" DisplayName="Skylight Preview" Description="Skylight hook"
-          BackgroundColor="transparent" Square44x44Logo="Assets\Small.png" Square150x150Logo="Assets\Medium.png"/>
-      <Extensions>
         <uap5:Extension Category="windows.appExecutionAlias" Executable="skylight-hook.exe" EntryPoint="Windows.FullTrustApplication">
-          <uap5:AppExecutionAlias><uap5:ExecutionAlias Alias="skylight-hook.exe"/></uap5:AppExecutionAlias>
+          <!-- There can be one of these with one program, which goes by the name it is called. -->
+          <uap5:AppExecutionAlias>
+            <uap5:ExecutionAlias Alias="skylight-hook.exe"/>
+            <uap5:ExecutionAlias Alias="sky.exe"/>
+          </uap5:AppExecutionAlias>
         </uap5:Extension>
       </Extensions>
     </Application>

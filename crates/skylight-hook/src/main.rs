@@ -9,6 +9,12 @@ use serde_json::{json, Value};
 use skylight_hook::{ancestors, open, send, step};
 use std::io::{Read, Seek, SeekFrom};
 
+/// All commands of a package from the store start one program, so there this is
+/// `sky` as well. Everywhere else that is a program of its own.
+#[cfg(windows)]
+#[path = "bin/sky.rs"]
+mod sky;
+
 /// Tools in the order the island knows them.
 const HOOKED: usize = 0;
 const LOGGED: usize = 1;
@@ -16,7 +22,12 @@ const AGENT: usize = 2;
 
 fn main() {
     #[cfg(windows)]
-    leave_own_console();
+    {
+        if std::env::args_os().next().is_some_and(|name| is_sky(&name)) {
+            return sky::main();
+        }
+        leave_own_console();
+    }
     let mode = std::env::args().nth(1).unwrap_or_default();
     let tool = std::env::args().nth(2).and_then(|t| t.parse().ok()).unwrap_or(HOOKED);
     let mut input = String::new();
@@ -53,6 +64,12 @@ fn main() {
             }
         }
     }
+}
+
+/// Whether it was called as `sky`, with or without its folder and ending.
+#[cfg(windows)]
+fn is_sky(name: &std::ffi::OsStr) -> bool {
+    std::path::Path::new(name).file_stem().is_some_and(|s| s.eq_ignore_ascii_case("sky"))
 }
 
 /// Closes a terminal that opened only for this program. The manifest keeps
