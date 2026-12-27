@@ -27,6 +27,7 @@ pub mod mixer;
 pub mod notices;
 pub mod picture;
 pub mod peek;
+pub mod launcher;
 pub mod pins;
 pub mod plugins;
 pub mod power;
@@ -95,6 +96,8 @@ pub enum Event {
     Pins(Option<Vec<clips::Clip>>),
     /// About files that are dragged, copied or on the shelf.
     Shelf(shelf::News),
+    /// The apps that are installed, or an icon of one.
+    Launcher(launcher::News),
     /// What was dragged out of the island is let go.
     Dropped,
     /// About a newer version of this app.

@@ -182,15 +182,25 @@ pub fn focus(id: &str) {
         }
         // Starting an app that runs already brings it up.
         if let Some(app) = entry(entries(), &name, path) {
-            let start = |program: &str, how: &[&str]| {
-                Command::new(program).args(how).arg(&app.id).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
-            };
-            // Plasma can be without GTK.
-            if let Ok(mut child) = start("gtk-launch", &[]).or_else(|_| start("kstart", &["--application"])) {
-                let _ = child.wait();
-            }
+            run(&app.id);
         }
     });
+}
+
+/// Starts the app with this desktop entry.
+pub fn start(id: &str) {
+    let id = id.to_string();
+    std::thread::spawn(move || run(&id));
+}
+
+fn run(id: &str) {
+    let start = |program: &str, how: &[&str]| {
+        Command::new(program).args(how).arg(id).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+    };
+    // Plasma can be without GTK.
+    if let Ok(mut child) = start("gtk-launch", &[]).or_else(|_| start("kstart", &["--application"])) {
+        let _ = child.wait();
+    }
 }
 
 /// Brings up the first window owned by one of `pids`, in order.

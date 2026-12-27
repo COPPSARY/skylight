@@ -27,6 +27,12 @@ pub fn settings(place: Place) {
     });
 }
 
+/// Opens the app in this folder, or brings it up if it runs.
+pub fn start(id: &str) {
+    let id = id.to_string();
+    std::thread::spawn(move || std::process::Command::new("/usr/bin/open").arg("-a").arg(id).status());
+}
+
 /// Opens an address in the browser.
 pub fn web(address: &str) {
     let address = address.to_string();

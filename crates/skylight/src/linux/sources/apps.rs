@@ -23,6 +23,8 @@ pub struct Entry {
     pub icon: String,
     pub program: String,
     pub class: String,
+    /// Not meant to be started by the user, such as what only opens a kind of file.
+    pub hidden: bool,
     browser: bool,
 }
 
@@ -56,6 +58,8 @@ fn parse(id: &str, text: &str) -> Option<Entry> {
             "Icon" => entry.icon = value.into(),
             "StartupWMClass" => entry.class = value.into(),
             "Exec" => entry.program = program_of(value),
+            "NoDisplay" | "Hidden" => entry.hidden |= value == "true",
+            "Type" => entry.hidden |= value != "Application",
             "Categories" => entry.browser = value.split(';').any(|c| c == "WebBrowser"),
             _ => {}
         }
@@ -70,29 +74,33 @@ fn program_of(exec: &str) -> String {
     stem(word)
 }
 
+/// The apps there were at first.
 pub fn entries() -> &'static [Entry] {
     static ALL: OnceLock<Vec<Entry>> = OnceLock::new();
-    ALL.get_or_init(|| {
-        let mut all: Vec<Entry> = vec![];
-        for folder in data() {
-            for file in std::fs::read_dir(folder.join("applications")).into_iter().flatten().flatten() {
-                let file = file.path();
-                if file.extension().is_none_or(|e| e != "desktop") {
-                    continue;
-                }
-                let Some(id) = file.file_stem().map(|s| s.to_string_lossy().into_owned()) else { continue };
-                // An entry nearer the user replaces one further away.
-                if all.iter().any(|e| e.id == id) {
-                    continue;
-                }
-                let Ok(text) = std::fs::read_to_string(&file) else { continue };
-                if let Some(entry) = parse(&id, &text) {
-                    all.push(Entry { file, ..entry });
-                }
+    ALL.get_or_init(installed)
+}
+
+/// The apps there are now.
+pub fn installed() -> Vec<Entry> {
+    let mut all: Vec<Entry> = vec![];
+    for folder in data() {
+        for file in std::fs::read_dir(folder.join("applications")).into_iter().flatten().flatten() {
+            let file = file.path();
+            if file.extension().is_none_or(|e| e != "desktop") {
+                continue;
+            }
+            let Some(id) = file.file_stem().map(|s| s.to_string_lossy().into_owned()) else { continue };
+            // An entry nearer the user replaces one further away.
+            if all.iter().any(|e| e.id == id) {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&file) else { continue };
+            if let Some(entry) = parse(&id, &text) {
+                all.push(Entry { file, ..entry });
             }
         }
-        all
-    })
+    }
+    all
 }
 
 /// The entry that best fits an app id or program file.
@@ -205,5 +213,14 @@ mod tests {
             assert!(entry(&all, id, path).is_some(), "{id}");
         }
         assert!(entry(&all, "mail", None).is_none());
+    }
+
+    #[test]
+    fn what_is_not_for_the_user_is_hidden() {
+        let hidden = |more: &str| parse("a", &format!("[Desktop Entry]\nName=A\nExec=a\n{more}\n")).unwrap().hidden;
+        assert!(!hidden("Type=Application") && !hidden("NoDisplay=false") && !hidden(""));
+        assert!(hidden("NoDisplay=true") && hidden("Hidden=true") && hidden("Type=Link"));
+        // Only the entry itself counts, not something else it can do.
+        assert!(!hidden("[Desktop Action new]\nNoDisplay=true"));
     }
 }
