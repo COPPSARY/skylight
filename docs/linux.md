@@ -140,7 +140,7 @@ It looks and works the same as on Windows, but the desktop keeps some things fro
 | Screenshots | It cannot be left out of screenshots and screen sharing |
 | Shortcuts | Added to the custom shortcuts of GNOME, or the global shortcuts of KDE Plasma |
 | Clipboard | It hears of copies through X11. On Wayland, the desktop passes on what other apps copy, and some may only do so while an X11 window is in use |
-| File shelf | Not available yet |
+| Shelf | Not available yet |
 | Chat messages | No photo, and the desktop decides whether it shows a pop-up |
 | Voice chat sign-in | Kept in a file only you can read, but not encrypted |
 | Its own memory use | About 15 to 25 MB |

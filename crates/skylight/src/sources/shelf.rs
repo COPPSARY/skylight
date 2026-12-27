@@ -1,8 +1,9 @@
-//! Files that were put down on the island for a moment. They stay where they
-//! are on the disk: only their paths are kept, in memory, and nothing here
-//! moves or deletes them.
+//! Files, links and texts that were put down on the island for a moment. Files
+//! stay where they are on the disk: only their paths are kept. All of it is in memory
+//! only, and nothing here moves or deletes a file.
 
-use super::{post, Event};
+use super::clips::What;
+use super::{favicon, picture, post, Event};
 use std::path::{Path, PathBuf};
 
 #[cfg(windows)]
@@ -19,21 +20,80 @@ mod os {
 /// Older ones than the last this many are forgotten.
 const MOST: usize = 60;
 
+/// Longest text that is kept, in letters.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const LONG: usize = 100_000;
+
+/// Something on the shelf.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Thing {
+    File(PathBuf),
+    /// Always a whole address of the web.
+    Link { url: String, title: String },
+    Text(String),
+}
+
+impl Thing {
+    /// None if it is not an address of the web.
+    pub fn link(url: &str, title: &str) -> Option<Self> {
+        let url = What::Text(url.into()).link()?.to_string();
+        let title: String = title.split_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|c| !c.is_control()).take(200).collect();
+        // Often it is only the address again.
+        let title = if title.contains("://") { String::new() } else { title };
+        Some(Self::Link { url, title })
+    }
+
+    pub fn path(&self) -> Option<&Path> {
+        if let Self::File(path) = self { Some(path) } else { None }
+    }
+
+    /// What is written below it.
+    pub fn name(&self) -> String {
+        match self {
+            Self::File(path) => path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned(),
+            Self::Link { url, title } if title.is_empty() => {
+                let host = favicon::host(url).unwrap_or(url);
+                host.strip_prefix("www.").unwrap_or(host).into()
+            }
+            Self::Link { title, .. } => title.clone(),
+            Self::Text(text) => text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default().chars().take(60).collect(),
+        }
+    }
+
+    /// It as plain text.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn text(&self) -> String {
+        match self {
+            Self::File(path) => path.to_string_lossy().into_owned(),
+            Self::Link { url, .. } => url.clone(),
+            Self::Text(text) => text.clone(),
+        }
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::File(a), Self::File(b)) => same(a, b),
+            (Self::Link { url: a, .. }, Self::Link { url: b, .. }) => a == b,
+            _ => self == other,
+        }
+    }
+}
+
 /// A square picture: premultiplied BGRA, and its side.
 pub type Thumb = (Vec<u8>, u32);
 
 #[cfg_attr(not(windows), allow(dead_code))]
 pub enum News {
-    /// Files are dragged somewhere on the screen.
+    /// Files or a link are dragged somewhere on the screen.
     Near,
     /// They were let go, wherever that was.
     Over,
     /// They are above the island, or no longer.
     Above(bool),
     /// They were dropped on it.
-    Dropped(Vec<PathBuf>),
+    Dropped(Vec<Thing>),
     /// Files were copied, or cut.
-    Copied(Vec<PathBuf>, bool),
+    Copied(Vec<Thing>, bool),
     Thumb(u64, Option<Thumb>),
     /// Those of the ones looked for that are not there.
     Missing(Vec<u64>),
@@ -42,19 +102,12 @@ pub enum News {
 #[derive(Clone, Debug)]
 pub struct Item {
     pub id: u64,
-    pub path: PathBuf,
+    pub what: Thing,
     pub pinned: bool,
     /// Cut in another app, so it may well be somewhere else soon.
     pub leaving: bool,
     pub missing: bool,
     pub thumb: Option<Thumb>,
-}
-
-impl Item {
-    pub fn name(&self) -> String {
-        let name = self.path.file_name().unwrap_or(self.path.as_os_str());
-        name.to_string_lossy().into_owned()
-    }
 }
 
 /// What is on the shelf, the newest first.
@@ -69,9 +122,9 @@ fn same(a: &Path, b: &Path) -> bool {
 }
 
 impl List {
-    fn push(&mut self, path: PathBuf) {
+    fn push(&mut self, what: Thing) {
         self.next += 1;
-        self.items.push(Item { id: self.next, path, pinned: false, leaving: false, missing: false, thumb: None });
+        self.items.push(Item { id: self.next, what, pinned: false, leaving: false, missing: false, thumb: None });
     }
 
     pub fn items(&self) -> &[Item] {
@@ -93,16 +146,16 @@ impl List {
     }
 
     /// Puts these at the front. One that is there already moves there.
-    pub fn add(&mut self, paths: Vec<PathBuf>, leaving: bool) {
+    pub fn add(&mut self, things: Vec<Thing>, leaving: bool) {
         let mut new: Vec<Item> = vec![];
-        for path in paths {
-            if new.iter().any(|i| same(&i.path, &path)) {
+        for what in things {
+            if new.iter().any(|i| i.what.same(&what)) {
                 continue;
             }
-            match self.items.iter().position(|i| same(&i.path, &path)) {
+            match self.items.iter().position(|i| i.what.same(&what)) {
                 Some(at) => new.push(self.items.remove(at)),
                 None => {
-                    self.push(path);
+                    self.push(what);
                     new.extend(self.items.pop());
                 }
             }
@@ -134,23 +187,40 @@ impl List {
     }
 }
 
-/// Loads the pictures of these, one after another, and posts each.
-pub fn thumbs(all: Vec<(u64, PathBuf)>, side: u32) {
-    if all.is_empty() {
-        return;
-    }
-    std::thread::spawn(move || {
-        os::ready();
-        for (id, path) in all {
-            post(Event::Shelf(News::Thumb(id, os::thumb(&path, side))));
+/// Loads the pictures of these, one after another, and posts each. Those of
+/// links come from their websites, on a thread of their own as that takes longer.
+pub fn thumbs(all: Vec<(u64, Thing)>, side: u32, icons: bool) {
+    let (mut files, mut links) = (vec![], vec![]);
+    for (id, what) in all {
+        match what {
+            Thing::File(path) => files.push((id, path)),
+            Thing::Link { url, .. } if icons => links.push((id, url)),
+            _ => {}
         }
-    });
+    }
+    let tell = |id, thumb: Option<Thumb>| post(Event::Shelf(News::Thumb(id, thumb)));
+    if !files.is_empty() {
+        std::thread::spawn(move || {
+            os::ready();
+            files.into_iter().for_each(|(id, path)| tell(id, os::thumb(&path, side)));
+        });
+    }
+    if !links.is_empty() {
+        std::thread::spawn(move || {
+            picture::prepare();
+            for (id, url) in links {
+                if let Some(icon) = favicon::of(&url) {
+                    tell(id, Some(icon));
+                }
+            }
+        });
+    }
 }
 
 /// Looks which are still there. Not on the main thread, as a drive on the
 /// network can take long.
 pub fn look(items: &[Item]) {
-    let all: Vec<(u64, PathBuf)> = items.iter().map(|i| (i.id, i.path.clone())).collect();
+    let all: Vec<(u64, PathBuf)> = items.iter().filter_map(|i| Some((i.id, i.what.path()?.to_path_buf()))).collect();
     if all.is_empty() {
         return;
     }
@@ -194,16 +264,20 @@ mod tests {
     use super::*;
 
     fn names(list: &List) -> Vec<String> {
-        list.items().iter().map(Item::name).collect()
+        list.items().iter().map(|i| i.what.name()).collect()
+    }
+
+    fn files(paths: &[&str]) -> Vec<Thing> {
+        paths.iter().map(|p| Thing::File(p.into())).collect()
     }
 
     #[test]
     fn the_newest_are_first_and_none_is_there_twice() {
         let mut list = List::default();
-        list.add(vec!["/x/a".into(), "/x/b".into(), "/x/a".into()], false);
+        list.add(files(&["/x/a", "/x/b", "/x/a"]), false);
         assert_eq!(names(&list), ["a", "b"]);
         let id = list.items()[1].id;
-        list.add(vec!["/x/c".into(), "/x/b".into()], false);
+        list.add(files(&["/x/c", "/x/b"]), false);
         assert_eq!(names(&list), ["c", "b", "a"]);
         assert_eq!(list.items()[1].id, id);
     }
@@ -211,9 +285,9 @@ mod tests {
     #[test]
     fn too_many_are_forgotten_unless_pinned() {
         let mut list = List::default();
-        list.add(vec!["/x/a".into(), "/x/b".into()], false);
+        list.add(files(&["/x/a", "/x/b"]), false);
         list.pin(list.items()[0].id);
-        list.add((0..MOST * 2).map(|i| format!("/y/{i}").into()).collect(), false);
+        list.add((0..MOST * 2).map(|i| Thing::File(format!("/y/{i}").into())).collect(), false);
         assert_eq!(list.items().len(), MOST + 1);
         assert!(list.items().last().unwrap().pinned);
     }
@@ -221,8 +295,8 @@ mod tests {
     #[test]
     fn what_left_goes_and_what_is_gone_is_marked() {
         let mut list = List::default();
-        list.add(vec!["/x/a".into()], false);
-        list.add(vec!["/x/b".into()], true);
+        list.add(files(&["/x/a"]), false);
+        list.add(files(&["/x/b"]), true);
         let ids: Vec<u64> = list.items().iter().map(|i| i.id).collect();
         list.missing(&[]);
         assert_eq!(names(&list), ["b", "a"]);
@@ -231,6 +305,21 @@ mod tests {
         assert!(list.items()[0].missing);
         list.missing(&[]);
         assert!(!list.items()[0].missing);
+    }
+
+    #[test]
+    fn links_and_texts_have_a_name() {
+        let name = |url, title| Thing::link(url, title).unwrap().name();
+        assert_eq!(name("https://www.example.com/a", ""), "example.com");
+        assert_eq!(name("https://example.com/a", "  A \n page "), "A page");
+        assert_eq!(name("https://example.com/a", "https://example.com/a"), "example.com");
+        assert_eq!(Thing::Text("\n  first line \nsecond".into()).name(), "first line");
+        for odd in ["file:///c:/x", "javascript:alert(1)", "example.com", "https://a b", ""] {
+            assert!(Thing::link(odd, "").is_none(), "{odd}");
+        }
+        let mut list = List::default();
+        list.add(vec![Thing::link("https://a.com/", "A").unwrap(), Thing::link("https://a.com/", "B").unwrap()], false);
+        assert_eq!(list.items().len(), 1);
     }
 
     #[test]

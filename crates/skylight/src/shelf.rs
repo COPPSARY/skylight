@@ -1,21 +1,21 @@
-//! The file shelf on the island: when it opens, and what is done with the files.
+//! The shelf on the island: when it opens, and what is done with what is on it.
 
 use super::*;
-use crate::sources::shelf::{self as files, News};
+use crate::sources::shelf::{self as things, News, Thing};
 use crate::views::shelf::Shelf;
 #[cfg(windows)]
 use crate::views::shelf::Want;
 
-/// How long it stays after files arrived, and after they went elsewhere.
+/// How long it stays after something arrived, and after it went elsewhere.
 const ARRIVED: Duration = Duration::from_millis(2600);
 const PASSED: Duration = Duration::from_millis(450);
-/// Whoever opens the island this soon after comes back for the files.
+/// Whoever opens the island this soon after comes back for it.
 const BACK: Duration = Duration::from_secs(120);
 /// Pixels on a side of the pictures, for each DIP.
 const SHARP: f32 = 64.0;
 
 impl App {
-    /// Starts to notice files, or stops, as the settings have it.
+    /// Starts to notice what is dragged, or stops, as the settings have it.
     pub(super) fn keep_shelf(&mut self) -> Result<()> {
         if !self.config.shelf {
             #[cfg(windows)]
@@ -32,6 +32,7 @@ impl App {
         if self.views.shelf.is_none() {
             self.views.shelf = Some(Shelf::new(&self.ui, &self.main, &self.bubble)?);
         }
+        self.picture_things();
         self.state.set_ready(Kind::Shelf, true);
         self.follow_shelf();
         #[cfg(windows)]
@@ -45,17 +46,17 @@ impl App {
         self.state.set_live(Kind::Shelf, any && self.config.shelf);
     }
 
-    /// The shelf, if the files that were just put there are what is wanted.
+    /// The shelf, if what was just put there is what is wanted.
     pub(super) fn shelf_first(&self) -> Option<Kind> {
         let new = self.stocked.is_some_and(|at| at.elapsed() < BACK);
         (new && self.state.is_live(Kind::Shelf)).then_some(Kind::Shelf)
     }
 
     /// Loads the pictures that are not there yet.
-    fn picture_files(&self) {
+    fn picture_things(&self) {
         let Some(view) = &self.views.shelf else { return };
-        let new = view.items().iter().filter(|i| i.thumb.is_none()).map(|i| (i.id, i.path.clone())).collect();
-        files::thumbs(new, (SHARP * self.ui.scale) as u32);
+        let new = view.items().iter().filter(|i| i.thumb.is_none()).map(|i| (i.id, i.what.clone())).collect();
+        things::thumbs(new, (SHARP * self.ui.scale) as u32, self.config.shelf_icons);
     }
 
     /// The card may be taller or shorter now, and the bar has another number.
@@ -93,12 +94,12 @@ impl App {
                 }
                 Ok(())
             }
-            News::Dropped(paths) => {
+            News::Dropped(all) => {
                 self.hauling = false;
                 view.near(&self.ui, false)?;
-                self.put_files(paths, false)
+                self.put(all, false)
             }
-            News::Copied(paths, cut) => self.put_files(paths, cut),
+            News::Copied(all, cut) => self.put(all, cut),
             News::Thumb(id, thumb) => view.picture(&self.ui, id, thumb),
             News::Missing(ids) => {
                 let before = view.items().len();
@@ -108,14 +109,14 @@ impl App {
         }
     }
 
-    /// Adds files and shows them for a moment.
-    fn put_files(&mut self, paths: Vec<std::path::PathBuf>, leaving: bool) -> Result<()> {
+    /// Adds these and shows them for a moment.
+    fn put(&mut self, all: Vec<Thing>, leaving: bool) -> Result<()> {
         let Some(view) = &mut self.views.shelf else { return Ok(()) };
-        if !paths.is_empty() {
-            view.change(&self.ui, |list| list.add(paths, leaving))?;
+        if !all.is_empty() {
+            view.change(&self.ui, |list| list.add(all, leaving))?;
             self.stocked = Some(Instant::now());
         }
-        self.picture_files();
+        self.picture_things();
         self.follow_shelf();
         self.alert(Kind::Shelf)?;
         if self.state.view() == View::Expanded(Kind::Shelf) {
@@ -131,12 +132,12 @@ impl App {
     pub(super) fn shelf_wanted(&mut self) -> Result<()> {
         match self.views.shelf.as_mut().and_then(Shelf::take) {
             #[cfg(windows)]
-            Some(Want::Copy(paths)) => _ = crate::catch::copy(&paths),
+            Some(Want::Copy(some)) => _ = crate::catch::copy(&some),
             #[cfg(windows)]
-            Some(Want::Open(path)) => crate::catch::open(&path),
+            Some(Want::Open(one)) => crate::catch::open(&one),
             #[cfg(windows)]
-            Some(Want::Drag(paths)) => {
-                self.dragging = crate::drag::start_files(self.windows.input, paths);
+            Some(Want::Drag(some)) => {
+                self.dragging = crate::drag::start_things(self.windows.input, some);
                 self.stocked = None;
             }
             _ => {}

@@ -33,7 +33,7 @@ pub(super) const SECTIONS: [Section; 8] = [
             (Page::Music, "Music"), (Page::Focus, "Focus"), (Page::Todo, "To-do"), (Page::Calendar, "Calendar"), (Page::Clips, "Clipboard"),
             // The other systems have no shelf yet.
             #[cfg(windows)]
-            (Page::Shelf, "Files"),
+            (Page::Shelf, "Shelf"),
         ],
     },
     Section { name: "Pet", icon: &icons::PAW, tint: (0.93, 0.36, 0.6), tabs: &[(Page::Pet, "Pet")] },

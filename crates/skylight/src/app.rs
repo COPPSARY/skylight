@@ -200,9 +200,9 @@ pub struct App {
     pressed: bool,
     /// Something is on its way into another app, so the pointer is not ours.
     dragging: bool,
-    /// Files are on their way, and the island is open for them.
+    /// Something is dragged, and the island is open for it.
     hauling: bool,
-    /// When files were put on the shelf, until they are taken out.
+    /// When something was put on the shelf, until it is taken out.
     stocked: Option<Instant>,
     /// The current press already did something, so its release must not.
     spent: bool,

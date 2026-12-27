@@ -195,6 +195,7 @@ pub enum Pick {
     ClipClear,
     Shelf,
     ShelfCopies,
+    ShelfIcons,
     BarClock,
     BarDate,
     BarAi,

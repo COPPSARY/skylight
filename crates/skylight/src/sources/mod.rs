@@ -14,6 +14,7 @@ pub mod calls;
 pub mod clips;
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub mod fastpair;
+pub mod favicon;
 pub mod github;
 pub mod levels;
 pub mod lyrics;

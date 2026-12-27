@@ -1,18 +1,19 @@
-//! Files put down for a moment. Dropped here, they can be dragged out again one
-//! by one or together, copied, pinned or taken off.
+//! Files, links and texts put down for a moment. Dropped here, they can be
+//! dragged out again one by one or together, copied, pinned or taken off.
 
-use super::parts::{icon, tinted};
+use super::parts::{color, icon, tinted};
 use super::touch::Bead;
 use super::{left, Activity, Column, Form, Pointer, EXPANDED_WIDTH as W, PILL};
 use crate::i18n::{fill, tr};
 use crate::render::icons;
 use crate::render::text::{style, Align};
 use crate::shape::Shape;
-use crate::sources::shelf::{Item, List, Thumb};
-use crate::ui::{Canvas, Layer, Ui};
-use std::path::PathBuf;
+use crate::sources::favicon;
+use crate::sources::shelf::{Item, List, Thing, Thumb};
+use crate::ui::{Canvas, Kept, Layer, Ui};
 use std::time::{Duration, Instant};
-use windows::core::Result;
+use windows::core::{Interface, Result};
+use windows::UI::Composition::*;
 
 const PAD: f32 = 20.0;
 const HEAD: f32 = 44.0;
@@ -46,12 +47,12 @@ type Area = (f32, f32, f32, f32);
 /// What the user wants done with some of them.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Want {
-    Copy(Vec<PathBuf>),
-    Drag(Vec<PathBuf>),
-    Open(PathBuf),
+    Copy(Vec<Thing>),
+    Drag(Vec<Thing>),
+    Open(Thing),
 }
 
-/// Whether files are on their way.
+/// Whether something is on its way.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Haul {
     #[default]
@@ -91,6 +92,103 @@ pub struct Shelf {
     /// The button to clear it all was pressed once, and how wide it is.
     sure: bool,
     clear: f32,
+    eraser: Eraser,
+}
+
+/// The button that clears it all. Asked once, it grows into a question.
+struct Eraser {
+    root: ContainerVisual,
+    outline: CompositionRoundedRectangleGeometry,
+    /// The pill, and what lies over it and turns it red.
+    fills: [ShapeVisual; 2],
+    /// What it says before and after the first press, with the width of each.
+    says: [(Layer, f32); 2],
+    /// What was written on them, to write it again only when that changes.
+    written: [String; 2],
+    /// Whether it is there, and whether it asks. None before it is laid out.
+    state: Option<(bool, bool)>,
+    _ink: Kept,
+}
+
+/// Room for the longest question.
+const WIDEST: f32 = 240.0;
+
+impl Eraser {
+    fn new(ui: &Ui, put: &ContainerVisual) -> Result<Self> {
+        let (root, outline) = (ui.c.CreateContainerVisual()?, ui.c.CreateRoundedRectangleGeometry()?);
+        let round = CLEAR.1 / 2.0;
+        outline.SetCornerRadius(ui.v2((round, round)))?;
+        let (ink, kept) = ui.ink_brush(0.1)?;
+        let warm = ui.c.CreateColorBrushWithColor(color(RED, 0.26))?;
+        let fill = |brush: &CompositionColorBrush| -> Result<ShapeVisual> {
+            let (body, shape) = (ui.c.CreateShapeVisual()?, ui.c.CreateSpriteShapeWithGeometry(&outline)?);
+            shape.SetFillBrush(brush)?;
+            body.SetSize(ui.v2((WIDEST, CLEAR.1)))?;
+            body.Shapes()?.Append(&shape)?;
+            root.Children()?.InsertAtTop(&body)?;
+            Ok(body)
+        };
+        let fills = [fill(&ink)?, fill(&warm)?];
+        fills[1].SetOpacity(0.0)?;
+        let label = || ui.layer((1.0, CLEAR.1), |_| Ok(()));
+        let says = [(label()?, 0.0), (label()?, 0.0)];
+        for (layer, _) in &says {
+            root.Children()?.InsertAtTop(&layer.visual)?;
+        }
+        root.SetOpacity(0.0)?;
+        put.Children()?.InsertAtTop(&root)?;
+        Ok(Self { root, outline, fills, says, written: Default::default(), state: None, _ink: kept })
+    }
+
+    /// Shows it as it should be now, with its right end at `right` of the card.
+    /// Gives its width.
+    fn set(&mut self, ui: &Ui, right: f32, there: bool, asks: bool) -> Result<f32> {
+        let look = style(12.5, 600.0, Align::Center);
+        for (i, text) in [tr("Clear all"), tr("Clear everything?")].into_iter().enumerate() {
+            if self.written[i] == text {
+                continue;
+            }
+            let wide = (ui.text.width(text, look)? + CLEAR.2 * 2.0).min(WIDEST);
+            let (layer, width) = &mut self.says[i];
+            *width = wide;
+            layer.resize(ui, (wide, CLEAR.1))?;
+            layer.redraw(ui, |c| {
+                let ink = if i == 1 { c.color((1.0, 0.45, 0.42), 1.0)? } else { c.white(0.75)? };
+                c.text.draw(c.dc, text, look, (0.0, 0.0, wide, CLEAR.1), &ink)
+            })?;
+            self.written[i] = text.into();
+            self.state = None;
+        }
+        let wide = self.says[usize::from(asks)].1;
+        self.root.SetOffset(ui.v3((right - WIDEST, CLEAR.0)))?;
+        let was = self.state.replace((there, asks));
+        if was != Some((there, asks)) {
+            let size = ui.v2((wide, CLEAR.1));
+            // It only moves while it is seen.
+            let moves = was.is_some_and(|w| w.0) && there;
+            if moves {
+                ui.spring_v2(&self.outline, "Size", size)?;
+            } else {
+                self.outline.StopAnimation(&"Size".into())?;
+                self.outline.SetSize(size)?;
+            }
+            // Its right end stays where it is.
+            let at = ui.v3((WIDEST - wide, 0.0));
+            for fill in &self.fills {
+                if moves { ui.spring_v3(fill, "Offset", at)? } else { ui.put(fill, at)? }
+            }
+            for (i, (layer, own)) in self.says.iter().enumerate() {
+                // Both keep to the middle of the pill as it grows.
+                let to = ui.v3((WIDEST - (wide + own) / 2.0, 0.0));
+                if moves { ui.spring_v3(&layer.visual, "Offset", to)? } else { ui.put(&layer.visual, to)? }
+                let on = (i == 1) == asks;
+                layer.look(ui, if on { 1.0 } else { 0.0 }, if on { 0.0 } else { 6.0 }, if on { 1.0 } else { 0.8 }, if on { 260 } else { 130 })?;
+            }
+            ui.ease(&self.fills[1], "Opacity", if asks { 1.0 } else { 0.0 }, 220)?;
+            ui.ease(&self.root, "Opacity", if there { 1.0 } else { 0.0 }, 160)?;
+        }
+        Ok(if there { wide } else { 0.0 })
+    }
 }
 
 fn lines(count: usize) -> usize {
@@ -139,11 +237,12 @@ fn short(name: &str, letters: usize) -> String {
 }
 
 pub fn count(n: usize) -> String {
-    if n == 1 { tr("1 file").into() } else { fill(tr("{} files"), &[("", &n)]) }
+    if n == 1 { tr("1 item").into() } else { fill(tr("{} items"), &[("", &n)]) }
 }
 
 impl Shelf {
     pub fn new(ui: &Ui, main: &Shape, bubble: &Shape) -> Result<Self> {
+        let card = ui.layer((W, tall(0)), |_| Ok(()))?;
         let me = Self {
             wide: W,
             list: List::default(),
@@ -151,7 +250,8 @@ impl Shelf {
             haul: Haul::None,
             from: 0,
             form: Form::Hidden,
-            card: ui.layer((W, tall(0)), |_| Ok(()))?,
+            eraser: Eraser::new(ui, &card.visual.cast()?)?,
+            card,
             pill: ui.layer((COMPACT, PILL), |_| Ok(()))?,
             bubble: ui.layer((PILL, PILL), |_| Ok(()))?,
             bead: Bead::new(ui, &main.content)?,
@@ -197,12 +297,12 @@ impl Shelf {
         self.draw(ui)
     }
 
-    /// Files are dragged somewhere, or no longer.
+    /// Something is dragged somewhere, or no longer.
     pub fn near(&mut self, ui: &Ui, on: bool) -> Result<()> {
         self.set_haul(ui, if on { Haul::Near } else { Haul::None })
     }
 
-    /// They are above the island, or left it.
+    /// It is above the island, or left it.
     pub fn above(&mut self, ui: &Ui, on: bool) -> Result<()> {
         if self.haul == Haul::None && !on {
             return Ok(());
@@ -224,13 +324,14 @@ impl Shelf {
     }
 
     pub fn unhover(&mut self, ui: &Ui) -> Result<()> {
-        if self.under.take().is_some() { self.draw(ui) } else { Ok(()) }
+        // It is not asked any more either.
+        if self.under.take().is_some() | std::mem::take(&mut self.sure) { self.draw(ui) } else { Ok(()) }
     }
 
     /// The chosen ones in their order, or all, without those that are gone.
-    fn picked(&self) -> Vec<PathBuf> {
+    fn picked(&self) -> Vec<Thing> {
         let these = |i: &&Item| !i.missing && (self.chosen.is_empty() || self.chosen.contains(&i.id));
-        self.items().iter().filter(these).map(|i| i.path.clone()).collect()
+        self.items().iter().filter(these).map(|i| i.what.clone()).collect()
     }
 
     /// The tile at this place, and where it is.
@@ -261,24 +362,17 @@ impl Shelf {
 
     fn draw_card(&mut self, ui: &Ui) -> Result<()> {
         let (n, width) = (self.items().len(), self.wide);
-        let label = if self.sure { tr("Clear everything?") } else { tr("Clear all") };
-        let look = style(12.5, 600.0, Align::Center);
         let clears = self.haul == Haul::None && self.items().iter().any(|i| !i.pinned);
-        self.clear = if clears { ui.text.width(label, look)? + CLEAR.2 * 2.0 } else { 0.0 };
+        self.clear = self.eraser.set(ui, width - PAD, clears, self.sure)?;
         let title = style(14.0, 650.0, Align::Left);
-        let named = ui.text.width(tr("File shelf"), title)?;
+        let named = ui.text.width(tr("Shelf"), title)?;
         self.card.resize(ui, (width, tall(n)))?;
         self.card.redraw(ui, |c| {
-            c.text.draw(c.dc, tr("File shelf"), title, (PAD + 2.0, 14.0, 160.0, 20.0), &c.white(0.95)?)?;
+            c.text.draw(c.dc, tr("Shelf"), title, (PAD + 2.0, 14.0, 160.0, 20.0), &c.white(0.95)?)?;
             if n > 0 {
                 let chosen = self.chosen.len();
                 let said = if chosen > 0 { fill(tr("{} chosen"), &[("", &chosen)]) } else { count(n) };
                 c.text.draw(c.dc, &said, style(12.5, 520.0, Align::Left), (PAD + 12.0 + named, 14.5, 130.0, 20.0), &c.white(0.5)?)?;
-            }
-            if self.clear > 0.0 {
-                let area = (width - PAD - self.clear, CLEAR.0, self.clear, CLEAR.1);
-                c.pill(area, &c.white(0.1)?);
-                c.text.draw(c.dc, label, look, area, &if self.sure { c.color(RED, 1.0)? } else { c.white(0.75)? })?;
             }
             if n == 0 {
                 return self.draw_zone(c, (PAD, HEAD, width - PAD * 2.0, ZONE));
@@ -295,7 +389,7 @@ impl Shelf {
         })
     }
 
-    /// The place that asks for files, and lights up below them.
+    /// The place that asks for things, and lights up below them.
     fn draw_zone(&self, c: &Canvas, area: Area) -> Result<()> {
         let (x, y, w, h) = area;
         let lit = self.haul == Haul::Above;
@@ -304,9 +398,9 @@ impl Shelf {
         let line = (x + 0.75, y + 0.75, w - 1.5, h - 1.5);
         c.frame(line, round, 1.5, &if self.haul == Haul::None { c.white(0.12)? } else { c.color(BLUE, if lit { 1.0 } else { 0.55 })? });
         let said = match self.haul {
-            Haul::None => tr("Drag files onto the island, or copy them"),
-            Haul::Near => tr("Drop them here"),
-            Haul::Above => tr("Let go to put them here"),
+            Haul::None => tr("Drag files, links or pictures onto the island"),
+            Haul::Near => tr("Drop here"),
+            Haul::Above => tr("Let go to keep it here"),
         };
         let ink = if self.haul == Haul::None { c.white(0.55)? } else { c.white(0.95)? };
         if h <= BUTTON {
@@ -330,9 +424,13 @@ impl Shelf {
             c.card(back, 14.0, &c.white(0.09)?);
         }
         let middle = (x + w / 2.0, y + 38.0);
-        match &item.thumb {
-            Some((pixels, side)) => ui.gpu.rounded(c.dc, pixels, *side, middle, THUMB, 9.0)?,
-            None => icon(c, &icons::TEXT, middle, 30.0, 0.4)?,
+        match &item.what {
+            Thing::File(_) => match &item.thumb {
+                Some((pixels, side)) => ui.gpu.rounded(c.dc, pixels, *side, middle, THUMB, 9.0)?,
+                None => icon(c, &icons::TEXT, middle, 30.0, 0.4)?,
+            },
+            Thing::Link { url, .. } => draw_link(ui, c, url, item.thumb.as_ref(), middle)?,
+            Thing::Text(text) => draw_note(c, text, middle)?,
         }
         if item.missing {
             let mark = (middle.0 - 28.0, middle.1 - 9.0, 56.0, 18.0);
@@ -340,9 +438,10 @@ impl Shelf {
             c.text.draw(c.dc, tr("Missing"), style(10.5, 650.0, Align::Center), mark, &c.color(WHITE, 1.0)?)?;
         }
         let ink = c.white(if item.missing { 0.4 } else { 0.85 })?;
-        let (look, name) = (style(11.0, 520.0, Align::Center), item.name());
+        let (look, name) = (style(11.0, 520.0, Align::Center), item.what.name());
         let mut said = name.clone();
-        for letters in LETTERS.rev() {
+        // Only the end of a file's name says something. The rest is cut there.
+        for letters in LETTERS.rev().filter(|_| item.what.path().is_some()) {
             said = short(&name, letters);
             if ui.text.width(&said, look)? <= w - 6.0 {
                 break;
@@ -406,6 +505,9 @@ impl Shelf {
             }
             return Ok(true);
         }
+        if sure {
+            self.draw(ui)?;
+        }
         if n == 0 {
             return Ok(false);
         }
@@ -428,7 +530,7 @@ impl Shelf {
             // Beside the tiles nothing stays chosen.
             let some = !self.chosen.is_empty();
             self.chosen.clear();
-            if some || sure {
+            if some {
                 self.draw(ui)?;
             }
             return Ok(some);
@@ -450,7 +552,7 @@ impl Shelf {
         let some = match on {
             // One that is not chosen goes alone.
             On::Tile(id) if !self.chosen.contains(&id) => {
-                self.list.get(id).filter(|i| !i.missing).map(|i| i.path.clone()).into_iter().collect()
+                self.list.get(id).filter(|i| !i.missing).map(|i| i.what.clone()).into_iter().collect()
             }
             _ => self.picked(),
         };
@@ -462,7 +564,13 @@ impl Shelf {
         let again = self.tapped.take().is_some_and(|(last, at)| last == id && at.elapsed() < TWICE);
         if again {
             self.chosen.retain(|c| *c != id);
-            self.want = self.list.get(id).filter(|i| !i.missing).map(|i| Want::Open(i.path.clone()));
+            self.want = self.list.get(id).filter(|i| !i.missing).map(|i| match &i.what {
+                // There is nothing to open.
+                Thing::Text(_) => Want::Copy(vec![i.what.clone()]),
+                what => Want::Open(what.clone()),
+            });
+            self.copied = matches!(self.want, Some(Want::Copy(_)));
+            return self.draw(ui);
         } else {
             self.tapped = Some((id, Instant::now()));
             match self.chosen.iter().position(|c| *c == id) {
@@ -475,8 +583,58 @@ impl Shelf {
     }
 }
 
+/// The square behind what is no picture of its own.
+fn back((x, y): (f32, f32)) -> Area {
+    (x - THUMB / 2.0, y - THUMB / 2.0, THUMB, THUMB)
+}
+
+/// A colour for a website without an icon, always the same one.
+fn tint(host: &str) -> (f32, f32, f32) {
+    const ALL: [(f32, f32, f32); 6] =
+        [(0.25, 0.52, 0.96), (0.6, 0.4, 0.92), (0.9, 0.36, 0.52), (0.93, 0.52, 0.2), (0.16, 0.65, 0.45), (0.12, 0.6, 0.72)];
+    ALL[host.bytes().fold(7usize, |sum, b| sum.wrapping_mul(31).wrapping_add(b.into())) % ALL.len()]
+}
+
+/// Whether an icon fills its square, like those made for a home screen.
+fn fills((pixels, side): &Thumb) -> bool {
+    let at = |x: u32, y: u32| pixels.get(((y * side + x) * 4 + 3) as usize).is_some_and(|a| *a > 250);
+    *side >= 48 && [at(0, 0), at(side - 1, 0), at(0, side - 1), at(side - 1, side - 1)].into_iter().all(|solid| solid)
+}
+
+/// The icon of a website, or its first letter, and a sign that it is a link.
+fn draw_link(ui: &Ui, c: &Canvas, url: &str, thumb: Option<&Thumb>, middle: (f32, f32)) -> Result<()> {
+    match thumb {
+        Some(icon) if fills(icon) => ui.gpu.rounded(c.dc, &icon.0, icon.1, middle, THUMB, 11.0)?,
+        Some((pixels, side)) => {
+            c.card(back(middle), 11.0, &c.color((0.97, 0.97, 0.98), 1.0)?);
+            ui.gpu.rounded(c.dc, pixels, *side, middle, 30.0, 4.0)?;
+        }
+        None => {
+            let host = favicon::host(url).unwrap_or(url);
+            let host = host.strip_prefix("www.").unwrap_or(host);
+            c.card(back(middle), 11.0, &c.color(tint(host), 1.0)?);
+            let first: String = host.chars().take(1).flat_map(char::to_uppercase).collect();
+            c.text.draw(c.dc, &first, style(23.0, 700.0, Align::Center), (middle.0 - 24.0, middle.1 - 15.0, 48.0, 30.0), &c.color(WHITE, 1.0)?)?;
+        }
+    }
+    let sign = (middle.0 + 20.0, middle.1 + 20.0);
+    c.disc(sign, 8.5, &c.color((0.16, 0.16, 0.18), 1.0)?);
+    tinted(c, &icons::LINK, sign, 11.0, WHITE, 0.95)
+}
+
+/// A small note with the start of a text on it.
+fn draw_note(c: &Canvas, text: &str, middle: (f32, f32)) -> Result<()> {
+    let area = back(middle);
+    c.card(area, 9.0, &c.color((1.0, 0.95, 0.74), 1.0)?);
+    let start: String = text.trim().chars().take(140).collect();
+    let inside = (area.0 + 5.0, area.1 + 4.0, area.2 - 9.0, area.3 - 8.0);
+    c.text.wrap(c.dc, &start, style(7.0, 520.0, Align::Left), inside, &c.color((0.25, 0.2, 0.08), 1.0)?)
+}
+
 impl Activity for Shelf {
     fn repaint(&mut self, ui: &Ui) -> Result<()> {
+        // The ink may be another one.
+        self.eraser.written = Default::default();
         self.draw(ui)
     }
 
@@ -607,8 +765,8 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    fn path(name: &str) -> PathBuf {
-        PathBuf::from("/shelf").join(name)
+    fn path(name: &str) -> Thing {
+        Thing::File(std::path::Path::new("/shelf").join(name))
     }
 
     #[cfg(target_os = "linux")]
@@ -664,6 +822,19 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn a_link_opens_and_a_text_is_copied() {
+        let (ui, _main, mut card) = open(&[]);
+        let (link, text) = (Thing::link("https://example.com/a", "").unwrap(), Thing::Text("some words".into()));
+        card.change(&ui, |list| list.add(vec![link.clone(), text.clone()], false)).unwrap();
+        for (at, want) in [(0, Want::Open(link)), (1, Want::Copy(vec![text]))] {
+            press(&mut card, &ui, middle(at), middle(at));
+            press(&mut card, &ui, middle(at), middle(at));
+            assert_eq!(card.take(), Some(want));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn clearing_takes_two_presses_and_leaves_what_is_pinned() {
         let (ui, _main, mut card) = open(&["a", "b", "c"]);
         let [pin, _] = corners(tile(1, W));
@@ -675,7 +846,7 @@ mod tests {
         press(&mut card, &ui, clear, clear);
         assert_eq!(card.items().len(), 2);
         press(&mut card, &ui, clear, clear);
-        assert_eq!(card.items().iter().map(|i| i.path.clone()).collect::<Vec<_>>(), [path("b")]);
+        assert_eq!(card.items().iter().map(|i| i.what.clone()).collect::<Vec<_>>(), [path("b")]);
         assert_eq!(card.take(), None);
     }
 }

@@ -1,8 +1,10 @@
-//! Notices files that are dragged or copied anywhere, and takes those that are
-//! dropped on the island.
+//! Notices files and links that are dragged anywhere, and files that are copied,
+//! and takes what is dropped on the island.
 
+use crate::drag::{file, set};
 use crate::sources::clips::os::{block, free, named, read};
-use crate::sources::shelf::News;
+use crate::sources::shelf::{News, Thing, LONG};
+use crate::sources::favicon;
 use crate::sources::{post, Event};
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -28,8 +30,9 @@ const PATIENCE: Duration = Duration::from_millis(600);
 /// Timers of the probe.
 const FOLLOW: usize = 1;
 const COPIED: usize = 2;
-/// The clipboard's number for a list of files.
+/// The clipboard's numbers for a list of files, and for text.
 const FILES: u32 = 15;
+const TEXT: u32 = 13;
 
 #[link(name = "user32")]
 unsafe extern "system" {
@@ -41,8 +44,8 @@ unsafe extern "system" {
 #[derive(Clone, Copy)]
 struct Haul {
     since: Instant,
-    /// Whether it is files, once that is known.
-    files: Option<bool>,
+    /// Whether the island opens for it, once that is known.
+    wanted: Option<bool>,
 }
 
 struct Net {
@@ -138,7 +141,7 @@ unsafe extern "system" fn captured(_: HWINEVENTHOOK, what: u32, window: HWND, _:
         return over();
     }
     if let Some(probe) = probe().filter(|_| !BUSY.get() && HAUL.get().is_none()) {
-        HAUL.set(Some(Haul { since: Instant::now(), files: None }));
+        HAUL.set(Some(Haul { since: Instant::now(), wanted: None }));
         follow(probe);
         unsafe { SetTimer(Some(probe), FOLLOW, 15, None) };
     }
@@ -151,17 +154,18 @@ fn over() {
         let _ = unsafe { KillTimer(Some(probe), FOLLOW) };
     }
     hide();
-    if haul.files == Some(true) {
+    if haul.wanted == Some(true) {
         post(Event::Shelf(News::Over));
     }
 }
 
 /// It is known now what is dragged.
-fn learned(files: bool) {
+fn learned(wanted: bool) {
     hide();
-    let Some(haul) = HAUL.get().filter(|h| h.files.is_none()) else { return };
-    HAUL.set(Some(Haul { files: Some(files), ..haul }));
-    if files {
+    // A text is not wanted at first, but it is once it is above the island.
+    let Some(haul) = HAUL.get().filter(|h| h.wanted.is_none() || (wanted && h.wanted == Some(false))) else { return };
+    HAUL.set(Some(Haul { wanted: Some(wanted), ..haul }));
+    if wanted {
         post(Event::Shelf(News::Near));
     }
 }
@@ -169,7 +173,7 @@ fn learned(files: bool) {
 fn tick(probe: HWND) {
     let down = [VK_LBUTTON, VK_RBUTTON].into_iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0);
     let Some(haul) = HAUL.get().filter(|_| down) else { return over() };
-    match haul.files {
+    match haul.wanted {
         None if haul.since.elapsed() > PATIENCE => learned(false),
         None => follow(probe),
         Some(_) => {}
@@ -184,7 +188,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         (WM_TIMER, COPIED) => {
             let _ = unsafe { KillTimer(Some(h), COPIED) };
             if let Some((paths, cut)) = copied() {
-                post(Event::Shelf(News::Copied(paths, cut)));
+                post(Event::Shelf(News::Copied(paths.into_iter().map(Thing::File).collect(), cut)));
             }
         }
         _ => return unsafe { DefWindowProcW(h, m, w, l) },
@@ -202,7 +206,9 @@ fn kind(format: u32, index: i32, tymed: u32) -> FORMATETC {
 }
 
 fn has(data: &IDataObject, format: u32) -> bool {
-    unsafe { data.QueryGetData(&kind(format, -1, MEMORY)) }.is_ok()
+    // S_FALSE is a no as well.
+    let answer = unsafe { data.QueryGetData(&kind(format, -1, MEMORY)) };
+    answer == S_OK
 }
 
 /// Files that are not on the disk yet, such as a picture from a browser.
@@ -210,8 +216,63 @@ fn promised() -> u32 {
     named(w!("FileGroupDescriptorW"))
 }
 
-fn has_files(data: &IDataObject) -> bool {
-    has(data, FILES) || has(data, promised())
+/// What kind of thing is offered.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Files,
+    /// Files that are not on the disk yet.
+    Promised,
+    Link,
+    Text,
+}
+
+fn kind_of(data: &IDataObject) -> Option<Kind> {
+    if has(data, FILES) {
+        return Some(Kind::Files);
+    }
+    // A browser offers a link as a file that leads there too.
+    let names = names(data);
+    if names.iter().any(|n| !n.to_lowercase().ends_with(".url")) {
+        return Some(Kind::Promised);
+    }
+    if link(data).is_some() {
+        return Some(Kind::Link);
+    }
+    if !names.is_empty() { Some(Kind::Promised) } else { has(data, TEXT).then_some(Kind::Text) }
+}
+
+/// Text as Windows has it, up to the zero that ends it.
+fn wide(bytes: &[u8]) -> String {
+    let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).take_while(|u| *u != 0).collect();
+    String::from_utf16_lossy(&units)
+}
+
+fn text(data: &IDataObject, format: u32) -> Option<String> {
+    has(data, format).then(|| bytes(data, format, -1)).flatten().map(|b| wide(&b))
+}
+
+fn link(data: &IDataObject) -> Option<Thing> {
+    // The address, and on the next line what it is called.
+    let both = text(data, named(w!("text/x-moz-url"))).unwrap_or_default();
+    let mut lines = both.lines();
+    let (first, second) = (lines.next().unwrap_or_default(), lines.next().unwrap_or_default());
+    let url = text(data, named(w!("UniformResourceLocatorW"))).or_else(|| (!first.is_empty()).then(|| first.into())).or_else(|| text(data, TEXT))?;
+    let title = if second.trim().is_empty() { names(data).first().and_then(|n| Some(n.get(..n.len().checked_sub(4)?)?.to_string())).unwrap_or_default() } else { second.into() };
+    Thing::link(&url, &title)
+}
+
+/// Everything that is offered.
+fn take(data: &IDataObject) -> Option<Vec<Thing>> {
+    let files = |paths: Vec<PathBuf>| paths.into_iter().map(Thing::File).collect();
+    match kind_of(data)? {
+        Kind::Files => paths(data).map(files),
+        Kind::Promised => receive(data).map(files),
+        Kind::Link => link(data).map(|l| vec![l]),
+        Kind::Text => {
+            let text: String = text(data, TEXT)?.chars().take(LONG).collect();
+            (!text.trim().is_empty()).then(|| vec![Thing::Text(text)])
+        }
+    }
 }
 
 /// Marks what the island put on the clipboard itself.
@@ -296,15 +357,23 @@ fn safe(name: &str) -> String {
     if clean.is_empty() { "File".into() } else { clean.chars().take(150).collect() }
 }
 
+/// Size of one entry in a list of promised files.
+const EACH: usize = 592;
+
+/// What the promised files are called.
+fn names(data: &IDataObject) -> Vec<String> {
+    let list = if has(data, promised()) { bytes(data, promised(), -1).unwrap_or_default() } else { vec![] };
+    let count = list.first_chunk().map_or(0, |n| u32::from_le_bytes(*n) as usize);
+    let entries = list.get(4..).unwrap_or_default().chunks_exact(EACH).take(count);
+    entries.map(|e| wide(&e[72..])).collect()
+}
+
 fn receive(data: &IDataObject) -> Option<Vec<PathBuf>> {
-    /// Size of one entry in the list, and what of it says that it is a folder.
-    const EACH: usize = 592;
+    /// What says that an entry is a folder.
     const FOLDER: u32 = 0x10;
     let list = bytes(data, promised(), -1)?;
     let long = |at: usize| Some(u32::from_le_bytes(list.get(at..at + 4)?.try_into().ok()?));
-    // A folder for each time, so the names can stay as they are.
-    let folder = received().join(SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_millis().to_string());
-    std::fs::create_dir_all(&folder).ok()?;
+    let folder = room()?;
     let mut saved = vec![];
     for i in 0..(long(0)? as usize).min((list.len() - 4) / EACH) {
         let at = 4 + i * EACH;
@@ -312,27 +381,87 @@ fn receive(data: &IDataObject) -> Option<Vec<PathBuf>> {
         if flags & FD_ATTRIBUTES.0 as u32 != 0 && about & FOLDER != 0 {
             continue;
         }
-        let units = list[at + 72..at + EACH].as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).take_while(|u| *u != 0);
-        let name = safe(&String::from_utf16_lossy(&units.collect::<Vec<_>>()));
+        let name = safe(&wide(&list[at + 72..at + EACH]));
         let Some(mut all) = bytes(data, named(w!("FileContents")), i as i32) else { continue };
         // Memory comes in blocks, so its end may not be part of the file.
         if flags & FD_FILESIZE.0 as u32 != 0 && long(at + 64)? == 0 {
             all.truncate(long(at + 68)? as usize);
         }
-        let mut path = folder.join(&name);
-        let mut turn = 2;
-        while path.exists() {
-            path = folder.join(format!("{turn} {name}"));
-            turn += 1;
-        }
-        if std::fs::File::create_new(&path).and_then(|mut f| f.write_all(&all)).is_ok() {
-            saved.push(path);
-        }
+        saved.extend(put(&folder, &name, &all));
     }
     (!saved.is_empty()).then_some(saved)
 }
 
+/// A new folder for each time, so that names can stay as they are.
+fn room() -> Option<PathBuf> {
+    let folder = received().join(SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_nanos().to_string());
+    std::fs::create_dir_all(&folder).ok()?;
+    Some(folder)
+}
+
+/// Writes a new file, and never over another one.
+fn put(folder: &Path, name: &str, bytes: &[u8]) -> Option<PathBuf> {
+    let mut path = folder.join(name);
+    let mut turn = 2;
+    while path.exists() {
+        path = folder.join(format!("{turn} {name}"));
+        turn += 1;
+    }
+    std::fs::File::create_new(&path).and_then(|mut f| f.write_all(bytes)).ok()?;
+    Some(path)
+}
+
 // Handing files out.
+
+/// A link or a text as a file: what it is called, and what is in it.
+fn as_file(what: &Thing) -> Option<(String, Vec<u8>)> {
+    let name = |end: &str| {
+        let short: String = safe(&what.name().replace(['/', '\\'], "-")).chars().take(80).collect();
+        format!("{}{end}", short.trim_end())
+    };
+    match what {
+        Thing::File(_) => None,
+        Thing::Link { url, .. } => Some((name(".url"), format!("[InternetShortcut]\r\nURL={url}\r\n").into_bytes())),
+        Thing::Text(text) => Some((name(".txt"), text.clone().into_bytes())),
+    }
+}
+
+/// All of these in every way another app may want them.
+pub fn offer(things: &[Thing]) -> Result<IDataObject> {
+    let files: Vec<PathBuf> = things.iter().filter_map(|t| t.path().map(Into::into)).collect();
+    if files.len() == things.len() {
+        return object(&files);
+    }
+    if !files.is_empty() {
+        // Together with files, the rest are files as well.
+        let folder = room().ok_or_else(|| Error::from(ERROR_WRITE_FAULT))?;
+        let all: Vec<PathBuf> = things.iter().filter_map(|t| match (t.path(), as_file(t)) {
+            (Some(path), _) => Some(path.into()),
+            (None, file) => file.and_then(|(name, bytes)| put(&folder, &name, &bytes)),
+        }).collect();
+        return object(&all);
+    }
+    let data: IDataObject = unsafe { SHCreateDataObject(None, None, None::<&IDataObject>)? };
+    let flat = |text: &str| -> Vec<u8> { text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect() };
+    let text = things.iter().map(Thing::text).collect::<Vec<_>>().join("\r\n");
+    set(&data, TEXT, -1, &flat(&text))?;
+    if let [Thing::Link { url, title }] = things {
+        set(&data, named(w!("UniformResourceLocatorW")), -1, &flat(url))?;
+        let title = if title.is_empty() { favicon::host(url).unwrap_or(url) } else { title };
+        set(&data, named(w!("text/x-moz-url")), -1, &flat(&format!("{url}\n{title}")))?;
+    }
+    // On a folder, a link becomes a file that leads there.
+    let shortcuts: Vec<(String, Vec<u8>)> = things.iter().filter(|t| matches!(t, Thing::Link { .. })).filter_map(as_file).collect();
+    if shortcuts.len() == things.len() {
+        let mut list = (shortcuts.len() as u32).to_le_bytes().to_vec();
+        for (i, (name, bytes)) in shortcuts.iter().enumerate() {
+            list.extend_from_slice(&file(name, bytes.len() as u32)[4..]);
+            set(&data, named(w!("FileContents")), i as i32, bytes)?;
+        }
+        set(&data, promised(), -1, &list)?;
+    }
+    Ok(data)
+}
 
 /// These files as Explorer itself would offer them, wherever each one is.
 pub fn object(paths: &[PathBuf]) -> Result<IDataObject> {
@@ -352,8 +481,8 @@ pub fn object(paths: &[PathBuf]) -> Result<IDataObject> {
 }
 
 /// Copies them, for Ctrl+V in another app.
-pub fn copy(paths: &[PathBuf]) -> Result<()> {
-    let data = object(paths)?;
+pub fn copy(things: &[Thing]) -> Result<()> {
+    let data = offer(things)?;
     for (format, value) in [(mine(), 1), (effect_format(), DROPEFFECT_COPY.0)] {
         let block = block(&u32::to_le_bytes(value));
         let medium = STGMEDIUM { tymed: MEMORY, u: STGMEDIUM_0 { hGlobal: block }, pUnkForRelease: Default::default() };
@@ -366,9 +495,13 @@ pub fn copy(paths: &[PathBuf]) -> Result<()> {
     }
 }
 
-/// Opens a file with the app that is for it.
-pub fn open(path: &Path) {
-    unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(path), None, None, SW_SHOWNORMAL) };
+/// Opens a file with the app that is for it, and a link in the browser.
+pub fn open(what: &Thing) {
+    match what {
+        Thing::File(path) => _ = unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(path.as_path()), None, None, SW_SHOWNORMAL) },
+        Thing::Link { url, .. } => crate::launch::web(url),
+        Thing::Text(_) => {}
+    }
 }
 
 // The target.
@@ -415,13 +548,14 @@ fn paint(tell: impl FnOnce(&IDropTargetHelper) -> Result<()>) {
 impl IDropTarget_Impl for Target_Impl {
     fn DragEnter(&self, data: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, at: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
         let data = data.ok()?;
-        let files = has_files(data);
+        let kind = kind_of(data);
         if self.probe {
             answer(effect, false);
-            learned(files);
+            // A text is dragged too often within one app to open for it.
+            learned(kind.is_some_and(|k| k != Kind::Text));
             return Ok(());
         }
-        let good = files && !BUSY.get();
+        let good = kind.is_some() && !BUSY.get();
         GOOD.set(good);
         let effect = answer(effect, good);
         if good {
@@ -459,8 +593,7 @@ impl IDropTarget_Impl for Target_Impl {
         }
         paint(|p| unsafe { p.Drop(data, &POINT { x: at.x, y: at.y }, effect) });
         if good {
-            let found = paths(data).or_else(|| receive(data)).unwrap_or_default();
-            post(Event::Shelf(News::Dropped(found)));
+            post(Event::Shelf(News::Dropped(take(data).unwrap_or_default())));
         }
         post(Event::Shelf(News::Above(false)));
         Ok(())
@@ -488,12 +621,48 @@ mod tests {
         // From two folders at once.
         let all = [root.join("win.ini"), root.join("System32\\drivers\\etc\\hosts")];
         let data = object(&all).unwrap();
-        assert!(has_files(&data) && has(&data, named(w!("Shell IDList Array"))));
+        assert!(kind_of(&data) == Some(Kind::Files) && has(&data, named(w!("Shell IDList Array"))));
         // Windows may write its own folder in another case.
         let small = |all: &[PathBuf]| all.iter().map(|p| p.to_string_lossy().to_lowercase()).collect::<Vec<_>>();
         assert_eq!(small(&paths(&data).unwrap()), small(&all));
         assert!(object(&[root.join("not there at all")]).is_err());
     }
+    #[test]
+    fn a_link_goes_out_and_comes_back_the_same() {
+        let _ = unsafe { OleInitialize(None) };
+        let link = Thing::link("https://example.com/a?b=c", "A page: part 1/2").unwrap();
+        let data = offer(&[link.clone()]).unwrap();
+        assert_eq!((kind_of(&data), take(&data)), (Some(Kind::Link), Some(vec![link.clone()])));
+        assert_eq!(text(&data, TEXT).unwrap(), "https://example.com/a?b=c");
+        assert_eq!(names(&data), ["A page_ part 1-2.url"]);
+        let inside = bytes(&data, named(w!("FileContents")), 0).unwrap();
+        assert!(String::from_utf8_lossy(&inside).contains("URL=https://example.com/a?b=c\r\n"));
+        // An address that is only text is a link too, and other text is not.
+        let plain = offer(&[Thing::Text("https://example.com/x".into())]).unwrap();
+        assert_eq!(take(&plain), Some(vec![Thing::link("https://example.com/x", "").unwrap()]));
+        let words = offer(&[Thing::Text("two\r\nlines".into())]).unwrap();
+        assert_eq!((kind_of(&words), take(&words)), (Some(Kind::Text), Some(vec![Thing::Text("two\r\nlines".into())])));
+    }
+
+    #[test]
+    fn several_things_go_out_together() {
+        let _ = unsafe { OleInitialize(None) };
+        let (a, b) = (Thing::link("https://a.com/", "Same").unwrap(), Thing::link("https://b.com/", "Same").unwrap());
+        let data = offer(&[a.clone(), b]).unwrap();
+        assert_eq!(text(&data, TEXT).unwrap(), "https://a.com/\r\nhttps://b.com/");
+        assert_eq!(names(&data).len(), 2);
+        let second = bytes(&data, named(w!("FileContents")), 1).unwrap();
+        assert!(String::from_utf8_lossy(&second).contains("URL=https://b.com/"));
+        // With a file among them, all are files.
+        let root = PathBuf::from(std::env::var_os("WINDIR").unwrap());
+        let data = offer(&[Thing::File(root.join("win.ini")), a, Thing::Text("words".into())]).unwrap();
+        let all = paths(&data).unwrap();
+        let ends: Vec<String> = all.iter().map(|p| p.file_name().unwrap().to_string_lossy().to_lowercase()).collect();
+        assert_eq!(ends, ["win.ini", "same.url", "words.txt"]);
+        assert_eq!(std::fs::read_to_string(&all[2]).unwrap(), "words");
+        std::fs::remove_dir_all(all[1].parent().unwrap()).unwrap();
+    }
+
     /// Drops it on a folder the way Explorer does, and says what came of it.
     fn drop_on(folder: &Path, data: &IDataObject, allowed: DROPEFFECT, keys: MODIFIERKEYS_FLAGS) -> DROPEFFECT {
         unsafe {

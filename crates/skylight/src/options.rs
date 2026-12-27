@@ -659,12 +659,13 @@ impl App {
                 items.push(Item::Hint(tr("The rest is only in memory, and gone when Skylight closes. What a password manager marks as secret is left out. Nothing is sent anywhere").into()));
             }
             Page::Shelf => {
-                let card = switch(tr("File shelf"), c.shelf, Pick::Shelf);
-                items.push(Item::Row(card.note(tr("The island opens when you drag files. Drop them on it, and drag them out where you need them").into())));
+                let card = switch(tr("Open when I drag files or links"), c.shelf, Pick::Shelf);
+                items.push(Item::Row(card.note(tr("Drop them on the island, and drag them out where you need them").into())));
                 if c.shelf {
-                    items.push(on(tr("Copied files too"), c.shelf_copies, Pick::ShelfCopies, tr("Whenever you copy or cut files in another app")));
+                    items.push(on(tr("Keep files that I copy too"), c.shelf_copies, Pick::ShelfCopies, tr("Whenever you copy or cut files in another app")));
+                    items.push(on(tr("Show icons of websites"), c.shelf_icons, Pick::ShelfIcons, tr("Asks the website of a link for its icon. It is told nothing else")));
                 }
-                items.push(Item::Hint(tr("Files stay where they are, and taking one off never deletes it. The list is gone when Skylight closes").into()));
+                items.push(Item::Hint(tr("Files stay where they are, and are only ever copied. All of it is forgotten when Skylight closes").into()));
             }
             Page::Plugins => {
                 let plain = |label: &str, note: &str| Item::Row(Row { label: label.into(), note: note.into(), end: End::Nothing, pick: None });
@@ -1418,6 +1419,7 @@ impl App {
             Pick::ClipClear => self.clear_clips()?,
             Pick::Shelf => c.shelf ^= true,
             Pick::ShelfCopies => c.shelf_copies ^= true,
+            Pick::ShelfIcons => c.shelf_icons ^= true,
             Pick::BarClock => c.bar_clock ^= true,
             Pick::BarDate => c.bar_date ^= true,
             Pick::BarAi => {
@@ -1731,7 +1733,7 @@ impl App {
             self.state.set_ready(Kind::Calendar, now.calendar_card);
             self.state.set_live(Kind::Calendar, false);
         }
-        if (now.shelf, now.shelf_copies) != (before.shelf, before.shelf_copies) {
+        if (now.shelf, now.shelf_copies, now.shelf_icons) != (before.shelf, before.shelf_copies, before.shelf_icons) {
             self.keep_shelf()?;
         }
         if !now.clip_save && before.clip_save {

@@ -24,7 +24,7 @@ pub enum Kind {
     Clips,
     /// Memory in use.
     Memory,
-    /// Files put down for a moment.
+    /// Files, links and texts put down for a moment.
     Shelf,
     /// Cards of plugins.
     Plugin,

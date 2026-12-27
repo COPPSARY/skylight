@@ -3,10 +3,10 @@
 use crate::i18n::tr;
 use crate::sources::clips::os::{block, formats, free, named};
 use crate::sources::clips::What;
+use crate::sources::shelf::Thing;
 use crate::sources::{post, Event};
 use std::cell::RefCell;
 use std::ffi::c_void;
-use std::path::PathBuf;
 use windows::core::{w, Interface, Result};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{IDataObject, FORMATETC, STGMEDIUM, STGMEDIUM_0};
@@ -35,7 +35,7 @@ unsafe extern "system" {
 /// What is dragged.
 enum Load {
     What(What),
-    Files(Vec<PathBuf>),
+    Things(Vec<Thing>),
 }
 
 thread_local!(static LOAD: RefCell<Option<Load>> = const { RefCell::new(None) });
@@ -46,9 +46,9 @@ pub fn start(window: HWND, what: &What) -> bool {
     begin(window, Load::What(what.clone()))
 }
 
-/// The same for files.
-pub fn start_files(window: HWND, files: Vec<PathBuf>) -> bool {
-    begin(window, Load::Files(files))
+/// The same for what is on the shelf.
+pub fn start_things(window: HWND, things: Vec<Thing>) -> bool {
+    begin(window, Load::Things(things))
 }
 
 fn begin(window: HWND, load: Load) -> bool {
@@ -64,7 +64,7 @@ pub fn run(window: HWND) {
             let ready = OleInitialize(std::ptr::null_mut()) >= 0;
             let data = match &load {
                 Load::What(what) => object(what),
-                Load::Files(files) => crate::catch::object(files),
+                Load::Things(things) => crate::catch::offer(things),
             };
             if let Ok(data) = data {
                 let _ = ReleaseCapture();
@@ -110,7 +110,7 @@ fn kind(format: u32, index: i32) -> FORMATETC {
     FORMATETC { cfFormat: format as u16, ptd: std::ptr::null_mut(), dwAspect: CONTENT, lindex: index, tymed: MEMORY }
 }
 
-fn set(object: &IDataObject, format: u32, index: i32, bytes: &[u8]) -> Result<()> {
+pub fn set(object: &IDataObject, format: u32, index: i32, bytes: &[u8]) -> Result<()> {
     let block = block(bytes);
     if block.0.is_null() {
         return Err(windows::Win32::Foundation::E_OUTOFMEMORY.into());
@@ -122,7 +122,7 @@ fn set(object: &IDataObject, format: u32, index: i32, bytes: &[u8]) -> Result<()
 }
 
 /// A list of one file, as FILEGROUPDESCRIPTORW has it.
-fn file(name: &str, size: u32) -> Vec<u8> {
+pub fn file(name: &str, size: u32) -> Vec<u8> {
     const UNICODE: u32 = 0x8000_0000;
     const HAS_SIZE: u32 = 0x40;
     let mut all = vec![0; 4 + 592];

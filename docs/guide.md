@@ -14,7 +14,7 @@
 - [Focus timer](#focus-timer)
 - [To-do](#to-do)
 - [Clipboard](#clipboard)
-- [File shelf](#file-shelf)
+- [Shelf](#shelf)
 - [Your own things on the bar](#your-own-things-on-the-bar)
 - [Builds and tests](#builds-and-tests)
 - [Shortcuts](#shortcuts)
@@ -284,32 +284,36 @@ The list is in memory only and gone when Skylight closes. To keep what is pinned
 then in the folder `clipboard`, beside the settings, and not encrypted, so do not pin a password. Turning it off deletes
 them. Turning only the card off, or removing Skylight without its settings, does not.
 
-## File shelf
+## Shelf
 
-A place to put files down for a moment, on Windows for now. Drag files anywhere and the island opens. Drop them on it, go to
-where you need them, and drag them out again.
+A place to put things down for a moment, on Windows for now. Drag files or a link anywhere and the island opens. Drop them on it,
+go to where you need them, and drag them out again.
 
 | Do this | To |
 |---|---|
-| Drag files onto the island | Put them on the shelf |
-| Drag one out | Copy it to a folder, or put it in another app |
+| Drag files, a link or a picture onto the island | Put them on the shelf |
+| Drag one out | Put it in another app. On a folder, a file is copied and a link becomes a shortcut |
 | Click some of them | Choose them, to drag or copy only those |
 | Drag **Drag all** | Take out all, or those you chose |
 | Click **Copy** | Copy them, to paste with Ctrl+V |
-| Click one twice | Open it |
+| Click one twice | Open it. A text is copied |
 | Point at one, and click its pin | Keep it when the rest is cleared |
 | Point at one, and click its cross | Take it off |
 | Click **Clear all**, twice | Take off all that are not pinned |
 
-While there are files on it, a tray with their number is beside the bar. For two minutes after you dropped some, the island
+A text that you selected goes on it too, once the island is there to drop it on. It does not open for one by itself.
+
+While there is something on it, a tray with the number is beside the bar. For two minutes after you dropped something, the island
 opens with the shelf.
 
-Files stay where they are. The shelf only remembers where, up to 60, and forgets when Skylight closes. Dragging out always
+Files stay where they are. The shelf only remembers where, up to 60 things, and forgets when Skylight closes. Dragging out always
 copies, and taking a file off never deletes it. One that was moved or deleted is shown as missing.
 
-It opens for files only, and not under a fullscreen app. Files that you drag from a program that runs as administrator are not
-noticed. To have files on it that you copy with Ctrl+C, turn on **Copied files too** under **Cards**, **Files** in settings.
-**File shelf** there turns all of it off.
+Links have the icon of their website, which is asked for it. Turn that off with **Show icons of websites** under **Cards**, **Shelf** in
+settings. To have files on it that you copy with Ctrl+C, turn on **Keep files that I copy too** there. The first switch turns
+all of it off.
+
+It does not open under a fullscreen app, and what you drag from a program that runs as administrator is not noticed.
 
 ## Your own things on the bar
 
@@ -359,7 +363,7 @@ Click the gear beside the open island, or open Skylight again from your apps.
 | **Focus timer** | Its card, and the length of work and breaks |
 | **To-do** | Its card |
 | **Clipboard** | Its card, saving what is pinned, and clearing everything |
-| **Files** | The file shelf, and whether it takes files you copy. On Windows |
+| **Shelf** | Whether it opens, takes files you copy, and shows icons of websites. On Windows |
 | **Plugins** | Cards made by others. [More about them](plugins.md) |
 | **Bar** | Time, date, battery, tasks left and your own icon |
 | **Pet** | Which [pet](#pet) lives on the bar, if any |
