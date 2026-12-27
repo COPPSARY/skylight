@@ -33,6 +33,7 @@ when you point at it, and gets out of the way of your windows.
 - **To-do:** a short list for today, with tasks that come back every day, and reminders at a time you choose.
 - **Calendar:** the month at a glance, one click from the date on the bar.
 - **Clipboard:** the last texts, links and pictures you copied, to copy again, pin, search or drag into another app.
+- **File shelf:** drag files anywhere and the island opens. Drop them on it, and drag them out where you need them. On Windows for now.
 - **Plugins:** browse cards that others made, or [make your own](docs/plugins.md) in any language.
 - **Your bar:** add the time, date, battery, tasks left and your own emoji or picture.
 - **Your look:** sixteen themes, among them Ribbon, Angel, Christmas, a snow globe with a tree and lights, and Edgerunners, Spider-Man and
@@ -165,6 +166,11 @@ clipboard once for an app ID, which is a long number. Anything else is ignored a
 secret is not read, but not every app marks its secrets. Files are left out. Only if you turn on **Save pinned ones** are
 those you pinned saved, unencrypted, in the folder `clipboard` beside the settings. Turning that off deletes them, and **Clear
 everything** deletes all there is. Nothing is sent anywhere.
+
+**File shelf.** On Windows, the island is told when a drag starts, and asks once whether it is files. Of files that are dropped
+on it, only where they are is kept, in memory only, until Skylight closes or you turn the shelf off. It never moves or deletes
+a file. One that only another app has, such as a picture from a browser, is saved in the temporary folder of Windows. The
+clipboard is only looked at if you turn on **Copied files too**. Nothing is sent anywhere.
 
 **Glass.** The island looks at the part of the screen behind it. That picture is blurred, kept
 in memory only, and replaced many times a second. On Linux its GNOME extension hands it that

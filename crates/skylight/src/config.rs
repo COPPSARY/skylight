@@ -210,6 +210,11 @@ pub struct Config {
     pub clip_card: bool,
     /// What is pinned there is saved.
     pub clip_save: bool,
+    /// The island opens for files that are dragged, and keeps those dropped on it.
+    pub shelf: bool,
+    /// Files that are copied go there too. Without it, the shelf does not look
+    /// at the clipboard.
+    pub shelf_copies: bool,
     /// An emoji, or the path of a picture, shown on the bar. Empty for none.
     pub bar_icon: String,
     /// AI usage and work in progress on the closed island.
@@ -278,7 +283,7 @@ impl Default for Config {
             // A Mac keeps the island below the camera or the menu bar, where an
             // app window is nearly always under it.
             hide: if cfg!(target_os = "macos") { Hide::Off } else { Hide::Apps }, edge: true, alerts: true, motion: Motion::Windows, stretchy: true, single: true, power: true, devices: true, low: 20, memory: Memory::Open, pet: None, pet_names: vec![], visits: true, visit_minutes: 45, visit_done: false, visit_notice: false,
-            hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, replies: true, steps: true, step_files: true, private: false, updates: true, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, todo_card: false, calendar_card: true, clip_card: false, clip_save: false, plugin_news: true, plugin_auto: false, bar_icon: String::new(), bar_ai: true, bar_date: false, bar_clock: false, bar_battery: false, bar_tasks: false, shortcuts: true,
+            hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, replies: true, steps: true, step_files: true, private: false, updates: true, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, todo_card: false, calendar_card: true, clip_card: false, clip_save: false, shelf: cfg!(windows), shelf_copies: false, plugin_news: true, plugin_auto: false, bar_icon: String::new(), bar_ai: true, bar_date: false, bar_clock: false, bar_battery: false, bar_tasks: false, shortcuts: true,
             keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P", "Ctrl+Alt+H"].map(Into::into), lang: Lang::default(), font: None, favourite: None, notify: vec![], looks: vec![], discord_app: String::new(),
             github: false, github_checks: true, github_review_requests: true, github_reviews: true, github_merges: true }
     }
@@ -615,6 +620,8 @@ impl Config {
                 "calendar_on_island" => c.calendar_card = on,
                 "clipboard_on_island" => c.clip_card = on,
                 "clipboard_save_pinned" => c.clip_save = on,
+                "file_shelf" => c.shelf = on,
+                "file_shelf_copied" => c.shelf_copies = on,
                 "plugin_updates" => c.plugin_news = on,
                 "plugins_update_themselves" => c.plugin_auto = on,
                 "bar_icon" => c.bar_icon = value.into(),
@@ -833,6 +840,10 @@ impl Config {
              # clipboard, beside this file.\n\
              clipboard_on_island = {}\n\
              clipboard_save_pinned = {}\n\
+             # Open for files that are dragged, and keep those dropped on the island, on Windows.\n\
+             # Files that are copied can go there too.\n\
+             file_shelf = {}\n\
+             file_shelf_copied = {}\n\
              # Once a day, look for new versions of plugins that were installed from the list.\n\
              plugin_updates = {}\n\
              plugins_update_themselves = {}\n\
@@ -884,7 +895,7 @@ impl Config {
             yes(self.agent),
             yes(self.commands),
             yes(self.usage),
-            yes(self.numbers), yes(self.calls), yes(self.offered), self.focus, self.rest, yes(self.quiet_break), yes(self.focus_card), yes(self.todo_card), yes(self.calendar_card), yes(self.clip_card), yes(self.clip_save), yes(self.plugin_news), yes(self.plugin_auto), self.bar_icon, yes(self.bar_ai), yes(self.bar_date), yes(self.bar_clock), yes(self.bar_battery), yes(self.bar_tasks), yes(self.shortcuts),
+            yes(self.numbers), yes(self.calls), yes(self.offered), self.focus, self.rest, yes(self.quiet_break), yes(self.focus_card), yes(self.todo_card), yes(self.calendar_card), yes(self.clip_card), yes(self.clip_save), yes(self.shelf), yes(self.shelf_copies), yes(self.plugin_news), yes(self.plugin_auto), self.bar_icon, yes(self.bar_ai), yes(self.bar_date), yes(self.bar_clock), yes(self.bar_battery), yes(self.bar_tasks), yes(self.shortcuts),
             self.keys[0], self.keys[1], self.keys[2], self.keys[3],
             self.lang.code(),
             self.font.as_deref().unwrap_or(""),
@@ -1317,7 +1328,7 @@ fn valid_value(key: &str, value: &str) -> bool {
         "top_edge", "alerts_while_hidden", "power_alerts", "bluetooth_alerts", "hide_when_idle", "wide", "lyrics", "lyrics_beside",
         "replies", "ai_steps", "ai_step_files", "private", "connect_ai_tool", "logged_ai_tool", "third_ai_tool", "third_ai_tool_commands", "usage",
         "start_with_windows", "usage_percent", "calls", "voice_chat_offered", "pause_music_on_break", "focus_on_island",
-        "todo_on_island", "calendar_on_island", "clipboard_on_island", "clipboard_save_pinned", "plugin_updates", "plugins_update_themselves", "bar_ai", "bar_date", "bar_clock", "bar_battery", "bar_tasks", "shortcuts", "look_for_updates", "pet_visits", "pet_after_ai", "pet_after_notifications",
+        "todo_on_island", "calendar_on_island", "clipboard_on_island", "clipboard_save_pinned", "file_shelf", "file_shelf_copied", "plugin_updates", "plugins_update_themselves", "bar_ai", "bar_date", "bar_clock", "bar_battery", "bar_tasks", "shortcuts", "look_for_updates", "pet_visits", "pet_after_ai", "pet_after_notifications",
         "todo_on_island", "bar_ai", "bar_date", "bar_clock", "bar_battery", "bar_tasks", "shortcuts",
         "github_alerts", "github_checks", "github_review_requests", "github_reviews", "github_merges",
     ];
@@ -1440,6 +1451,8 @@ mod tests {
             calendar_card: false,
             clip_card: true,
             clip_save: true,
+            shelf: !cfg!(windows),
+            shelf_copies: true,
             plugin_news: false,
             plugin_auto: true,
             bar_icon: "\u{1f338}".into(),

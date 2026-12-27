@@ -32,6 +32,7 @@ pub mod play;
 pub mod plugin;
 pub mod reminder;
 pub mod run;
+pub mod shelf;
 pub mod status;
 mod telling;
 pub mod tick;
