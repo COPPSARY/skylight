@@ -14,19 +14,20 @@ pub const SETUP: &str = "skylight-linux-x86_64.tar.gz";
 /// The folder in it.
 const INSIDE: &str = "skylight-linux-x86_64";
 
-/// False for a copy that no installer put there, such as one just built, and
-/// where the package would not run.
+/// False where the package would not run, and for a copy that a package manager
+/// put there, as that updates it. The installer puts any other into its place.
 pub fn installed() -> bool {
     let own = std::env::current_exe().and_then(fs::canonicalize);
-    cfg!(target_arch = "x86_64") && own.is_ok_and(|exe| fs::canonicalize(home()).is_ok_and(|at| exe.parent() == Some(&at)))
+    cfg!(target_arch = "x86_64") && own.is_ok_and(|exe| !managed(&exe))
+}
+
+/// Where only the system's own tools put programs, or someone with its rights.
+fn managed(program: &Path) -> bool {
+    ["/usr", "/opt", "/nix"].iter().any(|at| program.starts_with(at))
 }
 
 fn data() -> PathBuf {
     boot::folder("XDG_DATA_HOME", ".local/share")
-}
-
-fn home() -> PathBuf {
-    data().join("Skylight")
 }
 
 /// The user's own, as others can write to the one for temporary files.
@@ -106,6 +107,16 @@ fn choices(startup: bool, extension: bool) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_package_managers_copy_is_left_to_it() {
+        for theirs in ["/usr/lib/skylight/skylight", "/opt/skylight/skylight", "/nix/store/x/bin/skylight"] {
+            assert!(managed(Path::new(theirs)), "{theirs}");
+        }
+        for ours in ["/home/a/.local/share/Skylight/skylight", "/home/a/Downloads/x/skylight", "/usrx/skylight"] {
+            assert!(!managed(Path::new(ours)), "{ours}");
+        }
+    }
 
     #[test]
     fn the_users_choices_are_kept() {
