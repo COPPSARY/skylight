@@ -26,6 +26,7 @@ pub mod memory;
 pub mod mixer;
 pub mod notices;
 pub mod picture;
+pub mod peek;
 pub mod pins;
 pub mod plugins;
 pub mod power;

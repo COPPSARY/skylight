@@ -8,10 +8,16 @@ use std::path::{Path, PathBuf};
 
 #[cfg(windows)]
 #[path = "../windows/sources/shelf.rs"]
-mod os;
+pub mod os;
 #[cfg(not(windows))]
-mod os {
+pub mod os {
     pub fn ready() {}
+    pub fn away(_: &std::fs::Metadata) -> bool {
+        false
+    }
+    pub fn picture(_: &std::path::Path, _: (u32, u32)) -> Option<(Vec<u8>, (u32, u32), bool)> {
+        None
+    }
     pub fn thumb(_: &std::path::Path, _: u32) -> Option<super::Thumb> {
         None
     }
@@ -97,6 +103,8 @@ pub enum News {
     /// Files were copied, or cut.
     Copied(Vec<Thing>, bool),
     Thumb(u64, Option<Thumb>),
+    /// A closer look at one of them was read.
+    Peeked(Box<super::peek::Peeked>),
     /// Those of the ones looked for that are not there.
     Missing(Vec<u64>),
 }
@@ -232,6 +240,15 @@ pub fn look(items: &[Item]) {
     });
 }
 
+/// Whether nothing can be seen through a picture.
+pub fn solid(pixels: &mut [u8]) -> bool {
+    // Pictures without a see-through part often leave that at zero.
+    if pixels.iter().skip(3).step_by(4).all(|a| *a == 0) {
+        pixels.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
+    }
+    pixels.iter().skip(3).step_by(4).all(|a| *a == 255)
+}
+
 /// Makes a picture of any shape square. A photo is cut to its middle, and an
 /// icon gets room around it.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -239,14 +256,10 @@ fn square(mut pixels: Vec<u8>, (w, h): (u32, u32)) -> Option<Thumb> {
     if w == 0 || h == 0 || pixels.len() != (w * h * 4) as usize {
         return None;
     }
-    // Pictures without a see-through part often leave that at zero.
-    if pixels.iter().skip(3).step_by(4).all(|a| *a == 0) {
-        pixels.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
-    }
+    let solid = solid(&mut pixels);
     if w == h {
         return Some((pixels, w));
     }
-    let solid = pixels.iter().skip(3).step_by(4).all(|a| *a == 255);
     let side = if solid { w.min(h) } else { w.max(h) };
     let mut out = vec![0; (side * side * 4) as usize];
     let (cols, rows) = (w.min(side), h.min(side));

@@ -297,6 +297,7 @@ go to where you need them, and drag them out again.
 | Drag **Drag all** | Take out all, or those you chose |
 | Click **Copy** | Copy them, to paste with Ctrl+V |
 | Click one twice | Open it. A text is copied |
+| Point at one, and click its eye | Look closer: a picture, the start of a text, what is in a folder, or where a link leads |
 | Point at one, and click its pin | Keep it when the rest is cleared |
 | Point at one, and click its cross | Take it off |
 | Click **Clear all**, twice | Take off all that are not pinned |

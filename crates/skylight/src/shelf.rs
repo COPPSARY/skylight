@@ -101,6 +101,7 @@ impl App {
             }
             News::Copied(all, cut) => self.put(all, cut),
             News::Thumb(id, thumb) => view.picture(&self.ui, id, thumb),
+            News::Peeked(seen) => view.peeked(&self.ui, *seen),
             News::Missing(ids) => {
                 let before = view.items().len();
                 view.change(&self.ui, |list| list.missing(&ids))?;

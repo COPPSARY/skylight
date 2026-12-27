@@ -169,9 +169,10 @@ everything** deletes all there is. Nothing is sent anywhere.
 
 **Shelf.** On Windows, the island is told when a drag starts, and asks once what is dragged. It opens for files and links, and
 keeps nothing that is not dropped on it. What is on the shelf is in memory only, until Skylight closes or you turn it off: of
-files only where they are, and links and texts themselves. It never moves or deletes a file. Something that only another app
-has, such as a picture from a browser, is saved in the temporary folder of Windows. So are links and texts that you drag out
-together with files. The clipboard is only looked at if you turn on **Keep files that I copy too**.
+files only where they are, and links and texts themselves. It never moves or deletes a file. Previews of files come from
+Windows, and the start of one is only read when you click its eye. Something that only another app has, such as a picture from
+a browser, is saved in the temporary folder of Windows. So are links and texts that you drag out together with files. The
+clipboard is only looked at if you turn on **Keep files that I copy too**.
 
 For the icon of a link, its website is asked for its start page and its icon, which may be kept at another address that the page
 names. The website sees your internet address, as with any visit, but not the link. Turn that off with **Show icons of websites**.

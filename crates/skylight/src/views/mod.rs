@@ -27,6 +27,7 @@ pub mod music;
 mod nature;
 pub mod notice;
 pub mod parts;
+pub mod peek;
 pub mod pet;
 pub mod play;
 pub mod plugin;
