@@ -117,6 +117,13 @@ mod tests {
     }
 
     #[test]
+    fn battery_saver_matters_only_on_battery() {
+        assert!(at(50, false, true).thrifty());
+        assert!(!at(50, true, true).thrifty());
+        assert!(!at(50, false, false).thrifty());
+    }
+
+    #[test]
     fn the_charger_comes_and_goes() {
         let (mut p, now) = (Power::default(), Instant::now());
         p.look(at(50, false, false), 20, now);
