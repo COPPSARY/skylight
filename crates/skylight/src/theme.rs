@@ -222,6 +222,113 @@ pub fn accent(of: (f32, f32, f32)) -> (f32, f32, f32) {
     (r * part, g * part, b * part)
 }
 
+/// Minimum/maximum WCAG relative luminance for dynamic cover colours on dark
+/// islands so dark covers stay visible on black (≥ 3.4:1) and bright covers
+/// keep white text readable even under maximum top glow (≥ 4.6:1 on black,
+/// ≥ 3.0:1 on the brightest allowed tint `[115, 115, 115]`).
+const DARK_MIN_LUM: f32 = 0.12;
+const DARK_MAX_LUM: f32 = 0.52;
+/// Maximum relative luminance on paper islands (≥ 3.5:1 against `PAPER`).
+const PAPER_MAX_LUM: f32 = 0.24;
+
+fn to_linear(c: f32) -> f32 {
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+fn to_srgb(c: f32) -> f32 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.0031308 { 12.92 * c } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+}
+
+fn relative_luminance((r, g, b): (f32, f32, f32)) -> f32 {
+    0.2126 * to_linear(r) + 0.7152 * to_linear(g) + 0.0722 * to_linear(b)
+}
+
+#[cfg(test)]
+fn contrast_ratio(l1: f32, l2: f32) -> f32 {
+    (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
+}
+
+/// Scales an sRGB colour in linear light to reach `target_lum`, blending toward
+/// white only if lifting would push a channel past `1.0`.
+fn scale_luminance((r, g, b): (f32, f32, f32), target_lum: f32) -> (f32, f32, f32) {
+    let (lr, lg, lb) = (to_linear(r), to_linear(g), to_linear(b));
+    let lum = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+    if lum <= f32::EPSILON {
+        let v = to_srgb(target_lum);
+        return (v, v, v);
+    }
+    let scale = target_lum / lum;
+    let max_c = lr.max(lg).max(lb);
+    if max_c * scale <= 1.0 {
+        (to_srgb(lr * scale), to_srgb(lg * scale), to_srgb(lb * scale))
+    } else {
+        // Bring the brightest channel to 1.0, then mix toward white to reach `target_lum`.
+        let lift = 1.0 / max_c;
+        let (br, bg, bb) = (lr * lift, lg * lift, lb * lift);
+        let base_lum = 0.2126 * br + 0.7152 * bg + 0.0722 * bb;
+        let mix = ((target_lum - base_lum) / (1.0 - base_lum).max(f32::EPSILON)).clamp(0.0, 1.0);
+        let blend = |c: f32| to_srgb(c + (1.0 - c) * mix);
+        (blend(br), blend(bg), blend(bb))
+    }
+}
+
+/// Minimum channel spread required to treat an extracted accent as coloured.
+/// `media::accent()` rejects pixels with spread < 0.08 before lifting/softening
+/// (which preserves spread >= ~0.065 for real colours).
+const MIN_SPREAD: f32 = 0.05;
+
+/// Converts a cover's extracted accent colour into an outline/light colour, or
+/// `None` when the cover carries no colour (white, black, greyscale, or very
+/// low saturation) or invalid values. Clamps WCAG relative luminance in linear
+/// light so dark, bright, and pastel covers stay legible on both dark and paper
+/// islands without dulling vivid colours.
+pub fn cover_line(of: (f32, f32, f32), paper: bool) -> Option<[u8; 3]> {
+    let (r, g, b) = of;
+    if !r.is_finite() || !g.is_finite() || !b.is_finite() {
+        return None;
+    }
+    let clamped = (r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0));
+    let spread = clamped.0.max(clamped.1).max(clamped.2) - clamped.0.min(clamped.1).min(clamped.2);
+    if spread < MIN_SPREAD {
+        return None;
+    }
+    let lum = relative_luminance(clamped);
+    let adjusted = if paper {
+        if lum > PAPER_MAX_LUM { scale_luminance(clamped, PAPER_MAX_LUM) } else { clamped }
+    } else if lum > DARK_MAX_LUM {
+        scale_luminance(clamped, DARK_MAX_LUM)
+    } else if lum < DARK_MIN_LUM {
+        scale_luminance(clamped, DARK_MIN_LUM)
+    } else {
+        clamped
+    };
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Some([byte(adjusted.0), byte(adjusted.1), byte(adjusted.2)])
+}
+
+/// Default blend strength (percent) for dynamic album-cover background tinting.
+pub const COVER_TINT_DEFAULT: u32 = 20;
+
+/// Blends `strength` percent (clamped to `0..=100`) of the cover's validated
+/// accent colour into `base`:
+/// - `0` returns `None` (caller keeps the original theme background unchanged).
+/// - `50` produces an equal blend between `base` and the album accent.
+/// - `100` produces the solid album-derived accent colour.
+///
+/// Returns `None` when the cover carries no valid colour (white, black,
+/// greyscale, very low saturation, or non-finite values).
+pub fn cover_tint(of: (f32, f32, f32), base: [u8; 3], strength: u32, paper: bool) -> Option<[u8; 3]> {
+    let strength = strength.min(100);
+    if strength == 0 {
+        return None;
+    }
+    let accent = cover_line(of, paper)?;
+    let mix = strength as f32 / 100.0;
+    let blend = |b: u8, a: u8| (b as f32 + (a as f32 - b as f32) * mix).round().clamp(0.0, 255.0) as u8;
+    Some([blend(base[0], accent[0]), blend(base[1], accent[1]), blend(base[2], accent[2])])
+}
+
 pub struct Preset {
     pub name: &'static str,
     pub back: Back,
@@ -512,5 +619,121 @@ mod tests {
         assert_eq!((t.tint, t.cover, t.blur, t.round, t.pen), ([115, 115, 115], 15, 60, 42, 1));
         // The outline has nothing written on it.
         assert_eq!(t.line, [255; 3]);
+    }
+
+    #[test]
+    fn cover_line_enforces_wcag_contrast_without_dulling_vivid_colours() {
+        let max_tint_lum = relative_luminance(rgb([115, 115, 115]));
+        let paper_lum = relative_luminance(rgb(PAPER));
+        let lum_of = |c: [u8; 3]| relative_luminance(rgb(c));
+
+        // Representative vivid colours remain untouched on dark islands.
+        for sample in [
+            (0.95, 0.18, 0.18), // red
+            (0.18, 0.45, 0.95), // blue
+            (0.15, 0.85, 0.40), // green
+            (0.65, 0.20, 0.95), // purple
+            (0.95, 0.55, 0.15), // orange
+        ] {
+            let out = cover_line(sample, false).unwrap();
+            let expected = [
+                (sample.0 * 255.0).round() as u8,
+                (sample.1 * 255.0).round() as u8,
+                (sample.2 * 255.0).round() as u8,
+            ];
+            assert_eq!(out, expected, "vivid colour should stay untouched: {sample:?}");
+            let l = lum_of(out);
+            assert!(contrast_ratio(1.0, 0.34 * l) >= 4.5, "white text contrast on black glow for {sample:?}");
+            assert!(contrast_ratio(1.0, 0.34 * l + 0.66 * max_tint_lum) >= 3.0, "worst-case glow contrast for {sample:?}");
+        }
+
+        // Bright/pastel colours are gently capped so white text remains readable under full top glow.
+        for bright in [(0.95, 0.95, 0.15), (0.15, 0.95, 0.95), (0.95, 0.75, 0.82)] {
+            let out = cover_line(bright, false).unwrap();
+            let l = lum_of(out);
+            assert!(l <= DARK_MAX_LUM + 0.02, "bright colour too luminous: {bright:?} -> {out:?} (L={l})");
+            assert!(contrast_ratio(1.0, 0.34 * l) >= 4.5, "white text AA contrast on black glow for {bright:?}");
+            assert!(contrast_ratio(1.0, 0.34 * l + 0.66 * max_tint_lum) >= 3.0, "worst-case glow contrast for {bright:?}");
+        }
+
+        // Dark coloured covers are lifted so the outline stays clearly visible against black.
+        for dark in [(0.06, 0.09, 0.22), (0.20, 0.04, 0.05)] {
+            let out = cover_line(dark, false).unwrap();
+            let l = lum_of(out);
+            assert!(l >= DARK_MIN_LUM - 0.01, "dark colour too dim: {dark:?} -> {out:?} (L={l})");
+            assert!(contrast_ratio(l, 0.0) >= 3.3, "outline contrast vs black for {dark:?} -> {out:?}");
+        }
+
+        // Paper islands deepen bright colours for crisp contrast against PAPER.
+        for bright in [(0.95, 0.92, 0.30), (0.15, 0.95, 0.95), (0.15, 0.85, 0.40)] {
+            let on_paper = cover_line(bright, true).unwrap();
+            let l = lum_of(on_paper);
+            assert!(contrast_ratio(paper_lum, l) >= 3.4, "paper contrast too low: {bright:?} -> {on_paper:?}");
+        }
+
+        // White, black, greyscale, low-saturation, and invalid floats keep theme's own line.
+        for none_case in [
+            (1.0, 1.0, 1.0),
+            (0.0, 0.0, 0.0),
+            (0.5, 0.5, 0.5),
+            (0.92, 0.90, 0.90),
+            (f32::NAN, 0.5, 0.2),
+            (0.2, f32::INFINITY, 0.2),
+        ] {
+            assert_eq!(cover_line(none_case, false), None, "{none_case:?}");
+            assert_eq!(cover_line(none_case, true), None, "{none_case:?} (paper)");
+            assert_eq!(cover_tint(none_case, [0, 0, 0], COVER_TINT_DEFAULT, false), None, "tint {none_case:?}");
+            assert_eq!(cover_tint(none_case, PAPER, COVER_TINT_DEFAULT, true), None, "paper tint {none_case:?}");
+        }
+    }
+
+    #[test]
+    fn cover_tint_interpolates_from_zero_to_solid_accent_and_falls_back() {
+        assert_eq!(COVER_TINT_DEFAULT, 20);
+        let red_sample = (0.95, 0.18, 0.18);
+        let red_accent = cover_line(red_sample, false).unwrap();
+        let black = [0, 0, 0];
+        let slate = [30, 30, 33];
+
+        // 0% keeps the original background unchanged.
+        assert_eq!(cover_tint(red_sample, black, 0, false), None);
+        assert_eq!(cover_tint(red_sample, slate, 0, false), None);
+        assert_eq!(cover_tint(red_sample, PAPER, 0, true), None);
+
+        // 20% applies a subtle album-derived tint while staying restrained.
+        assert_eq!(cover_tint(red_sample, black, 20, false), Some([48, 9, 9]));
+        let slate_20 = cover_tint(red_sample, slate, 20, false).unwrap();
+        assert_ne!(slate_20, slate);
+        assert_ne!(slate_20, red_accent);
+
+        // 50% produces an equal midpoint blend between base and album accent.
+        assert_eq!(cover_tint(red_sample, black, 50, false), Some([121, 23, 23]));
+        let expected_mid = [
+            ((slate[0] as f32 + red_accent[0] as f32) * 0.5).round() as u8,
+            ((slate[1] as f32 + red_accent[1] as f32) * 0.5).round() as u8,
+            ((slate[2] as f32 + red_accent[2] as f32) * 0.5).round() as u8,
+        ];
+        assert_eq!(cover_tint(red_sample, slate, 50, false), Some(expected_mid));
+
+        // 100% produces the solid album-derived accent colour (and values > 100 clamp to 100).
+        assert_eq!(cover_tint(red_sample, black, 100, false), Some(red_accent));
+        assert_eq!(cover_tint(red_sample, slate, 100, false), Some(red_accent));
+        assert_eq!(cover_tint(red_sample, slate, 150, false), Some(red_accent));
+
+        // Paper themes interpolate smoothly from PAPER to the paper-adjusted accent.
+        let paper_accent = cover_line(red_sample, true).unwrap();
+        let paper_20 = cover_tint(red_sample, PAPER, 20, true).unwrap();
+        let paper_50 = cover_tint(red_sample, PAPER, 50, true).unwrap();
+        assert_ne!(paper_20, PAPER);
+        assert_ne!(paper_20, paper_50);
+        assert_eq!(cover_tint(red_sample, PAPER, 100, true), Some(paper_accent));
+        // Red channel changes monotonically as intensity rises.
+        assert!(paper_20[1] > paper_50[1] && paper_50[1] > paper_accent[1]);
+
+        // Invalid, greyscale, white, black, and low-saturation covers return None.
+        for none_case in [(1.0, 1.0, 1.0), (0.0, 0.0, 0.0), (0.5, 0.5, 0.5), (0.92, 0.90, 0.90), (f32::NAN, 0.2, 0.3)] {
+            assert_eq!(cover_tint(none_case, black, 20, false), None);
+            assert_eq!(cover_tint(none_case, PAPER, 100, true), None);
+        }
     }
 }

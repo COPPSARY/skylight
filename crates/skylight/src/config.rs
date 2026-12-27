@@ -120,6 +120,12 @@ pub struct Config {
     pub theme: Theme,
     /// Stable ID of the active custom theme, or None when using a built-in preset.
     pub active_custom: Option<String>,
+    /// Take the island outline and light colour from the playing song's album cover.
+    pub cover_colours: bool,
+    /// Subtly tint the island background using the playing song's album cover.
+    pub cover_tint: bool,
+    /// Strength of the dynamic album-cover background tint in percent (0–100).
+    pub cover_tint_strength: u32,
     /// Hangs from the edge of the screen instead of floating below it.
     pub notch: bool,
     /// In the notch style on a Mac with a camera housing, the closed bar has a
@@ -274,7 +280,7 @@ fn take_over(old: &Path, new: &Path) -> std::io::Result<()> {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { theme: Theme::default(), active_custom: None, notch: false, notch_split: false, split_long: false, settings_black: 100, fullscreen: false,
+        Self { theme: Theme::default(), active_custom: None, cover_colours: false, cover_tint: false, cover_tint_strength: crate::theme::COVER_TINT_DEFAULT, notch: false, notch_split: false, split_long: false, settings_black: 100, fullscreen: false,
             // A Mac keeps the island below the camera or the menu bar, where an
             // app window is nearly always under it.
             hide: if cfg!(target_os = "macos") { Hide::Off } else { Hide::Apps }, edge: true, alerts: true, motion: Motion::Windows, stretchy: true, single: true, power: true, devices: true, low: 20, memory: Memory::Open, pet: None, pet_names: vec![], visits: true, visit_minutes: 45, visit_done: false, visit_notice: false,
@@ -542,6 +548,15 @@ impl Config {
                 "theme_tree" => c.theme.tree = on,
                 "theme_ribbon" => c.theme.ribbon = on,
                 "theme_angel" => c.theme.angel = on,
+                "cover_colours" => c.cover_colours = on,
+                "cover_tint" => c.cover_tint = on,
+                "cover_tint_strength" => {
+                    c.cover_tint_strength = value
+                        .trim()
+                        .parse::<i64>()
+                        .map(|v| v.clamp(0, 100) as u32)
+                        .unwrap_or(crate::theme::COVER_TINT_DEFAULT);
+                }
                 "theme_kit" => c.theme.kit = Kit::ALL.into_iter().find(|k| kit_name(*k) == value),
                 "notch" => c.notch = on,
                 "notch_split" => c.notch_split = on,
@@ -705,6 +720,12 @@ impl Config {
              theme_ribbon = {}\n\
              # Wings at the sides, with a pearly inside.\n\
              theme_angel = {}\n\
+             # Take the outline and light colour from the playing song's album cover.\n\
+             cover_colours = {}\n\
+             # Subtly tint the island background using the playing song's album cover.\n\
+             cover_tint = {}\n\
+             # Strength of the dynamic album-cover background tint, from 0 to 100.\n\
+             cover_tint_strength = {}\n\
              # Size of the corners, and their style: round, cut, slash, backslash, sharp, hex or bracket.\n\
              theme_corners = {}\n\
              theme_corner_style = {}\n\
@@ -758,7 +779,7 @@ impl Config {
                 Back::Glass => "glass",
                 Back::Picture => "picture",
             },
-            hex(t.tint), t.cover, t.blur, t.vivid, t.edge, t.shine, hex(t.line), t.pen, yes(t.snow), yes(t.tree), yes(t.ribbon), yes(t.angel), t.round, corner_name(t.corner),
+            hex(t.tint), t.cover, t.blur, t.vivid, t.edge, t.shine, hex(t.line), t.pen, yes(t.snow), yes(t.tree), yes(t.ribbon), yes(t.angel), yes(self.cover_colours), yes(self.cover_tint), self.cover_tint_strength, t.round, corner_name(t.corner),
             t.kit.map_or("", kit_name),
             t.kept.map_or(String::new(), |(corner, size)| format!("{} {size}", corner_name(corner))),
             pictures,
@@ -1313,7 +1334,7 @@ fn look_text((name, (thing, tone)): &(String, (Thing, Tone))) -> String {
 
 fn valid_value(key: &str, value: &str) -> bool {
     const BOOLS: &[&str] = &[
-        "theme_snow", "theme_tree", "notch", "notch_split", "split_long", "show_in_fullscreen", "stretchy", "swipe_moves_one",
+        "theme_snow", "theme_tree", "cover_colours", "cover_tint", "notch", "notch_split", "split_long", "show_in_fullscreen", "stretchy", "swipe_moves_one",
         "top_edge", "alerts_while_hidden", "power_alerts", "bluetooth_alerts", "hide_when_idle", "wide", "lyrics", "lyrics_beside",
         "replies", "ai_steps", "ai_step_files", "private", "connect_ai_tool", "logged_ai_tool", "third_ai_tool", "third_ai_tool_commands", "usage",
         "start_with_windows", "usage_percent", "calls", "voice_chat_offered", "pause_music_on_break", "focus_on_island",
@@ -1332,6 +1353,7 @@ fn valid_value(key: &str, value: &str) -> bool {
         "auto_hide" => matches!(value, "off" | "apps" | "always"),
         "animations" => matches!(value, "windows" | "on" | "off"),
         "low_battery" | "settings_black" | "pet_minutes" | "focus_minutes" | "break_minutes" => value.parse::<u32>().is_ok(),
+        "cover_tint_strength" => value.trim().parse::<i64>().is_ok(),
         "memory" => matches!(value, "off" | "open" | "bar"),
         "pet" => matches!(value, "no" | "off") || Animal::named(value).is_some(),
         "language" => crate::i18n::valid_code(value),
@@ -1393,6 +1415,9 @@ mod tests {
                 ..Default::default()
             },
             active_custom: Some("ct-42".into()),
+            cover_colours: true,
+            cover_tint: true,
+            cover_tint_strength: 55,
             notch: true,
             notch_split: true,
             split_long: true,
@@ -2447,5 +2472,100 @@ mod tests {
         drop(send);
         handle.join().unwrap();
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn cover_colours_defaults_off_persists_and_preserves_theme_line() {
+        let mut cfg = Config::default();
+        assert!(!cfg.cover_colours);
+        cfg.theme.line = [12, 34, 56];
+        let text = cfg.text();
+        assert!(text.contains("cover_colours = no\n"));
+        assert!(text.contains("theme_line_colour = #0c2238\n"));
+
+        cfg.cover_colours = true;
+        let saved = cfg.text();
+        assert!(saved.contains("cover_colours = yes\n"));
+        assert!(saved.contains("theme_line_colour = #0c2238\n"));
+
+        let parsed = Config::parse(&saved);
+        assert!(parsed.cover_colours);
+        assert_eq!(parsed.theme.line, [12, 34, 56]);
+
+        // Invalid boolean value must not overwrite existing state.
+        let mut invalid = saved.replace("cover_colours = yes", "cover_colours = maybe");
+        invalid.push('\n');
+        assert!(!Config::parse(&invalid).cover_colours);
+    }
+
+    #[test]
+    fn cover_tint_defaults_off_persists_independently_and_preserves_theme_tint() {
+        let mut cfg = Config::default();
+        assert!(!cfg.cover_tint);
+        assert_eq!(cfg.cover_tint_strength, 20);
+        cfg.theme.tint = [10, 18, 48];
+        cfg.theme.line = [12, 34, 56];
+
+        let text = cfg.text();
+        assert!(text.contains("cover_tint = no\n"));
+        assert!(text.contains("cover_tint_strength = 20\n"));
+        assert!(text.contains("theme_colour = #0a1230\n"));
+        assert!(text.contains("theme_line_colour = #0c2238\n"));
+
+        // Persists independently while cover_colours remains disabled.
+        cfg.cover_tint = true;
+        cfg.cover_tint_strength = 65;
+        let saved = cfg.text();
+        assert!(saved.contains("cover_colours = no\n"));
+        assert!(saved.contains("cover_tint = yes\n"));
+        assert!(saved.contains("cover_tint_strength = 65\n"));
+        assert!(saved.contains("theme_colour = #0a1230\n"));
+        assert!(saved.contains("theme_line_colour = #0c2238\n"));
+
+        let parsed = Config::parse(&saved);
+        assert!(!parsed.cover_colours);
+        assert!(parsed.cover_tint);
+        assert_eq!(parsed.cover_tint_strength, 65);
+        assert_eq!(parsed.theme.tint, [10, 18, 48]);
+        assert_eq!(parsed.theme.line, [12, 34, 56]);
+
+        // Turning cover_tint off keeps the selected intensity.
+        let mut disabled = parsed;
+        disabled.cover_tint = false;
+        let disabled_parsed = Config::parse(&disabled.text());
+        assert!(!disabled_parsed.cover_tint);
+        assert_eq!(disabled_parsed.cover_tint_strength, 65);
+
+        // Existing config files without cover_tint or cover_tint_strength use safe defaults.
+        let legacy: String = saved
+            .lines()
+            .filter(|l| !l.starts_with("cover_tint =") && !l.starts_with("cover_tint_strength ="))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        let legacy_parsed = Config::parse(&legacy);
+        assert!(!legacy_parsed.cover_tint);
+        assert_eq!(legacy_parsed.cover_tint_strength, 20);
+
+        // Out-of-range integer values clamp to 0–100; non-numeric values fall back to 20.
+        assert!(valid_value("cover_tint_strength", "0"));
+        assert!(valid_value("cover_tint_strength", "100"));
+        assert!(valid_value("cover_tint_strength", "150"));
+        assert!(valid_value("cover_tint_strength", "-10"));
+        assert!(!valid_value("cover_tint_strength", "abc"));
+        let over = saved.replace("cover_tint_strength = 65", "cover_tint_strength = 150");
+        assert_eq!(Config::parse(&over).cover_tint_strength, 100);
+        let under = saved.replace("cover_tint_strength = 65", "cover_tint_strength = -10");
+        assert_eq!(Config::parse(&under).cover_tint_strength, 0);
+        let bad_num = saved.replace("cover_tint_strength = 65", "cover_tint_strength = abc");
+        assert_eq!(Config::parse(&bad_num).cover_tint_strength, 20);
+
+        // Invalid boolean value is rejected by validation and leaves the setting off.
+        assert!(!valid_value("cover_tint", "maybe"));
+        assert!(valid_value("cover_tint", "yes"));
+        assert!(valid_value("cover_tint", "no"));
+        let mut invalid = saved.replace("cover_tint = yes", "cover_tint = maybe");
+        invalid.push('\n');
+        assert!(!Config::parse(&invalid).cover_tint);
     }
 }

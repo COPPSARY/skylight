@@ -390,6 +390,21 @@ impl App {
                 items.push(slide(tr("Hue"), "\u{b0}", (0, 360), (line * 360.0).round() as u32, Slide::LineHue));
                 items.push(slide(tr("Richness"), "%", (0, 100), (rich * 100.0).round() as u32, Slide::LineRich));
                 items.push(slide(tr("Light from above"), "%", (0, 100), t.shine, Slide::Shine));
+                items.push(on(
+                    tr("Colours from album cover"),
+                    c.cover_colours,
+                    Pick::CoverColours,
+                    tr("Follows the current song's cover on the outline and light"),
+                ));
+                items.push(on(
+                    tr("Dynamic background tint"),
+                    c.cover_tint,
+                    Pick::CoverTint,
+                    tr("Tint the island background using the album cover's colours."),
+                ));
+                if c.cover_tint {
+                    items.push(slide(tr("Tint intensity"), "%", (0, 100), c.cover_tint_strength, Slide::CoverTintStrength));
+                }
             }
             Page::Extras => {
                 items.push(Item::Head(tr("Christmas")));
@@ -1291,6 +1306,7 @@ impl App {
                 let slot = c.theme.slot();
                 match what {
                     Slide::Cover => c.theme.cover = to,
+                    Slide::CoverTintStrength => c.cover_tint_strength = to.min(100),
                     Slide::Blur => c.theme.blur = to,
                     Slide::Vivid => c.theme.vivid = to,
                     Slide::Edge => c.theme.edge = to,
@@ -1383,6 +1399,8 @@ impl App {
             Pick::Edge => c.edge ^= true,
             Pick::Alerts => c.alerts ^= true,
             Pick::Stretchy => c.stretchy ^= true,
+            Pick::CoverColours => c.cover_colours ^= true,
+            Pick::CoverTint => c.cover_tint ^= true,
             Pick::Pet(pet) => c.pet = pet,
             Pick::Visits => c.visits ^= true,
             Pick::VisitDone => c.visit_done ^= true,
@@ -1672,6 +1690,10 @@ impl App {
         }
         if now.theme != before.theme || now.notch != before.notch || now.private != before.private {
             self.dress()?;
+        } else if now.cover_colours != before.cover_colours || now.cover_tint != before.cover_tint {
+            self.apply_line(true)?;
+        } else if now.cover_tint_strength != before.cover_tint_strength {
+            self.apply_line(false)?;
         }
         if now.fullscreen != before.fullscreen {
             self.windows.show(!self.unseen());
@@ -1938,9 +1960,10 @@ impl App {
             (Back::Picture, Some((_, aspect))) => Under::Picture(&self.picture, *aspect),
             _ => Under::Nothing,
         };
-        self.main.dress(&self.ui, &theme, self.config.notch, under)?;
+        let (main_theme, fill) = self.island_colours(theme);
+        self.main.dress(&self.ui, &main_theme, fill, self.config.notch, under)?;
         // Too small for decorations.
-        self.bubble.dress(&self.ui, &Theme { snow: false, tree: false, ribbon: false, angel: false, ..theme }, false, under)?;
+        self.bubble.dress(&self.ui, &Theme { snow: false, tree: false, ribbon: false, angel: false, ..main_theme }, fill, false, under)?;
         if let Some(size) = self.seen.as_ref().map(|s| s.real) {
             self.main.seen(size)?;
             self.bubble.seen(size)?;
@@ -1952,6 +1975,37 @@ impl App {
             self.repaint()?;
         }
         self.watch();
+        Ok(())
+    }
+
+    /// Returns `theme` with its outline/light line temporarily overridden by
+    /// the playing song's album cover when enabled and not editing a draft.
+    /// Also returns the effective background fill tint separately so Angel's
+    /// pearl sheen keeps using the saved base tint and avoids redraws.
+    pub(super) fn island_colours(&self, mut theme: Theme) -> (Theme, [u8; 3]) {
+        let mut fill = theme.tint;
+        if self.studio_draft.is_none() {
+            let paper = theme.paper() && self.windows.camera().is_none();
+            theme.line = effective_line(self.config.cover_colours, self.cover.accent, paper, theme.line);
+            fill = effective_tint(self.config.cover_colours, self.config.cover_tint, self.config.cover_tint_strength, self.cover.accent, paper, theme.tint);
+        }
+        (theme, fill)
+    }
+
+    /// Returns `theme` with its outline/light line temporarily overridden by
+    /// the playing song's album cover when enabled and not editing a draft.
+    #[cfg(windows)]
+    pub(super) fn island_theme(&self, theme: Theme) -> Theme {
+        self.island_colours(theme).0
+    }
+
+    /// Updates the island outline, light colour, and optional cover background tint in place.
+    pub(super) fn apply_line(&mut self, animate: bool) -> Result<()> {
+        let (theme, fill) = self.island_colours(self.shown_theme());
+        self.main.set_line(&self.ui, &theme, fill, animate)?;
+        self.bubble.set_line(&self.ui, &Theme { snow: false, tree: false, ribbon: false, angel: false, ..theme }, fill, animate)?;
+        #[cfg(windows)]
+        self.polish(false)?;
         Ok(())
     }
 
@@ -1979,7 +2033,7 @@ impl App {
     /// behind them did.
     #[cfg(windows)]
     pub(super) fn polish(&mut self, fresh: bool) -> Result<()> {
-        let theme = self.shown_theme();
+        let theme = self.island_theme(self.shown_theme());
         let Some(pane) = self.pane.as_ref().filter(|_| theme.back == Back::Glass) else { return Ok(()) };
         self.main.polish(&self.ui, pane, &theme, fresh)?;
         self.bubble.polish(&self.ui, pane, &theme, fresh)
@@ -2250,7 +2304,7 @@ fn apply_custom_slide(draft: &mut CustomTheme, shades: &mut [(f32, f32, f32); 2]
             };
             draft.line = from_hsv(shade.0, shade.1, shade.2);
         }
-        Slide::Low | Slide::Work | Slide::Rest | Slide::Visits | Slide::Black | Slide::Plugin(_) => {}
+        Slide::CoverTintStrength | Slide::Low | Slide::Work | Slide::Rest | Slide::Visits | Slide::Black | Slide::Plugin(_) => {}
     }
 }
 
