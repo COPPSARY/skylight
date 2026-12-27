@@ -2015,10 +2015,10 @@ impl App {
             return;
         }
         let theme = self.shown_theme();
-        let shows = self.drawn.2 > 0.0 && !self.unseen();
+        let shows = self.drawn.2 > 0.0 && !self.still();
         if let Some(reel) = &self.reel {
             let on = theme.back == Back::Picture && theme.art().as_ref() == self.loaded.as_ref().map(|l| &l.0);
-            reel.play(shows && on && self.ui.motion);
+            reel.play(shows && on && self.ui.motion && !self.thrifty);
         }
         let Some(behind) = &self.behind else { return };
         let seen = theme.back == Back::Glass && shows;
@@ -2116,6 +2116,7 @@ impl App {
         // The theme may be another one by now.
         if self.shown_theme().art().as_ref() == Some(&picture.art) {
             self.picture.SetSurface(&self.ui.gpu.picture(&picture.pixels, picture.size)?)?;
+            self.film = None;
             self.reel = match &picture.art {
                 Art::File(path) => Some(Reel::open(path)),
                 Art::Own(_) => None,
@@ -2127,18 +2128,37 @@ impl App {
     }
 
     /// The next picture of a background that moves.
-    pub(super) fn reeled(&mut self, frame: &reel::Frame) -> Result<()> {
-        if !self.reel.as_ref().is_some_and(|r| r.takes(frame)) {
+    pub(super) fn reeled(&mut self, frame: reel::Frame) -> Result<()> {
+        if !self.reel.as_ref().is_some_and(|r| r.takes(&frame)) {
             return Ok(());
         }
+        let (size, done) = (frame.size, self.project(&frame));
+        // Also after trouble, or it would stand still from then on.
+        if let Some(reel) = &self.reel {
+            reel.shown(frame);
+        }
+        done?;
         let Some((_, shape)) = &mut self.loaded else { return Ok(()) };
-        self.picture.SetSurface(&self.ui.gpu.picture(&frame.pixels, frame.size)?)?;
         // The first one may have been only a part of the whole.
-        let new = aspect(frame.size);
+        let new = aspect(size);
         if (new / *shape - 1.0).abs() > 0.01 {
             *shape = new;
             return self.dress();
         }
+        Ok(())
+    }
+
+    /// Draws over the last picture where that can be, as a new surface for each
+    /// takes several times as long.
+    fn project(&mut self, frame: &reel::Frame) -> Result<()> {
+        if let Some((film, _)) = self.film.as_ref().filter(|f| f.1 == frame.size) {
+            if self.ui.gpu.again(film, &frame.pixels, frame.size)? {
+                return Ok(());
+            }
+        }
+        let film = self.ui.gpu.picture(&frame.pixels, frame.size)?;
+        self.picture.SetSurface(&film)?;
+        self.film = Some((film, frame.size));
         Ok(())
     }
 

@@ -69,7 +69,7 @@ impl Levels {
     pub fn start() -> Self {
         let me = Self::default();
         let shared = me.clone();
-        std::thread::spawn(move || loop {
+        crate::sources::work("levels", move || loop {
             let (app, wake) = &*shared.0;
             let app = wake.wait_while(app.lock().unwrap(), |app| app.is_none()).unwrap().clone();
             if capture(&shared, &app.unwrap_or_default()).is_none() {

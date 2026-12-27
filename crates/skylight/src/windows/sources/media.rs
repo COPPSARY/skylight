@@ -36,7 +36,7 @@ struct Held {
 pub fn start(side: u32, icon: u32, favourite: Option<String>) -> Sender<Command> {
     let (send, receive) = channel();
     let me = send.clone();
-    std::thread::spawn(move || {
+    crate::sources::work("media", move || {
         unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
         let Ok(manager) = Manager::RequestAsync().and_then(|m| m.join()) else { return };
         let tell = me.clone();

@@ -29,7 +29,7 @@ impl Notices {
         let me = Self::default();
         me.allow(allowed);
         let shared = me.clone();
-        std::thread::spawn(move || {
+        crate::sources::work("notices", move || {
             unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
             let _ = watch(&shared, side);
         });

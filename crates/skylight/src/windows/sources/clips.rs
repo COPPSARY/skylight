@@ -172,7 +172,7 @@ fn text(bytes: &[u8]) -> String {
 static THREAD: AtomicU32 = AtomicU32::new(0);
 
 pub fn watch(turn: u32) {
-    std::thread::spawn(move || {
+    crate::sources::work("clips", move || {
         picture::prepare();
         let _ = listen(turn);
     });

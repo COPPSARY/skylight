@@ -12,7 +12,7 @@ const MIC: &str = "@DEFAULT_AUDIO_SOURCE@";
 
 /// `side` is the icon size in pixels.
 pub fn start(side: u32) {
-    std::thread::spawn(move || {
+    crate::sources::work("calls", move || {
         let mut faces = Faces::new(side);
         let mut seen = Seen::default();
         loop {

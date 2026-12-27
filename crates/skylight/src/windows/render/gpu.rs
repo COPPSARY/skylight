@@ -119,6 +119,24 @@ impl Gpu {
         })
     }
 
+    /// Puts other pixels into a surface that `picture` made for one of the same size.
+    /// False where that cannot be done.
+    pub fn again(&self, surface: &CompositionDrawingSurface, pixels: &[u8], (w, h): (u32, u32)) -> Result<bool> {
+        self.drew.set(true);
+        let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
+        unsafe {
+            let mut origin = POINT::default();
+            let dc: ID2D1DeviceContext = interop.BeginDraw(None, &mut origin)?;
+            let (left, top) = (origin.x as u32, origin.y as u32);
+            let place = D2D_RECT_U { left, top, right: left + w, bottom: top + h };
+            debug_assert!(pixels.len() as u32 == w * h * 4);
+            // Copied, as drawing it is slow without a graphics card.
+            let copied = dc.GetTarget().and_then(|t| t.cast::<ID2D1Bitmap>()).and_then(|t| t.CopyFromMemory(Some(&place), pixels.as_ptr().cast(), w * 4));
+            interop.EndDraw()?;
+            Ok(copied.is_ok())
+        }
+    }
+
     /// Draws the image cut to a circle.
     pub fn circle(
         &self, dc: &ID2D1DeviceContext, pixels: &[u8], side: u32, (x, y): (f32, f32), radius: f32,

@@ -39,6 +39,22 @@ pub fn changes(bus: &Connection, path: &str) -> Option<impl Iterator<Item = Chan
     }))
 }
 
+/// Waits for the desktop to say that the screen was locked or went blank, or
+/// that it shows something again. All of them use the same word for it.
+pub fn blanks(bus: &Connection) -> Option<impl Iterator<Item = bool> + use<>> {
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .member("ActiveChanged")
+        .ok()?
+        .build();
+    let news = MessageIterator::for_match_rule(rule, bus, None).ok()?;
+    Some(news.filter_map(|message| {
+        let message = message.ok()?;
+        let saver = message.header().interface()?.as_str().ends_with(".ScreenSaver");
+        saver.then(|| message.body().deserialize::<bool>().ok())?
+    }))
+}
+
 /// Looks up properties each time: players do not all announce their changes.
 pub fn proxy<'a>(bus: &Connection, service: &'a str, path: &'a str, interface: &'a str) -> Option<Proxy<'a>> {
     zbus::blocking::proxy::Builder::new(bus)

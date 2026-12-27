@@ -34,7 +34,7 @@ impl Behind {
     pub fn start(pane: Pane) -> Self {
         let me = Self(Arc::new((Mutex::new(None), Condvar::new())));
         let mine = me.clone();
-        std::thread::spawn(move || mine.run(pane));
+        crate::sources::work("behind", move || mine.run(pane));
         me
     }
 

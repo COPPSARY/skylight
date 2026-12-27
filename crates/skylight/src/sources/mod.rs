@@ -102,6 +102,12 @@ pub enum Event {
     Frame(crate::views::device::Frame),
     /// The system's number for the power mode now in effect.
     PowerMode(i32),
+    /// The screen went dark, or shows something again.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Dark(bool),
+    /// The computer was locked, or unlocked.
+    #[cfg_attr(windows, allow(dead_code))]
+    Locked(bool),
     /// Apps that use most memory.
     Memory(Vec<memory::App>),
     /// A picture for the background was chosen, or why that failed.
@@ -156,6 +162,12 @@ pub fn connect(wake: Wake) -> Receiver<Event> {
     let (send, receive) = channel();
     let _ = OUT.set((send, wake));
     receive
+}
+
+/// Starts a thread that stays. Its name is what `scripts/measure` lists its processor
+/// use under. Linux cuts names after 15 letters.
+pub fn work(name: &str, job: impl FnOnce() + Send + 'static) -> std::thread::JoinHandle<()> {
+    std::thread::Builder::new().name(name.into()).spawn(job).expect("no thread left")
 }
 
 pub fn post(event: Event) {
