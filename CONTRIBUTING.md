@@ -27,6 +27,7 @@ settings files of tools already connected.
 | `crates/skylight/lang` | Embedded language files (see [docs/languages.md](docs/languages.md)) |
 | `packaging` | Installing, removing, and packing a release |
 | `scripts/measure.ps1` | Memory and processor use of the release build on Windows, by scene and thread |
+| `scripts/measure.sh` | The same on macOS and Linux |
 
 Shared code sits directly in `src`. What differs between the systems is in `src/windows`,
 `src/linux` and `src/mac`, with the same file names in each. If you change what one of them offers

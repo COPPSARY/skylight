@@ -4,10 +4,13 @@
 #   scripts\measure.ps1 picture -Picture some.gif
 #   scripts\measure.ps1 music -Exe D:\before\skylight.exe
 #
+# `apps` hides behind windows as usual, `hidden` always hides, and `locked` thinks the computer is.
+# Each takes a -Picture, and `picture` needs one.
+#
 # It has settings and a home folder of its own, which are gone afterwards, so yours are not touched.
 # Quit an installed island first, as only one runs at a time. `music` needs something that plays.
 param(
-    [ValidateSet('rest', 'music', 'glass', 'picture', 'ai', 'apps', 'hidden')][string]$Scene = 'rest',
+    [ValidateSet('rest', 'music', 'glass', 'picture', 'ai', 'apps', 'hidden', 'locked')][string]$Scene = 'rest',
     [string]$Exe = (Join-Path $PSScriptRoot '..\target\release\skylight.exe'),
     # A moving picture for the background.
     [string]$Picture = '',
@@ -34,14 +37,20 @@ public static class Measure {
     [DllImport("kernel32.dll")] static extern int GetThreadDescription(IntPtr thread, out IntPtr text);
     [DllImport("kernel32.dll")] static extern bool QueryThreadCycleTime(IntPtr thread, out ulong cycles);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowW(string kind, string title);
+    [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr window, uint what, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect at);
 
     // The part of the screen that takes clicks, which is as large as the island.
     public static string Island() {
         Rect r;
         if (!GetWindowRect(FindWindowW("SkylightInput", null), out r)) return "none";
-        return (r.R - r.L) + "x" + (r.B - r.T);
+        // Under an app that fills the screen it is not there at all, and rests.
+        string shown = IsWindowVisible(FindWindowW("SkylightVisual", null)) ? "" : ", not shown";
+        return (r.R - r.L) + "x" + (r.B - r.T) + shown;
     }
+    // Tells the island what Windows does when the computer is locked, without locking it.
+    public static void Lock() { PostMessageW(FindWindowW("SkylightInput", null), 0x02B1, (IntPtr)7, IntPtr.Zero); }
     public static string Name(int thread) {
         IntPtr handle = OpenThread(0x0800, false, (uint)thread), text;
         if (handle == IntPtr.Zero) return "";
@@ -102,7 +111,7 @@ if ($Scene -eq 'rest' -and $playing) { Write-Warning 'Something plays, so this i
 
 $own = Join-Path ([IO.Path]::GetTempPath()) "skylight-measure-$PID"
 $roaming = Join-Path $own 'roaming'
-$log = $null
+$log = $tool = $null
 $settings = @(
     'look_for_updates = no', 'plugin_updates = no', 'lyrics = no', 'start_with_windows = no'
     'connect_ai_tool = no', 'logged_ai_tool = no', 'third_ai_tool = no'
@@ -128,6 +137,10 @@ if ($log) {
     # Connected already, or the island would ask.
     $hook = '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"skylight-hook.exe"}]}]}}'
     [IO.File]::WriteAllText((Join-Path $own '.codex\hooks.json'), $hook)
+    # Does nothing, but has the name of the tool, whose process is looked for. Ends by itself.
+    $idle = Join-Path $own 'codex.exe'
+    Add-Type 'class Idle { static void Main() { System.Threading.Thread.Sleep(180000); } }' -OutputAssembly $idle -OutputType ConsoleApplication
+    $tool = Start-Process $idle -WindowStyle Hidden -PassThru
 }
 [IO.File]::WriteAllLines((Join-Path $roaming 'Skylight\settings.txt'), [string[]]($settings + $Setting))
 
@@ -139,6 +152,7 @@ $p = [Diagnostics.Process]::Start($start)
 try {
     Start-Sleep $Settle
     if ($p.HasExited) { throw "skylight ended early, code $($p.ExitCode)" }
+    if ($Scene -eq 'locked') { [Measure]::Lock(); Start-Sleep 5 }
     $island = [Measure]::Island()
     $before = [Measure]::Threads($p.Id)
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -183,6 +197,6 @@ try {
     } | Where-Object { $_.CpuPercent -or $_.TurnsPerSecond } | Sort-Object CpuPercent, TurnsPerSecond -Descending |
         Format-Table -AutoSize | Out-String | ForEach-Object Trim
 } finally {
-    if (-not $p.HasExited) { $p.Kill(); [void]$p.WaitForExit(5000) }
+    foreach ($one in @($p, $tool) | Where-Object { $_ -and -not $_.HasExited }) { $one.Kill(); [void]$one.WaitForExit(5000) }
     Remove-Item -Recurse -Force $own -ErrorAction SilentlyContinue
 }
