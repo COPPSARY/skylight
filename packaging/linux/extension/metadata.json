@@ -3,5 +3,5 @@
     "name": "Skylight",
     "description": "Tells the Skylight island where windows are, so it can make way for them, brings them to the front, and shows it what is behind it, for glass. Does nothing while the island is not running.",
     "url": "https://github.com/COPPSARY/skylight",
-    "shell-version": ["45", "46", "47", "48", "49"]
+    "shell-version": ["45", "46", "47", "48", "49", "50"]
 }

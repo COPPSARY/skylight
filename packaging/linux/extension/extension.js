@@ -157,9 +157,11 @@ export default class Skylight extends Extension {
                 throw new Error('not on the screen');
             // Left out of this one picture only. This does not redraw anything.
             mine.forEach(a => a.set_opacity_override(0));
+            // From GNOME 50 on it also takes colours, before the flags. None means those of the screen.
+            const colours = global.stage.paint_to_content.length > 3 ? [null] : [];
             let content;
             try {
-                content = global.stage.paint_to_content(place, 1 / LESS, Clutter.PaintFlag.NO_CURSORS);
+                content = global.stage.paint_to_content(place, 1 / LESS, ...colours, Clutter.PaintFlag.NO_CURSORS);
             } finally {
                 mine.forEach(a => a.set_opacity_override(-1));
             }
