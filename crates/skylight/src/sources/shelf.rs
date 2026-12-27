@@ -25,6 +25,7 @@ const MOST: usize = 60;
 pub const LONG: usize = 100_000;
 
 /// Something on the shelf.
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Thing {
     File(PathBuf),
@@ -35,6 +36,7 @@ pub enum Thing {
 
 impl Thing {
     /// None if it is not an address of the web.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn link(url: &str, title: &str) -> Option<Self> {
         let url = What::Text(url.into()).link()?.to_string();
         let title: String = title.split_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|c| !c.is_control()).take(200).collect();
