@@ -158,6 +158,12 @@ pub fn connect(wake: Wake) -> Receiver<Event> {
     receive
 }
 
+/// Starts a thread that stays. Its name is what `scripts/measure` lists its processor
+/// use under. Linux cuts names after 15 letters.
+pub fn work(name: &str, job: impl FnOnce() + Send + 'static) -> std::thread::JoinHandle<()> {
+    std::thread::Builder::new().name(name.into()).spawn(job).expect("no thread left")
+}
+
 pub fn post(event: Event) {
     if let Some((send, wake)) = OUT.get() {
         if send.send(event).is_ok() {

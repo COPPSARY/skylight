@@ -91,7 +91,7 @@ pub fn start() {
     if !may_ask() {
         return;
     }
-    std::thread::spawn(|| {
+    crate::sources::work("bluetooth", || {
         let mut told = Told::default();
         let mut known: Option<Connected> = None;
         loop {

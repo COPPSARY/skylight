@@ -279,10 +279,10 @@ pub fn start() {
     if let Some(folder) = store().parent() {
         let _ = fs::create_dir_all(folder);
     }
-    std::thread::spawn(listen);
+    super::work("ai pipe", listen);
     let logs = home().join(LOGGED).join("sessions");
     if logs.is_dir() {
-        let _ = READER.set(std::thread::spawn(move || watch(&logs)).thread().clone());
+        let _ = READER.set(super::work("ai logs", move || watch(&logs)).thread().clone());
     }
 }
 

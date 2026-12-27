@@ -49,7 +49,7 @@ impl Reel {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let me = Self { id: NEXT.fetch_add(1, Ordering::Relaxed), shared: Shared::default() };
         let (id, shared, path) = (me.id, me.shared.clone(), PathBuf::from(path));
-        std::thread::spawn(move || run(id, &shared, &path));
+        super::work("reel", move || run(id, &shared, &path));
         me
     }
 

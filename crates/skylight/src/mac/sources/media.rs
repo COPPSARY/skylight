@@ -291,7 +291,7 @@ pub fn start(side: u32, icon: u32, favourite: Option<String>) -> Sender<Command>
         waiting: None,
     }));
     let shared = desk.clone();
-    let keeper = std::thread::spawn(move || {
+    let keeper = crate::sources::work("media", move || {
         // A helper that keeps ending early means macOS no longer allows it.
         let mut early = 0;
         // It looks once at the start, for a song that is already paused.

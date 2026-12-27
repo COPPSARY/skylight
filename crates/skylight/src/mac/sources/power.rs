@@ -80,7 +80,7 @@ extern "C" fn changed(_: *mut c_void) {}
 /// From now on `window` receives `WM_POWERBROADCAST` for each change.
 pub fn start(window: HWND) -> Result<()> {
     let window = window.0 as usize;
-    std::thread::spawn(move || {
+    crate::sources::work("power", move || {
         let mut last = None;
         // The system wakes this thread when the charger or the charge changes.
         unsafe {
