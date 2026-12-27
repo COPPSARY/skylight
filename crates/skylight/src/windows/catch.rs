@@ -644,6 +644,68 @@ mod tests {
         assert_eq!((kind_of(&words), take(&words)), (Some(Kind::Text), Some(vec![Thing::Text("two\r\nlines".into())])));
     }
 
+    /// Offers files like a mail program does its attachments: only their
+    /// names at first, and each as a stream or in memory once it is asked for.
+    #[implement(IDataObject)]
+    struct Mail(Vec<(&'static str, Vec<u8>, bool)>);
+
+    impl IDataObject_Impl for Mail_Impl {
+        fn GetData(&self, wanted: *const FORMATETC) -> Result<STGMEDIUM> {
+            let wanted = unsafe { &*wanted };
+            let memory = |bytes: &[u8]| STGMEDIUM { tymed: MEMORY, u: STGMEDIUM_0 { hGlobal: block(bytes) }, pUnkForRelease: Default::default() };
+            if u32::from(wanted.cfFormat) == promised() {
+                let mut list = (self.0.len() as u32).to_le_bytes().to_vec();
+                self.0.iter().for_each(|f| list.extend_from_slice(&file(f.0, f.1.len() as u32)[4..]));
+                return Ok(memory(&list));
+            }
+            let (_, bytes, streams) = self.0.get(wanted.lindex as usize).ok_or_else(|| Error::from(DV_E_LINDEX))?;
+            if !streams {
+                return Ok(memory(bytes));
+            }
+            let stream = unsafe { SHCreateMemStream(Some(bytes)) };
+            Ok(STGMEDIUM { tymed: STREAM, u: STGMEDIUM_0 { pstm: std::mem::ManuallyDrop::new(stream) }, pUnkForRelease: Default::default() })
+        }
+        fn QueryGetData(&self, wanted: *const FORMATETC) -> windows::core::HRESULT {
+            let format = u32::from(unsafe { &*wanted }.cfFormat);
+            if [promised(), named(w!("FileContents"))].contains(&format) { S_OK } else { DV_E_FORMATETC }
+        }
+        fn GetDataHere(&self, _: *const FORMATETC, _: *mut STGMEDIUM) -> Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+        fn GetCanonicalFormatEtc(&self, _: *const FORMATETC, _: *mut FORMATETC) -> windows::core::HRESULT {
+            E_NOTIMPL
+        }
+        fn SetData(&self, _: *const FORMATETC, _: *const STGMEDIUM, _: windows::core::BOOL) -> Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+        fn EnumFormatEtc(&self, _: u32) -> Result<IEnumFORMATETC> {
+            Err(E_NOTIMPL.into())
+        }
+        fn DAdvise(&self, _: *const FORMATETC, _: u32, _: Ref<IAdviseSink>) -> Result<u32> {
+            Err(E_NOTIMPL.into())
+        }
+        fn DUnadvise(&self, _: u32) -> Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+        fn EnumDAdvise(&self) -> Result<IEnumSTATDATA> {
+            Err(E_NOTIMPL.into())
+        }
+    }
+
+    #[test]
+    fn attachments_of_a_mail_are_saved() {
+        let _ = unsafe { OleInitialize(None) };
+        let (first, second) = (b"first".to_vec(), vec![7u8; 200_000]);
+        let mail: IDataObject = Mail(vec![("..\\Report.pdf", first.clone(), false), ("Report.pdf", second.clone(), true)]).into();
+        assert_eq!(kind_of(&mail), Some(Kind::Promised));
+        let saved: Vec<PathBuf> = take(&mail).unwrap().iter().map(|t| t.path().unwrap().into()).collect();
+        // Two of one name stay two, and neither leaves the folder.
+        assert_eq!(saved.len(), 2);
+        assert!(saved.iter().all(|p| p.starts_with(received()) && p.parent() == saved[0].parent()));
+        assert!(std::fs::read(&saved[0]).unwrap() == first && std::fs::read(&saved[1]).unwrap() == second);
+        std::fs::remove_dir_all(saved[0].parent().unwrap()).unwrap();
+    }
+
     #[test]
     fn several_things_go_out_together() {
         let _ = unsafe { OleInitialize(None) };
