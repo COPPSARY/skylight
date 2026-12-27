@@ -1,7 +1,7 @@
 //! Files, links and texts put down for a moment. Dropped here, they can be
 //! dragged out again one by one or together, copied, pinned or taken off.
 
-use super::parts::{color, icon, tinted};
+use super::parts::{button, color, icon, tinted, title, title_style};
 use super::peek::{self, Peek, Spot};
 use super::touch::Bead;
 use super::{left, Activity, Column, Form, Pointer, EXPANDED_WIDTH as W, PILL};
@@ -12,9 +12,10 @@ use crate::shape::Shape;
 use crate::sources::favicon;
 use crate::sources::peek::Peeked;
 use crate::sources::shelf::{Item, List, Thing, Thumb};
-use crate::ui::{Canvas, Kept, Layer, Ui};
+use crate::ui::{ms, Canvas, Kept, Layer, Ui};
 use std::time::{Duration, Instant};
 use windows::core::{Interface, Result};
+use windows::Foundation::Numerics::{Vector2, Vector3};
 use windows::UI::Composition::*;
 
 pub const PAD: f32 = 20.0;
@@ -24,8 +25,14 @@ const COLS: usize = 5;
 const TILE: f32 = 92.0;
 const ROWS: usize = 2;
 const THUMB: f32 = 48.0;
-/// The place to drop them on while it is empty.
-const ZONE: f32 = 116.0;
+/// Least height while something is on its way, and the room around the place for it.
+const WIDE_OPEN: f32 = 168.0;
+const EDGE: f32 = 12.0;
+/// Height while it is empty, and where the words beside the tray start.
+const EMPTY: f32 = 80.0;
+const WORDS_X: f32 = PAD + THUMB + 14.0;
+/// Corners of what is no picture of its own.
+const ROUND: f32 = 11.0;
 const GAP: f32 = 10.0;
 pub const BUTTON: f32 = 36.0;
 pub const FOOT: f32 = 16.0;
@@ -36,12 +43,24 @@ const COMPACT: f32 = 118.0;
 const CLEAR: (f32, f32, f32) = (11.0, 26.0, 13.0);
 /// Half the side of the small buttons on a tile.
 const NEAR: f32 = 11.0;
+/// A tile that was taken off has faded after this.
+const FADED: Duration = Duration::from_millis(400);
+/// How long something takes to fly up from where it was let go, fall into its
+/// place and bounce, and when it lands. Of several, each waits a little longer.
+const TOSS: u64 = 660;
+const DOWN: f32 = 0.64;
+pub const LANDS: u64 = (TOSS as f32 * DOWN) as u64;
+const NEXT: u64 = 55;
+/// How far up it goes, and how far it bounces.
+const UP: f32 = 40.0;
+const BOUNCE: f32 = 9.0;
 /// A press that moves further than this is a drag.
 const FAR: f32 = 6.0;
 const TWICE: Duration = Duration::from_millis(450);
 /// Most and fewest letters of a name below its picture. It is cut until it fits.
 const LETTERS: std::ops::RangeInclusive<usize> = 8..=20;
-pub const BLUE: (f32, f32, f32) = (0.25, 0.6, 1.0);
+/// Of a pin, as on the clipboard card.
+const BLUE: (f32, f32, f32) = (0.39, 0.7, 1.0);
 const RED: (f32, f32, f32) = (1.0, 0.27, 0.23);
 pub const WHITE: (f32, f32, f32) = (1.0, 1.0, 1.0);
 pub type Area = (f32, f32, f32, f32);
@@ -97,9 +116,80 @@ pub struct Shelf {
     sure: bool,
     clear: f32,
     eraser: Eraser,
+    /// Holds the tiles, each of which moves on its own.
+    board: ContainerVisual,
+    tiles: Vec<Tile>,
+    /// Those that were taken off, until they have faded.
+    gone: Vec<(Instant, Tile)>,
+    /// The place to drop on, which takes the whole card, and how it is once
+    /// something is above the island.
+    zone: Part,
+    lit: Part,
+    /// The top, the words of an empty shelf, and the buttons.
+    head: Part,
+    intro: Part,
+    keys: Part,
+    /// The card only opens now, so all on it is just there.
+    still: bool,
+    /// Something was let go: where on the card, and how many.
+    landing: Option<(Option<(f32, f32)>, usize)>,
     /// A closer look at one of them, in place of all.
     peek: Option<Peek>,
 }
+
+/// What a tile shows. It is only drawn again when that changes.
+#[derive(Clone, Copy, PartialEq)]
+struct Face {
+    chosen: bool,
+    under: bool,
+    pinned: bool,
+    missing: bool,
+}
+
+/// One of the things on the shelf, as it is on the card.
+struct Tile {
+    id: u64,
+    /// Where it is, or on the way to.
+    area: Area,
+    /// This is what moves to its place, and the layer in it only while it lands.
+    root: ContainerVisual,
+    layer: Layer,
+    face: Option<Face>,
+}
+
+/// A piece of the card that comes, goes and moves.
+struct Part {
+    layer: Layer,
+    /// Whether it is there, and where. None before it is laid out.
+    state: Option<(bool, (f32, f32))>,
+}
+
+impl Part {
+    fn new(ui: &Ui, put: &VisualCollection) -> Result<Self> {
+        let layer = ui.layer((1.0, 1.0), |_| Ok(()))?;
+        put.InsertAtTop(&layer.visual)?;
+        Ok(Self { layer, state: None })
+    }
+
+    /// Whether it is there now. `zoom` is its size when it is there, and once it
+    /// is gone, and `time` how long it takes to come and to go.
+    fn set(&mut self, ui: &Ui, on: bool, at: (f32, f32), zoom: (f32, f32), time: (u64, u64), still: bool) -> Result<()> {
+        let was = self.state.replace((on, at));
+        if was.is_none_or(|w| w.1 != at) {
+            // It is only seen to move while it is there.
+            let moves = !still && was.is_some_and(|w| w.0);
+            if moves { ui.spring_v3(&self.layer.visual, "Offset", ui.v3(at))? } else { ui.put(&self.layer.visual, ui.v3(at))? }
+        }
+        if still || was.is_none_or(|w| w.0 != on) {
+            let (seen, blur, zoom, time) = if on { (1.0, 0.0, zoom.0, time.0) } else { (0.0, 8.0, zoom.1, time.1) };
+            self.layer.look(ui, seen, blur, zoom, if still { 1 } else { time })?;
+        }
+        Ok(())
+    }
+}
+
+/// How words come and go.
+const WORDS: ((f32, f32), (u64, u64)) = ((1.0, 0.96), (240, 120));
 
 /// The button that clears it all. Asked once, it grows into a question.
 struct Eraser {
@@ -202,7 +292,7 @@ fn lines(count: usize) -> usize {
 
 fn tall(count: usize) -> f32 {
     if count == 0 {
-        return HEAD + ZONE + FOOT;
+        return EMPTY;
     }
     HEAD + lines(count).min(ROWS) as f32 * TILE + GAP + BUTTON + FOOT
 }
@@ -248,6 +338,12 @@ pub fn count(n: usize) -> String {
 impl Shelf {
     pub fn new(ui: &Ui, main: &Shape, bubble: &Shape) -> Result<Self> {
         let card = ui.layer((W, tall(0)), |_| Ok(()))?;
+        // From the lowest to the highest.
+        let on = card.visual.cast::<ContainerVisual>()?.Children()?;
+        let (zone, lit) = (Part::new(ui, &on)?, Part::new(ui, &on)?);
+        let board = ui.c.CreateContainerVisual()?;
+        on.InsertAtTop(&board)?;
+        let (head, intro, keys) = (Part::new(ui, &on)?, Part::new(ui, &on)?, Part::new(ui, &on)?);
         let me = Self {
             wide: W,
             list: List::default(),
@@ -256,6 +352,16 @@ impl Shelf {
             from: 0,
             form: Form::Hidden,
             eraser: Eraser::new(ui, &card.visual.cast()?)?,
+            board,
+            tiles: vec![],
+            gone: vec![],
+            zone,
+            lit,
+            head,
+            intro,
+            keys,
+            still: true,
+            landing: None,
             card,
             pill: ui.layer((COMPACT, PILL), |_| Ok(()))?,
             bubble: ui.layer((PILL, PILL), |_| Ok(()))?,
@@ -284,7 +390,13 @@ impl Shelf {
 
     /// Height of the open card.
     fn high(&self) -> f32 {
-        if self.peek.is_some() { peek::TALL } else { tall(self.items().len()) }
+        let all = tall(self.items().len());
+        match self.haul {
+            _ if self.peek.is_some() => peek::TALL,
+            Haul::None => all,
+            // Never smaller than it was, so what is above it stays above it.
+            _ => all.max(WIDE_OPEN),
+        }
     }
 
     /// Looks closer at one of them.
@@ -352,12 +464,22 @@ impl Shelf {
     /// New ones arrived, which are the first now.
     pub fn arrived(&mut self, ui: &Ui) -> Result<()> {
         (self.from, self.peek) = (0, None);
+        // What was dropped is seen to land.
+        let fell = self.landing.take().is_some();
         self.draw(ui)?;
-        if ui.motion && self.form == Form::Expanded { self.card.pulse(ui) } else { Ok(()) }
+        if ui.motion && !fell && self.form == Form::Expanded { self.card.pulse(ui) } else { Ok(()) }
+    }
+
+    /// So many were let go here on the card. What is added next comes from there.
+    pub fn land(&mut self, at: Option<(f32, f32)>, many: usize) {
+        (self.haul, self.landing) = (Haul::None, Some((at, many)));
     }
 
     pub fn picture(&mut self, ui: &Ui, id: u64, thumb: Option<Thumb>) -> Result<()> {
         self.list.change(id, |i| i.thumb = thumb);
+        if let Some(tile) = self.tiles.iter_mut().find(|t| t.id == id) {
+            tile.face = None;
+        }
         self.draw(ui)
     }
 
@@ -379,8 +501,8 @@ impl Shelf {
             return Ok(());
         }
         self.haul = to;
-        // All of them again, to see where it goes.
-        self.peek = None;
+        // All of them again from the start, to see where it goes.
+        (self.peek, self.from) = (None, 0);
         self.draw(ui)
     }
 
@@ -411,17 +533,17 @@ impl Shelf {
         match self.form {
             Form::Expanded => self.draw_card(ui),
             Form::Compact => self.pill.redraw(ui, |c| {
-                tinted(c, &icons::SHELF, (PILL / 2.0 + 2.0, PILL / 2.0), 19.0, BLUE, 1.0)?;
+                icon(c, &icons::SHELF, (PILL / 2.0 + 2.0, PILL / 2.0), 19.0, 0.85)?;
                 let area = (PILL + 4.0, 0.0, COMPACT - PILL - 18.0, PILL);
                 c.text.draw(c.dc, &count(n), style(14.0, 600.0, Align::Right), area, &c.white(0.95)?)
             }),
             _ => self.bubble.redraw(ui, |c| {
                 icon(c, &icons::SHELF, (PILL / 2.0 - 1.0, PILL / 2.0 + 1.0), 18.0, 0.85)?;
                 let at = (PILL - 11.0, 11.5);
-                c.disc(at, 6.6, &c.color(BLUE, 1.0)?);
+                c.disc(at, 6.6, &c.white(1.0)?);
                 let area = (at.0 - 8.0, at.1 - 6.6, 16.0, 13.2);
                 let said = if n > 9 { "9+".into() } else { n.to_string() };
-                c.text.draw(c.dc, &said, style(if n > 9 { 7.5 } else { 9.5 }, 700.0, Align::Center), area, &c.color(WHITE, 1.0)?)
+                c.text.draw(c.dc, &said, style(if n > 9 { 7.5 } else { 9.5 }, 700.0, Align::Center), area, &c.color(crate::theme::inverse(), 1.0)?)
             }),
         }
     }
@@ -430,69 +552,151 @@ impl Shelf {
         let (n, width) = (self.items().len(), self.wide);
         let clears = self.haul == Haul::None && self.peek.is_none() && self.items().iter().any(|i| !i.pinned);
         self.clear = self.eraser.set(ui, width - PAD, clears, self.sure)?;
-        let title = style(14.0, 650.0, Align::Left);
-        let named = ui.text.width(tr("Shelf"), title)?;
+        let named = ui.text.width(tr("Shelf"), title_style())?;
         self.card.resize(ui, (width, self.high()))?;
         self.card.redraw(ui, |c| {
             if let Some((peek, item)) = self.peek.as_ref().and_then(|p| Some((p, self.list.get(p.id)?))) {
                 return peek.draw(ui, c, item, width, n > 1);
             }
-            c.text.draw(c.dc, tr("Shelf"), title, (PAD + 2.0, 14.0, 160.0, 20.0), &c.white(0.95)?)?;
-            if n > 0 {
+            if n > 0 && self.haul == Haul::None { self.draw_more(c, n, width) } else { Ok(()) }
+        })?;
+        self.lay_parts(ui, named)?;
+        self.lay_tiles(ui)?;
+        self.still = false;
+        Ok(())
+    }
+
+    /// Everything but the tiles, each where it is now or on its way there.
+    fn lay_parts(&mut self, ui: &Ui, named: f32) -> Result<()> {
+        let (n, width, high, still) = (self.items().len(), self.wide, self.high(), self.still);
+        let (hauls, open) = (self.haul != Haul::None, self.haul == Haul::None && self.peek.is_none());
+        for (part, high) in [(&mut self.head, HEAD), (&mut self.intro, EMPTY), (&mut self.keys, BUTTON)] {
+            part.layer.resize(ui, (width, high))?;
+        }
+        if open && n > 0 {
+            self.head.layer.redraw(ui, |c| {
+                title(c, tr("Shelf"), (PAD + 2.0, 14.0, 160.0, 20.0))?;
                 let chosen = self.chosen.len();
                 let said = if chosen > 0 { fill(tr("{} chosen"), &[("", &chosen)]) } else { count(n) };
-                c.text.draw(c.dc, &said, style(12.5, 520.0, Align::Left), (PAD + 12.0 + named, 14.5, 130.0, 20.0), &c.white(0.5)?)?;
+                c.text.draw(c.dc, &said, style(12.5, 520.0, Align::Left), (PAD + 12.0 + named, 14.5, 130.0, 20.0), &c.white(0.5)?)
+            })?;
+            self.keys.layer.redraw(ui, |c| self.draw_buttons(c, n, width))?;
+        } else if open {
+            self.intro.layer.redraw(ui, |c| self.draw_empty(c, width))?;
+        }
+        let (zoom, time) = WORDS;
+        self.head.set(ui, open && n > 0, (0.0, 0.0), zoom, time, still)?;
+        self.intro.set(ui, open && n == 0, (0.0, 0.0), zoom, time, still)?;
+        // They go along with the lower edge, which has the same spring.
+        self.keys.set(ui, open && n > 0, (0.0, tall(n) - FOOT - BUTTON), zoom, time, still)?;
+
+        let size = (width - EDGE * 2.0, high - EDGE * 2.0);
+        if hauls {
+            let looks = [(&mut self.zone, 0.07, 0.6, tr("Drop here")), (&mut self.lit, 0.17, 1.0, tr("Let go to keep it here"))];
+            for (part, fill, ink, said) in looks {
+                part.layer.resize(ui, size)?;
+                part.layer.redraw(ui, |c| draw_zone(c, size, fill, ink, said))?;
             }
-            if n == 0 {
-                return self.draw_zone(c, (PAD, HEAD, width - PAD * 2.0, ZONE));
-            }
-            for (i, item) in self.items().iter().skip(self.from * COLS).take(ROWS * COLS).enumerate() {
-                self.draw_tile(ui, c, item, tile(i, width))?;
-            }
-            self.draw_more(c, n, width)?;
-            if self.haul != Haul::None {
-                let [first, last] = buttons(n, width);
-                return self.draw_zone(c, (first.0, first.1, last.0 + last.2 - first.0, BUTTON));
-            }
-            self.draw_buttons(c, n, width)
-        })
+        }
+        // It swells a little below what comes, and draws back once it has it.
+        let above = self.haul == Haul::Above;
+        self.zone.set(ui, hauls && !above, (EDGE, EDGE), (1.0, 0.97), (200, 150), still)?;
+        self.lit.set(ui, above, (EDGE, EDGE), (1.015, 0.97), (150, 190), still)
     }
 
-    /// The place that asks for things, and lights up below them.
-    fn draw_zone(&self, c: &Canvas, area: Area) -> Result<()> {
-        let (x, y, w, h) = area;
-        let lit = self.haul == Haul::Above;
-        let round = if h > BUTTON { 16.0 } else { h / 2.0 };
-        c.card(area, round, &if lit { c.color(BLUE, 0.24)? } else { c.white(0.06)? });
-        let line = (x + 0.75, y + 0.75, w - 1.5, h - 1.5);
-        c.frame(line, round, 1.5, &if self.haul == Haul::None { c.white(0.12)? } else { c.color(BLUE, if lit { 1.0 } else { 0.55 })? });
-        let said = match self.haul {
-            Haul::None => tr("Drag files, links or pictures onto the island"),
-            Haul::Near => tr("Drop here"),
-            Haul::Above => tr("Let go to keep it here"),
+    /// Every tile where it is now, or on its way there.
+    fn lay_tiles(&mut self, ui: &Ui) -> Result<()> {
+        let on = self.board.Children()?;
+        // They have faded by now.
+        for (_, tile) in self.gone.extract_if(.., |g| g.0.elapsed() > FADED) {
+            on.Remove(&tile.root)?;
+        }
+        let shown: Vec<(u64, Area)> = if self.peek.is_none() && self.haul == Haul::None {
+            let some = self.items().iter().skip(self.from * COLS).take(ROWS * COLS).enumerate();
+            some.map(|(i, item)| (item.id, tile(i, self.wide))).collect()
+        } else {
+            vec![]
         };
-        let ink = if self.haul == Haul::None { c.white(0.55)? } else { c.white(0.95)? };
-        if h <= BUTTON {
-            return c.text.draw(c.dc, said, style(13.5, 600.0, Align::Center), area, &ink);
+        let mut before = std::mem::take(&mut self.tiles);
+        for tile in before.extract_if(.., |t| !shown.iter().any(|s| s.0 == t.id)) {
+            tile.layer.look(ui, 0.0, 8.0, 0.85, 140)?;
+            self.gone.push((Instant::now(), tile));
         }
-        let middle = (x + w / 2.0, y + h / 2.0 - 13.0);
-        c.disc(middle, 21.0, &c.color(BLUE, if lit { 1.0 } else { 0.2 })?);
-        tinted(c, &icons::DOWNLOAD, middle, 22.0, if lit { WHITE } else { BLUE }, 1.0)?;
-        c.text.draw(c.dc, said, style(13.5, 560.0, Align::Center), (x, y + h / 2.0 + 17.0, w, 22.0), &ink)
+        let mut now = Vec::with_capacity(shown.len());
+        for (i, (id, area)) in shown.into_iter().enumerate() {
+            let (home, size) = (ui.v3((area.0, area.1)), (area.2, area.3));
+            let mut tile = match before.iter().position(|t| t.id == id) {
+                Some(at) => {
+                    let mut tile = before.swap_remove(at);
+                    if tile.area != area {
+                        if (tile.area.2, tile.area.3) != size {
+                            tile.layer.resize(ui, size)?;
+                            tile.face = None;
+                        }
+                        ui.spring_v3(&tile.root, "Offset", home)?;
+                        tile.area = area;
+                    }
+                    tile
+                }
+                None => {
+                    let (root, layer) = (ui.c.CreateContainerVisual()?, ui.layer(size, |_| Ok(()))?);
+                    root.Children()?.InsertAtTop(&layer.visual)?;
+                    root.SetOffset(home)?;
+                    layer.look(ui, 1.0, 0.0, 1.0, if self.still { 1 } else { 220 })?;
+                    // The newest are the first.
+                    match self.landing.filter(|l| i < l.1 && ui.motion && !self.still) {
+                        Some((from, _)) => {
+                            on.InsertAtTop(&root)?;
+                            let (x, y) = middle(area);
+                            let from = from.map_or((0.0, 0.0), |f| (f.0 - x, f.1 - y));
+                            toss(ui, &layer.visual.cast()?, from, area.1, NEXT * i.min(6) as u64)?;
+                        }
+                        // Those that are only back again stay below.
+                        None => on.InsertAtBottom(&root)?,
+                    }
+                    Tile { id, area, root, layer, face: None }
+                }
+            };
+            if let Some(item) = self.list.get(id) {
+                let face = Face { chosen: self.chosen.contains(&id), under: self.under == Some(id), pinned: item.pinned, missing: item.missing };
+                if tile.face != Some(face) {
+                    tile.layer.redraw(ui, |c| self.draw_tile(ui, c, item, face, (0.0, 0.0, size.0, size.1)))?;
+                    tile.face = Some(face);
+                }
+            }
+            now.push(tile);
+        }
+        self.tiles = now;
+        Ok(())
     }
 
-    fn draw_tile(&self, ui: &Ui, c: &Canvas, item: &Item, area: Area) -> Result<()> {
+    /// Forgets how it was, as it was closed since.
+    fn anew(&mut self) -> Result<()> {
+        self.board.Children()?.RemoveAll()?;
+        self.tiles.clear();
+        self.gone.clear();
+        (self.still, self.landing) = (true, None);
+        Ok(())
+    }
+
+    /// Nothing is on it: a tray, with words beside it as on other cards.
+    fn draw_empty(&self, c: &Canvas, width: f32) -> Result<()> {
+        let at = (PAD + THUMB / 2.0, EMPTY / 2.0);
+        c.card(back(at), ROUND, &c.white(0.1)?);
+        icon(c, &icons::SHELF, at, 25.0, 0.6)?;
+        let w = width - WORDS_X - PAD;
+        c.text.draw(c.dc, tr("Shelf"), style(16.0, 620.0, Align::Left), (WORDS_X, 17.0, w, 24.0), &c.white(1.0)?)?;
+        let said = tr("Drag files, links or pictures onto the island");
+        c.text.draw(c.dc, said, style(14.0, 450.0, Align::Left), (WORDS_X, 40.0, w, 20.0), &c.white(0.6)?)
+    }
+
+    fn draw_tile(&self, ui: &Ui, c: &Canvas, item: &Item, face: Face, area: Area) -> Result<()> {
         let (x, y, w, h) = area;
-        let chosen = self.chosen.contains(&item.id);
-        let under = self.under == Some(item.id) && self.haul == Haul::None;
-        let back = (x + 2.0, y + 2.0, w - 4.0, h - 4.0);
-        if chosen {
-            c.card(back, 14.0, &c.color(BLUE, 0.22)?);
-            c.frame((x + 2.75, y + 2.75, w - 5.5, h - 5.5), 13.0, 1.5, &c.color(BLUE, 0.9)?);
-        } else if under {
-            c.card(back, 14.0, &c.white(0.09)?);
+        let Face { chosen, under, .. } = face;
+        if chosen || under {
+            c.card((x + 2.0, y + 2.0, w - 4.0, h - 4.0), 14.0, &c.white(if chosen { 0.18 } else { 0.09 })?);
         }
-        let middle = (x + w / 2.0, y + 38.0);
+        let middle = middle(area);
         match &item.what {
             Thing::File(_) => match &item.thumb {
                 Some((pixels, side)) => ui.gpu.rounded(c.dc, pixels, *side, middle, THUMB, 9.0)?,
@@ -500,6 +704,11 @@ impl Shelf {
             },
             Thing::Link { url, .. } => draw_link(ui, c, url, item.thumb.as_ref(), middle)?,
             Thing::Text(text) => draw_note(c, text, middle)?,
+        }
+        if chosen {
+            let sign = (middle.0 + 20.0, middle.1 + 20.0);
+            c.disc(sign, 9.0, &c.white(1.0)?);
+            tinted(c, &icons::CHECK, sign, 13.0, crate::theme::inverse(), 1.0)?;
         }
         if item.missing {
             let mark = (middle.0 - 28.0, middle.1 - 9.0, 56.0, 18.0);
@@ -516,7 +725,7 @@ impl Shelf {
                 break;
             }
         }
-        // Within the outline of one that is chosen.
+        // Within what lies behind one that is chosen.
         c.text.draw(c.dc, &said, look, (x + 7.0, y + 67.0, w - 14.0, 16.0), &ink)?;
         let [pin, eye, off] = corners(area);
         if under {
@@ -549,17 +758,15 @@ impl Shelf {
     }
 
     fn draw_buttons(&self, c: &Canvas, n: usize, width: f32) -> Result<()> {
-        let [all, copy] = buttons(n, width);
-        let bold = style(14.0, 640.0, Align::Center);
+        // They are on a layer of their own.
+        let [all, copy] = buttons(n, width).map(|b| (b.0, 0.0, b.2, b.3));
         let said = match self.chosen.len() {
             0 if n == 1 => tr("Drag it out").into(),
             0 => fill(tr("Drag all {}"), &[("", &n)]),
             some => fill(tr("Drag {} chosen"), &[("", &some)]),
         };
-        c.pill(all, &c.color(BLUE, 1.0)?);
-        c.text.draw(c.dc, &said, bold, all, &c.color(WHITE, 1.0)?)?;
-        c.pill(copy, &c.white(0.13)?);
-        c.text.draw(c.dc, if self.copied { tr("Copied") } else { tr("Copy") }, bold, copy, &c.white(0.95)?)
+        button(c, &said, all, true, 1.0)?;
+        button(c, if self.copied { tr("Copied") } else { tr("Copy") }, copy, false, 1.0)
     }
 
     fn pressed(&mut self, ui: &Ui, x: f32, y: f32) -> Result<bool> {
@@ -663,16 +870,56 @@ impl Shelf {
     }
 }
 
+/// The place to drop on: a wide, soft field with words in its middle.
+fn draw_zone(c: &Canvas, (w, h): (f32, f32), fill: f32, ink: f32, said: &str) -> Result<()> {
+    c.card((0.0, 0.0, w, h), 20.0, &c.white(fill)?);
+    let middle = h / 2.0;
+    icon(c, &icons::SHELF, (w / 2.0, middle - 15.0), 32.0, ink)?;
+    c.text.draw(c.dc, said, style(16.0, 620.0, Align::Center), (0.0, middle + 10.0, w, 24.0), &c.white(ink)?)
+}
+
+/// Lets something fly up from where it was let go, seen from its place, fall
+/// into it and bounce once. `top` is how far below the top of the card it is.
+fn toss(ui: &Ui, on: &Visual, (x, y): (f32, f32), top: f32, wait: u64) -> Result<()> {
+    let curve = |a: (f32, f32), b: (f32, f32)| ui.c.CreateCubicBezierEasingFunction(Vector2 { x: a.0, y: a.1 }, Vector2 { x: b.0, y: b.1 });
+    // Slower the higher it is, as anything that is thrown.
+    let (rise, fall) = (curve((0.2, 0.7), (0.45, 1.0))?, curve((0.55, 0.0), (0.85, 0.45))?);
+    let even = curve((0.3, 0.1), (0.6, 0.95))?;
+    // Not out of the island, unless it was let go up there.
+    let peak = (y.min(0.0) - UP).max(-top - 8.0).min(y);
+    let late = |a: &CompositionAnimation, what: &str| on.StartAnimation(&what.into(), a);
+    for (what, steps) in [
+        ("Offset.X", vec![(0.0, x, &even), (DOWN, 0.0, &even), (1.0, 0.0, &even)]),
+        ("Offset.Y", vec![(0.0, y, &rise), (0.32, peak, &rise), (DOWN, 0.0, &fall), (0.8, -BOUNCE, &rise), (0.95, 0.0, &fall), (1.0, 0.0, &even)]),
+    ] {
+        let a = ui.c.CreateScalarKeyFrameAnimation()?;
+        for (at, to, ease) in steps {
+            a.InsertKeyFrameWithEasingFunction(at, to * ui.scale, ease)?;
+        }
+        a.SetDuration(ms(TOSS))?;
+        a.SetDelayTime(ms(wait))?;
+        a.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
+        late(&a.cast()?, what)?;
+    }
+    // Nearer while it is up, and pressed flat for a moment as it lands.
+    let a = ui.c.CreateVector3KeyFrameAnimation()?;
+    for (at, wide, high, ease) in [(0.0, 1.12, 1.12, &rise), (0.32, 1.32, 1.32, &rise), (DOWN, 1.0, 1.0, &fall), (0.7, 1.07, 0.91, &rise), (0.82, 0.98, 1.03, &even), (1.0, 1.0, 1.0, &even)] {
+        a.InsertKeyFrameWithEasingFunction(at, Vector3 { x: wide, y: high, z: 1.0 }, ease)?;
+    }
+    a.SetDuration(ms(TOSS))?;
+    a.SetDelayTime(ms(wait))?;
+    a.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
+    late(&a.cast()?, "Scale")
+}
+
+/// Middle of the picture on a tile.
+fn middle((x, y, w, _): Area) -> (f32, f32) {
+    (x + w / 2.0, y + 38.0)
+}
+
 /// The square behind what is no picture of its own.
 fn back((x, y): (f32, f32)) -> Area {
     (x - THUMB / 2.0, y - THUMB / 2.0, THUMB, THUMB)
-}
-
-/// A colour for a website without an icon, always the same one.
-fn tint(host: &str) -> (f32, f32, f32) {
-    const ALL: [(f32, f32, f32); 6] =
-        [(0.25, 0.52, 0.96), (0.6, 0.4, 0.92), (0.9, 0.36, 0.52), (0.93, 0.52, 0.2), (0.16, 0.65, 0.45), (0.12, 0.6, 0.72)];
-    ALL[host.bytes().fold(7usize, |sum, b| sum.wrapping_mul(31).wrapping_add(b.into())) % ALL.len()]
 }
 
 /// Whether an icon fills its square, like those made for a home screen.
@@ -684,17 +931,17 @@ fn fills((pixels, side): &Thumb) -> bool {
 /// The icon of a website, or its first letter, and a sign that it is a link.
 pub fn draw_link(ui: &Ui, c: &Canvas, url: &str, thumb: Option<&Thumb>, middle: (f32, f32)) -> Result<()> {
     match thumb {
-        Some(icon) if fills(icon) => ui.gpu.rounded(c.dc, &icon.0, icon.1, middle, THUMB, 11.0)?,
+        Some(icon) if fills(icon) => ui.gpu.rounded(c.dc, &icon.0, icon.1, middle, THUMB, ROUND)?,
         Some((pixels, side)) => {
-            c.card(back(middle), 11.0, &c.color((0.97, 0.97, 0.98), 1.0)?);
+            c.card(back(middle), ROUND, &c.color((0.97, 0.97, 0.98), 1.0)?);
             ui.gpu.rounded(c.dc, pixels, *side, middle, 30.0, 4.0)?;
         }
         None => {
             let host = favicon::host(url).unwrap_or(url);
             let host = host.strip_prefix("www.").unwrap_or(host);
-            c.card(back(middle), 11.0, &c.color(tint(host), 1.0)?);
+            c.card(back(middle), ROUND, &c.white(0.14)?);
             let first: String = host.chars().take(1).flat_map(char::to_uppercase).collect();
-            c.text.draw(c.dc, &first, style(23.0, 700.0, Align::Center), (middle.0 - 24.0, middle.1 - 15.0, 48.0, 30.0), &c.color(WHITE, 1.0)?)?;
+            c.text.draw(c.dc, &first, style(23.0, 700.0, Align::Center), (middle.0 - 24.0, middle.1 - 15.0, 48.0, 30.0), &c.white(0.95)?)?;
         }
     }
     let sign = (middle.0 + 20.0, middle.1 + 20.0);
@@ -702,19 +949,20 @@ pub fn draw_link(ui: &Ui, c: &Canvas, url: &str, thumb: Option<&Thumb>, middle: 
     tinted(c, &icons::LINK, sign, 11.0, WHITE, 0.95)
 }
 
-/// A small note with the start of a text on it.
+/// The start of a text, small.
 fn draw_note(c: &Canvas, text: &str, middle: (f32, f32)) -> Result<()> {
     let area = back(middle);
-    c.card(area, 9.0, &c.color((1.0, 0.95, 0.74), 1.0)?);
+    c.card(area, ROUND, &c.white(0.14)?);
     let start: String = text.trim().chars().take(140).collect();
-    let inside = (area.0 + 5.0, area.1 + 4.0, area.2 - 9.0, area.3 - 8.0);
-    c.text.wrap(c.dc, &start, style(7.0, 520.0, Align::Left), inside, &c.color((0.25, 0.2, 0.08), 1.0)?)
+    let inside = (area.0 + 6.0, area.1 + 5.0, area.2 - 11.0, area.3 - 10.0);
+    c.text.wrap(c.dc, &start, style(7.0, 520.0, Align::Left), inside, &c.white(0.85)?)
 }
 
 impl Activity for Shelf {
     fn repaint(&mut self, ui: &Ui) -> Result<()> {
         // The ink may be another one.
         self.eraser.written = Default::default();
+        self.tiles.iter_mut().for_each(|t| t.face = None);
         self.draw(ui)
     }
 
@@ -725,6 +973,7 @@ impl Activity for Shelf {
     fn arrange(&mut self, ui: &Ui, form: Form) -> Result<()> {
         if form == Form::Expanded && self.form != Form::Expanded {
             crate::sources::shelf::look(self.items());
+            self.anew()?;
         } else if form != Form::Expanded && self.form == Form::Expanded {
             // Opened again, it starts anew.
             self.chosen.clear();
@@ -869,9 +1118,8 @@ mod tests {
 
     /// The picture on the tile at this place.
     #[cfg(target_os = "linux")]
-    fn middle(at: usize) -> (f32, f32) {
-        let (x, y, w, _) = tile(at, W);
-        (x + w / 2.0, y + 40.0)
+    fn on(at: usize) -> (f32, f32) {
+        middle(tile(at, W))
     }
 
     #[cfg(target_os = "linux")]
@@ -879,16 +1127,16 @@ mod tests {
     fn one_goes_alone_and_chosen_ones_go_together() {
         let (ui, _main, mut card) = open(&["a", "b", "c"]);
         let away = (300.0, 390.0);
-        press(&mut card, &ui, middle(1), away);
+        press(&mut card, &ui, on(1), away);
         assert_eq!((card.take(), card.take()), (Some(Want::Drag(vec![path("b")])), None));
         for at in [0, 2] {
-            press(&mut card, &ui, middle(at), middle(at));
+            press(&mut card, &ui, on(at), on(at));
         }
         assert_eq!(card.take(), None);
-        press(&mut card, &ui, middle(2), away);
+        press(&mut card, &ui, on(2), away);
         assert_eq!(card.take(), Some(Want::Drag(vec![path("a"), path("c")])));
         // One that is not chosen still goes alone.
-        press(&mut card, &ui, middle(1), away);
+        press(&mut card, &ui, on(1), away);
         assert_eq!(card.take(), Some(Want::Drag(vec![path("b")])));
         let [_, copy] = buttons(3, W);
         press(&mut card, &ui, (copy.0 + 9.0, copy.1 + 9.0), (copy.0 + 9.0, copy.1 + 9.0));
@@ -899,12 +1147,12 @@ mod tests {
     #[test]
     fn a_second_click_opens_and_what_is_missing_stays() {
         let (ui, _main, mut card) = open(&["a", "b"]);
-        press(&mut card, &ui, middle(0), middle(0));
-        press(&mut card, &ui, middle(0), middle(0));
+        press(&mut card, &ui, on(0), on(0));
+        press(&mut card, &ui, on(0), on(0));
         assert_eq!(card.take(), Some(Want::Open(path("a"))));
         let gone = card.items()[0].id;
         card.change(&ui, |list| list.missing(&[gone])).unwrap();
-        press(&mut card, &ui, middle(0), (300.0, 390.0));
+        press(&mut card, &ui, on(0), (300.0, 390.0));
         assert_eq!(card.take(), None);
         let [all, _] = buttons(2, W);
         press(&mut card, &ui, (all.0 + 9.0, all.1 + 9.0), (300.0, 390.0));
@@ -918,8 +1166,8 @@ mod tests {
         let (link, text) = (Thing::link("https://example.com/a", "").unwrap(), Thing::Text("some words".into()));
         card.change(&ui, |list| list.add(vec![link.clone(), text.clone()], false)).unwrap();
         for (at, want) in [(0, Want::Open(link)), (1, Want::Copy(vec![text]))] {
-            press(&mut card, &ui, middle(at), middle(at));
-            press(&mut card, &ui, middle(at), middle(at));
+            press(&mut card, &ui, on(at), on(at));
+            press(&mut card, &ui, on(at), on(at));
             assert_eq!(card.take(), Some(want));
         }
     }
@@ -952,6 +1200,24 @@ mod tests {
         press(&mut card, &ui, eye, eye);
         card.near(&ui, true).unwrap();
         assert!(card.peek.is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_whole_card_is_there_to_drop_on() {
+        for names in [&[][..], &["a", "b"], &["a", "b", "c", "d", "e", "f"]] {
+            let (ui, _main, mut card) = open(names);
+            let before = card.high();
+            card.near(&ui, true).unwrap();
+            // It never gets smaller below what is dragged.
+            assert!(card.high() >= before.max(WIDE_OPEN) && card.tiles.is_empty());
+            card.above(&ui, true).unwrap();
+            card.land(Some((200.0, 90.0)), 1);
+            card.change(&ui, |list| list.add(vec![path("new")], false)).unwrap();
+            card.arrived(&ui).unwrap();
+            assert_eq!((card.tiles.len(), card.high()), (names.len() + 1, tall(names.len() + 1)));
+            assert!(card.landing.is_none());
+        }
     }
 
     #[cfg(target_os = "linux")]

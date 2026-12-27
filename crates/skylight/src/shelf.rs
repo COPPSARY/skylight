@@ -73,6 +73,8 @@ impl App {
         }
         // A question that waits for an answer stays in front.
         let busy = self.unseen() || self.views.ai.as_ref().is_some_and(Ai::has_asks);
+        // Where on the card the pointer is, for what is let go there.
+        let at = self.cursor().map(|(x, y)| (x - self.inset(Kind::Shelf), y - self.below()));
         let Some(view) = &mut self.views.shelf else { return Ok(()) };
         match news {
             News::Near if busy => Ok(()),
@@ -91,12 +93,20 @@ impl App {
                 // Unless they were dropped here, which was told before.
                 if std::mem::take(&mut self.hauling) {
                     self.start(Timer::Alert, PASSED);
+                    // The place to drop on is gone, and it may have been taller.
+                    self.shown = None;
+                    return self.refresh();
                 }
                 Ok(())
             }
             News::Dropped(all) => {
                 self.hauling = false;
-                view.near(&self.ui, false)?;
+                if all.is_empty() {
+                    view.near(&self.ui, false)?;
+                } else {
+                    view.land(at, all.len());
+                    self.main.catch(&self.ui, crate::views::shelf::LANDS)?;
+                }
                 self.put(all, false)
             }
             News::Copied(all, cut) => self.put(all, cut),
