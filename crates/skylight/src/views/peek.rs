@@ -1,7 +1,7 @@
 //! A closer look at one thing from the shelf, in place of all of them.
 
-use super::parts::{icon, tinted};
-use super::shelf::{draw_link, holds, Area, BLUE, BUTTON, FOOT, HEAD, PAD, WHITE};
+use super::parts::{button, icon, tinted};
+use super::shelf::{draw_link, holds, Area, BUTTON, FOOT, HEAD, PAD, WHITE};
 use crate::i18n::tr;
 use crate::render::icons;
 use crate::render::text::{style, Align, Style};
@@ -125,7 +125,6 @@ impl Peek {
         c.card((x, y, w, h), 14.0, &c.white(0.06)?);
         c.within((x, y, w, h), |c| self.draw_body(ui, c, item, (x, y, w, h)))?;
 
-        let bold = style(14.0, 640.0, Align::Center);
         for (spot, area) in spots(width, many, opens(&item.what)) {
             let middle = (area.0 + area.2 / 2.0, area.1 + area.3 / 2.0);
             match spot {
@@ -134,19 +133,14 @@ impl Peek {
                     let way = if spot == Spot::Before { (&icons::BACK, -1.0) } else { (&icons::MORE, 1.0) };
                     tinted(c, way.0, (middle.0 + way.1, middle.1), 14.0, WHITE, 0.95)?;
                 }
-                Spot::Drag => {
-                    let ink = if item.missing { 0.35 } else { 1.0 };
-                    c.pill(area, &c.color(BLUE, ink)?);
-                    c.text.draw(c.dc, tr("Drag it out"), bold, area, &c.color(WHITE, ink)?)?;
-                }
+                Spot::Drag => button(c, tr("Drag it out"), area, true, if item.missing { 0.35 } else { 1.0 })?,
                 Spot::Open | Spot::Copy => {
                     let said = match spot {
                         Spot::Open => tr("Open"),
                         _ if self.copied => tr("Copied"),
                         _ => tr("Copy"),
                     };
-                    c.pill(area, &c.white(0.13)?);
-                    c.text.draw(c.dc, said, bold, area, &c.white(0.95)?)?;
+                    button(c, said, area, false, 1.0)?;
                 }
                 Spot::Back | Spot::Body => {}
             }
@@ -178,7 +172,8 @@ impl Peek {
                     // Where in the text it is.
                     let long = (area.3 * seen).max(18.0);
                     let at = area.1 + (area.3 - long) * self.from / (self.long - area.3);
-                    c.pill((x + w - 8.0, at, 3.0, long), &c.white(0.3)?);
+                    // Beside the arrow, which is in the middle of this side.
+                    c.pill((x + w - 5.5, at, 3.0, long), &c.white(0.3)?);
                 }
                 Ok(())
             }

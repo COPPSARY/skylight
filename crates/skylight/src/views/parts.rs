@@ -1,7 +1,7 @@
 //! Small animated parts shared by views.
 
 use crate::render::icons::{self, Icon};
-use crate::render::text::{style, Align};
+use crate::render::text::{style, Align, Style};
 use crate::sources::levels::BANDS;
 use crate::sources::media::Art;
 use crate::sources::plugins::Logo;
@@ -46,13 +46,25 @@ pub fn theme_tint() -> Option<(f32, f32, f32)> {
     }
 }
 
-/// What a card is called, at its top. Bolder in a theme with marks of its own.
+/// How the name of a card is written. Bolder in a theme with marks of its own.
+pub fn title_style() -> Style {
+    if theme_tint().is_some() { style(16.5, 800.0, Align::Left) } else { style(14.0, 650.0, Align::Left) }
+}
+
+/// What a card is called, at its top.
 pub fn title(c: &Canvas, text: &str, area: (f32, f32, f32, f32)) -> Result<()> {
-    let (size, heavy, ink) = match theme_tint() {
-        Some(tint) => (16.5, 800.0, c.color(tint, 1.0)?),
-        None => (14.0, 650.0, c.white(0.95)?),
+    let ink = match theme_tint() {
+        Some(tint) => c.color(tint, 1.0)?,
+        None => c.white(0.95)?,
     };
-    c.text.draw(c.dc, text, style(size, heavy, Align::Left), area, &ink)
+    c.text.draw(c.dc, text, title_style(), area, &ink)
+}
+
+/// A button of a card. The one that is meant most is solid.
+pub fn button(c: &Canvas, text: &str, area: (f32, f32, f32, f32), first: bool, alpha: f32) -> Result<()> {
+    c.pill(area, &c.white(if first { 0.95 } else { 0.14 } * alpha)?);
+    let ink = if first { c.color(crate::theme::inverse(), 1.0)? } else { c.white(alpha)? };
+    c.text.draw(c.dc, text, style(14.5, 620.0, Align::Center), area, &ink)
 }
 
 /// Rounded bar with a fill the compositor can move on its own.
