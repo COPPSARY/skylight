@@ -29,12 +29,18 @@ pub struct Picture {
 }
 
 /// The file that comes with a theme.
+#[cfg(not(feature = "store"))]
 pub fn packed(kit: Kit) -> &'static [u8] {
     match kit {
         Kit::Edgerunners => include_bytes!("../../assets/themes/edgerunners.jpg"),
         Kit::Spider => include_bytes!("../../assets/themes/spider.jpg"),
         Kit::Hunter => include_bytes!("../../assets/themes/hunter.jpg"),
     }
+}
+
+#[cfg(feature = "store")]
+pub fn packed(_: Kit) -> &'static [u8] {
+    &[]
 }
 
 fn load(art: &Art) -> Result<Pixels, String> {

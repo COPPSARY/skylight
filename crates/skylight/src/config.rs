@@ -295,7 +295,9 @@ fn copy_over(old: &Path, new: &Path) -> std::io::Result<()> {
     all(old, &part)?;
     let file = part.join("settings.txt");
     let text = fs::read_to_string(&file)?;
-    fs::write(file, text.replace(&*old.to_string_lossy(), &new.to_string_lossy()))?;
+    let text = text.replace(&*old.to_string_lossy(), &new.to_string_lossy());
+    // Written anew, as not all themes are there.
+    fs::write(file, Config::parse(&text).text())?;
     fs::rename(part, new)
 }
 
@@ -325,6 +327,9 @@ impl Default for Config {
 /// Names of the kits in the file, which also start the names of what belongs to
 /// them there.
 fn kit_name(kit: Kit) -> &'static str {
+    if cfg!(feature = "store") {
+        return "";
+    }
     match kit {
         Kit::Edgerunners => "edgerunners",
         Kit::Spider => "spider",
@@ -555,6 +560,7 @@ impl Config {
 
     /// Leaves out lines that make no sense.
     fn parse_over(text: &str, mut c: Self) -> Self {
+        let mut gone = false;
         for line in strip_bom(text).lines().filter(|l| !l.trim_start().starts_with('#')) {
             let Some((key, value)) = line.split_once('=') else { continue };
             let value = value.trim();
@@ -595,7 +601,10 @@ impl Config {
                         .map(|v| v.clamp(0, 100) as u32)
                         .unwrap_or(crate::theme::COVER_TINT_DEFAULT);
                 }
-                "theme_kit" => c.theme.kit = Kit::ALL.into_iter().find(|k| kit_name(*k) == value),
+                "theme_kit" => {
+                    c.theme.kit = Kit::ALL.into_iter().find(|k| kit_name(*k) == value);
+                    gone = !value.is_empty() && c.theme.kit.is_none();
+                }
                 "notch" => c.notch = on,
                 "notch_split" => c.notch_split = on,
                 "split_long" => c.split_long = on,
@@ -708,6 +717,10 @@ impl Config {
                 },
             }
         }
+        if gone {
+            // One that this copy does not have. Gives the corners back too.
+            c.theme.apply(0);
+        }
         c.theme = c.theme.tidy();
         c
     }
@@ -767,7 +780,7 @@ impl Config {
              # Size of the corners, and their style: round, cut, slash, backslash, sharp, hex or bracket.\n\
              theme_corners = {}\n\
              theme_corner_style = {}\n\
-             # A theme with a picture and corners of its own: edgerunners, spider or hunter,\n\
+             # A theme with a picture and corners of its own{},\n\
              # and the corners to go back to after it.\n\
              theme_kit = {}\n\
              theme_corners_before = {}\n\
@@ -818,6 +831,7 @@ impl Config {
                 Back::Picture => "picture",
             },
             hex(t.tint), t.cover, t.blur, t.vivid, t.edge, t.shine, hex(t.line), t.pen, yes(t.snow), yes(t.tree), yes(t.ribbon), yes(t.angel), yes(self.cover_colours), yes(self.cover_tint), self.cover_tint_strength, t.round, corner_name(t.corner),
+            if cfg!(feature = "store") { "" } else { ": edgerunners, spider or hunter" },
             t.kit.map_or("", kit_name),
             t.kept.map_or(String::new(), |(corner, size)| format!("{} {size}", corner_name(corner))),
             pictures,
@@ -1387,7 +1401,7 @@ fn valid_value(key: &str, value: &str) -> bool {
         "theme_cover" | "theme_blur" | "theme_vivid" | "theme_edge" | "theme_shine" | "theme_corners" | "theme_line_width" => value.parse::<u32>().is_ok(),
         "theme_corner_style" => corner(value).is_some(),
         "theme_corners_before" => value.is_empty() || value.split_once(' ').is_some_and(|(style, size)| corner(style).is_some() && size.parse::<u32>().is_ok()),
-        "theme_kit" => value.is_empty() || Kit::ALL.into_iter().any(|kit| kit_name(kit) == value),
+        "theme_kit" => value.is_empty() || cfg!(feature = "store") || Kit::ALL.into_iter().any(|kit| kit_name(kit) == value),
         "auto_hide" => matches!(value, "off" | "apps" | "always"),
         "animations" => matches!(value, "windows" | "on" | "off"),
         "low_battery" | "settings_black" | "pet_minutes" | "focus_minutes" | "break_minutes" => value.parse::<u32>().is_ok(),
@@ -1443,6 +1457,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(not(feature = "store"))]
     fn survives_a_round_trip() {
         let c = Config {
             theme: Theme {
@@ -1621,6 +1636,7 @@ mod tests {
         let base = std::env::temp_dir().join(format!("skylight-copy-over-{}", std::process::id()));
         let (old, new) = (base.join("old"), base.join("store").join("Skylight"));
         let settings = |at: &Path| format!("notch = yes\ntheme_picture = {}", at.join("backgrounds").join("a.png").display());
+        let same = |at: &Path| assert_eq!(Config::parse(&fs::read_to_string(at.join("settings.txt")).unwrap()), Config::parse(&settings(at)));
         copy_over(&old, &new).unwrap();
         assert!(!new.exists());
         fs::create_dir_all(old.join("backgrounds")).unwrap();
@@ -1628,13 +1644,26 @@ mod tests {
         fs::write(old.join("settings.txt"), settings(&old)).unwrap();
         copy_over(&old, &new).unwrap();
         assert_eq!(fs::read_to_string(old.join("settings.txt")).unwrap(), settings(&old));
-        assert_eq!(fs::read_to_string(new.join("settings.txt")).unwrap(), settings(&new));
+        same(&new);
         assert!(new.join("backgrounds").join("a.png").exists());
         // Never over settings that are already there.
         fs::write(old.join("settings.txt"), "notch = no").unwrap();
         copy_over(&old, &new).unwrap();
-        assert_eq!(fs::read_to_string(new.join("settings.txt")).unwrap(), settings(&new));
+        same(&new);
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    #[cfg(feature = "store")]
+    fn a_theme_that_is_not_sold_becomes_the_first_one() {
+        let old = "theme = picture\ntheme_colour = #240d03\ntheme_line_colour = #fcee0a\ntheme_line_width = 2\ntheme_corners = 42\n\
+                   theme_corner_style = cut\ntheme_kit = edgerunners\ntheme_corners_before = round 20\nedgerunners_picture = a.png\nnotch = yes";
+        let c = Config::parse(old);
+        assert_eq!((c.theme.preset(), c.theme.kit, c.theme.art()), (Some(0), None, None));
+        assert_eq!((c.theme.corner, c.theme.round, c.notch), (Corner::Round, 20, true));
+        let text = c.text();
+        assert_eq!(Config::parse(&text), c);
+        assert!(!["edgerunners", "spider", "hunter"].iter().any(|n| text.contains(n)));
     }
 
     #[test]

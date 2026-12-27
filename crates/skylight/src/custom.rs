@@ -1070,7 +1070,9 @@ mod tests {
         let store = CustomStore::load_from(temp_store_dir("own"));
         let mut base = Theme::default();
         base.pictures[0] = Some("mine.png".into());
-        base.pictures[1] = Some("kit.png".into());
+        if crate::theme::SLOTS > 2 {
+            base.pictures[1] = Some("kit.png".into());
+        }
         let mut theme = CustomTheme::new("id".into(), "Plain".into()).to_theme(&store, &base);
         assert_eq!(theme.pictures, base.pictures);
         assert!(theme.lent);
@@ -1090,12 +1092,23 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// One with a picture of its own, or of the user where there is none.
+    fn with_picture() -> Theme {
+        let mut now = Theme::default();
+        if cfg!(feature = "store") {
+            now.apply(9);
+            now.pictures[0] = Some(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/sky.jpg").into());
+        } else {
+            now.apply(11);
+        }
+        now
+    }
+
     #[test]
     fn a_new_theme_starts_from_the_current_look() {
         let dir = temp_store_dir("current");
         let mut store = CustomStore::load_from(dir.clone());
-        let mut now = Theme::default();
-        now.apply(11);
+        let now = with_picture();
         let made = CustomTheme::from_theme("id".into(), store.free_name(), &now, &store);
         assert_eq!((made.back, made.tint, made.line, made.corner), (Back::Picture, now.tint, now.line, now.corner));
         assert!(store.image_path(made.image.as_deref().unwrap()).is_some());
@@ -1111,8 +1124,7 @@ mod tests {
         crate::sources::picture::prepare();
         let base = temp_store_dir("share");
         let store = CustomStore::load_from(base.join("store"));
-        let mut now = Theme::default();
-        now.apply(11);
+        let now = with_picture();
         let theme = CustomTheme::from_theme("id".into(), "My: theme/?".into(), &now, &store);
         let file = store.export(&theme, &base.join("out")).unwrap();
         assert_eq!(file.file_name().unwrap(), "My theme.skytheme");

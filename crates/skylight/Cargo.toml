@@ -7,6 +7,11 @@ repository.workspace = true
 publish.workspace = true
 description = "A lightweight, native island for the top of the desktop."
 
+[features]
+# For what is sold in a store: without the themes whose pictures and names
+# belong to others.
+store = []
+
 [dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }
 notify = "8"

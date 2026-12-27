@@ -10,6 +10,8 @@ For a Store build, copy the three identity values from the MSIX product in Partn
 
     .\packaging\windows\msix.ps1 -IdentityName '<Package/Identity/Name>' -Publisher '<Package/Identity/Publisher>' -PublisherDisplayName '<Package/Properties/PublisherDisplayName>' -DisplayName 'Skylight'
 
+The package is built with the feature `store`, which leaves out the themes whose pictures and names belong to others. Whoever comes from one of them gets the first theme. Test it with `cargo test -p skylight --features store`.
+
 The app shows its Cargo version. The package adds one to the major version and reserves the last field for the Store, so app 0.8.10 maps to package 1.8.10.0. Keep this mapping consistent when updating.
 
 ## Checks on a test account

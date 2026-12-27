@@ -30,6 +30,7 @@ pub enum Corner {
 
 /// A theme that comes with a picture and corners of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "store", allow(dead_code))]
 pub enum Kit {
     Edgerunners,
     Spider,
@@ -37,7 +38,11 @@ pub enum Kit {
 }
 
 impl Kit {
+    #[cfg(not(feature = "store"))]
     pub const ALL: [Self; 3] = [Self::Edgerunners, Self::Spider, Self::Hunter];
+    /// Their pictures and names belong to others, so they are not sold.
+    #[cfg(feature = "store")]
+    pub const ALL: [Self; 0] = [];
 
     /// Where its own picture looks best.
     fn spot(self) -> Spot {
@@ -362,7 +367,7 @@ const fn plain(
     Preset { name, back, tint, cover, blur, vivid, edge, shine, line: [255; 3], pen: 1, corners: None, kit: None, snow: false, tree: false, ribbon: false, angel: false }
 }
 
-pub const PRESETS: [Preset; 16] = [
+pub const PRESETS: [Preset; 13 + Kit::ALL.len()] = [
     plain("Black", Back::Solid, [0, 0, 0], 100, 0, 100, 13, 0),
     plain("Glass", Back::Glass, [16, 17, 22], 42, 26, 150, 42, 30),
     plain("Frosted", Back::Glass, [30, 34, 42], 64, 46, 125, 30, 18),
@@ -373,14 +378,17 @@ pub const PRESETS: [Preset; 16] = [
     plain("Forest", Back::Solid, [9, 36, 26], 100, 0, 100, 20, 16),
     plain("Ember", Back::Solid, [54, 16, 12], 100, 0, 100, 20, 16),
     plain("Picture", Back::Picture, [0, 0, 0], 38, 0, 100, 24, 0),
+    #[cfg(not(feature = "store"))]
     Preset {
         name: "Edgerunners", back: Back::Picture, tint: [36, 13, 3], cover: 60, blur: 0, vivid: 125, edge: 100, shine: 0,
         line: [252, 238, 10], pen: 2, corners: Some((Corner::Cut, 42)), kit: Some(Kit::Edgerunners), snow: false, tree: false, ribbon: false, angel: false,
     },
+    #[cfg(not(feature = "store"))]
     Preset {
         name: "Spider-Man", back: Back::Picture, tint: [6, 3, 18], cover: 48, blur: 0, vivid: 120, edge: 100, shine: 0,
         line: [255, 36, 60], pen: 2, corners: Some((Corner::Slash, 42)), kit: Some(Kit::Spider), snow: false, tree: false, ribbon: false, angel: false,
     },
+    #[cfg(not(feature = "store"))]
     Preset {
         name: "Hunter x Hunter", back: Back::Picture, tint: [4, 14, 5], cover: 54, blur: 0, vivid: 115, edge: 100, shine: 0,
         line: [168, 255, 32], pen: 2, corners: Some((Corner::Cut, 42)), kit: Some(Kit::Hunter), snow: false, tree: false, ribbon: false, angel: false,
@@ -406,7 +414,7 @@ impl Default for Theme {
             back: p.back, tint: p.tint, cover: p.cover, blur: p.blur, vivid: p.vivid, edge: p.edge, shine: p.shine,
             line: p.line, pen: p.pen, snow: p.snow, tree: p.tree, ribbon: p.ribbon, angel: p.angel, corner: Corner::Round, round: 42, kept: None, kit: None, lent: false,
             pictures: Default::default(),
-            spots: [Spot::default(), Kit::ALL[0].spot(), Kit::ALL[1].spot(), Kit::ALL[2].spot(), Spot::default()],
+            spots: std::array::from_fn(|slot| slot.checked_sub(1).and_then(|n| Kit::ALL.get(n)).map_or(Spot::default(), |k| k.spot())),
         }
     }
 }
@@ -556,7 +564,8 @@ mod tests {
     #[test]
     fn presets_know_themselves_and_are_in_range() {
         for (i, p) in PRESETS.iter().enumerate() {
-            let mut t = Theme { pictures: [Some("a.png".into()), None, None, None, None], ..Default::default() };
+            let mut t = Theme::default();
+            t.pictures[0] = Some("a.png".into());
             t.apply(i);
             assert_eq!((t.preset(), t.pictures[0].as_deref()), (Some(i), Some("a.png")));
             assert_eq!(t.clone().tidy(), t, "{}", p.name);
@@ -566,6 +575,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "store"))]
     fn a_kit_gives_the_corners_back() {
         let kits: Vec<usize> = (0..PRESETS.len()).filter(|i| PRESETS[*i].kit.is_some()).collect();
         assert_eq!(kits.len(), Kit::ALL.len());
@@ -583,6 +593,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "store"))]
     fn each_theme_remembers_its_own_picture() {
         let mut t = Theme::default();
         assert_eq!(t.art(), None);

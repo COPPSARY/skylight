@@ -16,11 +16,12 @@ Push-Location $root
 try {
     $sep = [char]31
     $env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$root=src$sep--remap-path-prefix=$env:USERPROFILE=home"
-    cargo build --workspace --release --locked
+    # In a folder of its own, so that these never get into the other downloads.
+    cargo build --workspace --release --locked --features skylight/store --target-dir target\store
     if ($LASTEXITCODE) { throw 'Release build failed.' }
     $metadata = cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json
     $version = [version]($metadata.packages | Where-Object name -eq 'skylight').version
-    $release = Join-Path $metadata.target_directory 'release'
+    $release = Join-Path $root 'target\store\release'
     $stage = (New-Item -ItemType Directory -Path (Join-Path $metadata.target_directory ("msix-" + [guid]::NewGuid()))).FullName
     $assets = New-Item -ItemType Directory -Path "$stage\Assets"
     foreach ($file in 'skylight.exe','skylight-hook.exe') {
@@ -28,6 +29,9 @@ try {
         $bytes = [IO.File]::ReadAllBytes($path)
         if ([BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes,60)+4) -ne 0x8664) { throw "Expected x64 $file" }
         if ([Text.Encoding]::GetEncoding(28591).GetString($bytes).Contains($env:USERPROFILE)) { throw "$file still contains the user folder" }
+        foreach ($name in 'Edgerunners','Spider-Man','Hunter x Hunter') {
+            if ([Text.Encoding]::GetEncoding(28591).GetString($bytes).IndexOf($name, [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "$file still contains $name" }
+        }
         Copy-Item -LiteralPath $path -Destination $stage
     }
     Copy-Item LICENSE,crates\skylight\assets\*-font-license.txt -Destination $stage
