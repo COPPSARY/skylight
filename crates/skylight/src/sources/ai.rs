@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg_attr(windows, path = "../windows/sources/ai.rs")]
 #[cfg_attr(target_os = "macos", path = "../mac/sources/ai.rs")]
@@ -455,6 +455,8 @@ fn links(text: &str) -> String {
 
 const LOOK: Duration = Duration::from_secs(8);
 const LOOK_BUSY: Duration = Duration::from_secs(2);
+/// What writes a log is taken to be the same process for this long, while that one runs.
+const SAME: Duration = Duration::from_secs(30);
 const TAIL: u64 = 192 * 1024;
 /// Enough of a log's end to find when it was last written to.
 const PEEK: u64 = 16 * 1024;
@@ -471,6 +473,8 @@ const FORGOTTEN: i64 = 30 * 86_400;
 
 fn watch(root: &Path) {
     let mut watcher = Watcher::default();
+    // What wrote the last log, as going through all processes takes a while.
+    let mut known: Option<(Instant, PathBuf, Vec<u32>, u32)> = None;
     loop {
         if !FOLLOW.load(Relaxed) {
             // Begin afresh once it is wanted again.
@@ -483,8 +487,14 @@ fn watch(root: &Path) {
                 post(Event::Ai(1, Update::Limits(limits)));
             }
             let Some(phase) = found.phase else { continue };
-            let pids = running(LOGGED.trim_start_matches('.'));
-            let (pids, owner) = lineage(pids, LOGGED);
+            known = known.filter(|(at, log, _, owner)| at.elapsed() < SAME && *log == path && exe(*owner).is_some());
+            let (pids, owner) = match &known {
+                Some((_, _, pids, owner)) => (pids.clone(), Some(*owner)),
+                None => lineage(running(LOGGED.trim_start_matches('.')), LOGGED),
+            };
+            if let (None, Some(owner)) = (&known, owner) {
+                known = Some((Instant::now(), path.clone(), pids.clone(), owner));
+            }
             post(Event::Ai(1, Update::Activity(Activity {
                 session: thread(&path),
                 phase,
