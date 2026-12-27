@@ -94,6 +94,12 @@ impl Gpu {
         Ok(CompositionDrawingSurface::from_image(image))
     }
 
+    /// Whether other pixels were put into a surface that is there already. Here a
+    /// new one costs no more.
+    pub fn again(&self, _: &CompositionDrawingSurface, _: &[u8], _: (u32, u32)) -> Result<bool> {
+        Ok(false)
+    }
+
     /// Draws the image cut to a circle.
     pub fn circle(
         &self, dc: &ID2D1DeviceContext, pixels: &[u8], side: u32, (x, y): (f32, f32), radius: f32,

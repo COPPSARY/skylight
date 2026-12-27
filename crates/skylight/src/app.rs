@@ -261,6 +261,8 @@ pub struct App {
     loaded: Option<(crate::theme::Art, f32)>,
     /// Moves it, if it can.
     reel: Option<crate::sources::reel::Reel>,
+    /// Where its pictures are drawn, one after another, and their size.
+    film: Option<(windows::UI::Composition::CompositionDrawingSurface, (u32, u32))>,
     /// Leads to the settings. Sits in the bubble beside the open island.
     gear: Layer,
     /// The user's own things on the bar, and the battery as last read. The
@@ -650,6 +652,7 @@ impl App {
             trimmed: Instant::now(),
             loaded: None,
             reel: None,
+            film: None,
             rested: 0.0,
             drawn: (0.0, 0.0, 0.0),
             area: (0.0, 0.0, 0.0),
@@ -1423,7 +1426,7 @@ impl App {
                 #[cfg(target_os = "linux")]
                 Event::Desktop(news) => self.desktop(news)?,
                 Event::Picture(got) => self.pictured(got.map(|p| *p))?,
-                Event::Reel(frame) => self.reeled(&frame)?,
+                Event::Reel(frame) => self.reeled(*frame)?,
                 Event::Behind(Pane::Settings, shot) => {
                     if let Some(settings) = &mut self.settings {
                         settings.show_behind(&self.ui, shot)?;
