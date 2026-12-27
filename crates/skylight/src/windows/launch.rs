@@ -102,9 +102,9 @@ unsafe fn activate(id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Opens a classic program by its id in the Start menu, for one that has only
-/// hidden windows. Says nothing if there is none.
-fn start(id: &str) {
+/// Opens an app by its id in the Start menu, as that does. Also brings up a
+/// classic program that has only hidden windows. Says nothing if there is none.
+pub fn start(id: &str) {
     let item = HSTRING::from(format!("shell:AppsFolder\\{id}"));
     std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);

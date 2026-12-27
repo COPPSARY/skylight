@@ -17,6 +17,7 @@ use crate::views::ai::Ai;
 use crate::views::call::{self, Call};
 use crate::views::connect::Connect;
 use crate::views::focus::{Change, Focus};
+use crate::views::launcher::{self, Launcher};
 use crate::views::memory::{Memory, CALM, HIGH};
 use crate::views::menu::{Menu, Page};
 use crate::views::music::Music;
@@ -337,6 +338,7 @@ struct Views {
     shelf: Option<crate::views::shelf::Shelf>,
     status: Option<StatusView>,
     memory: Option<Memory>,
+    launcher: Option<Launcher>,
     plugins: Option<Plugins>,
     visit: Option<Visit>,
     menu: Option<Menu>,
@@ -346,7 +348,7 @@ struct Views {
 impl Views {
     /// Every view there is.
     fn all(&mut self) -> impl Iterator<Item = &mut dyn Activity> {
-        let all: [Option<&mut dyn Activity>; 19] = [
+        let all: [Option<&mut dyn Activity>; 20] = [
             self.connect.as_mut().map(|v| v as _),
             self.music.as_mut().map(|v| v as _),
             self.ai.as_mut().map(|v| v as _),
@@ -362,6 +364,7 @@ impl Views {
             self.shelf.as_mut().map(|v| v as _),
             self.status.as_mut().map(|v| v as _),
             self.memory.as_mut().map(|v| v as _),
+            self.launcher.as_mut().map(|v| v as _),
             self.plugins.as_mut().map(|v| v as _),
             self.visit.as_mut().map(|v| v as _),
             self.menu.as_mut().map(|v| v as _),
@@ -389,6 +392,7 @@ impl Views {
             Kind::Shelf => self.shelf.as_mut().map(|v| v as _),
             Kind::Status => self.status.as_mut().map(|v| v as _),
             Kind::Memory => self.memory.as_mut().map(|v| v as _),
+            Kind::Launcher => self.launcher.as_mut().map(|v| v as _),
             Kind::Plugin => self.plugins.as_mut().map(|v| v as _),
             Kind::Pet => self.visit.as_mut().map(|v| v as _),
             Kind::Menu => self.menu.as_mut().map(|v| v as _),
@@ -446,6 +450,7 @@ pub fn run() -> Result<()> {
         a.state.set_ready(Kind::Todo, a.config.todo_card);
         a.views.calendar = Calendar::new(&a.ui, &a.main, &a.bubble).ok();
         a.state.set_ready(Kind::Calendar, a.config.calendar_card);
+        a.state.set_ready(Kind::Launcher, a.config.launcher_card);
         // Also tells what was due while the computer was off.
         a.plan()?;
         if a.config.clip_card {
@@ -995,6 +1000,7 @@ impl App {
         // Split, they are part of the two sides, not a length of their own.
         let own = if split { 0.0 } else { self.extras.width() };
         self.state.extra = self.extras.width() + self.extras_right.width() > 0.0;
+        self.keep_launcher()?;
         let view = self.state.view();
         self.opened = self.lay_out(view)?;
         let card = self.opened;
@@ -1055,7 +1061,7 @@ impl App {
                 }
                 _ => (Form::Bar(first), Form::Bar(second)),
             };
-            for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Call, Kind::Run, Kind::Connect, Kind::Focus, Kind::Todo, Kind::Calendar, Kind::Clips, Kind::Shelf, Kind::Status, Kind::Memory, Kind::Plugin, Kind::Pet, Kind::Reminder, Kind::Update, Kind::Menu] {
+            for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Call, Kind::Run, Kind::Connect, Kind::Focus, Kind::Todo, Kind::Calendar, Kind::Clips, Kind::Shelf, Kind::Status, Kind::Memory, Kind::Launcher, Kind::Plugin, Kind::Pet, Kind::Reminder, Kind::Update, Kind::Menu] {
                 if let Some(a) = self.views.get(kind) {
                     let form = match (view, kind) {
                         (View::Bar { music: true, .. }, Kind::Music) => music_part,
@@ -1501,6 +1507,11 @@ impl App {
                     }
                 }
                 Event::Shelf(news) => self.shelf(news)?,
+                Event::Launcher(news) => {
+                    if let Some(view) = &mut self.views.launcher {
+                        view.news(&self.ui, news)?;
+                    }
+                }
                 Event::Dropped => self.dropped()?,
                 Event::Pins(saved) => {
                     if let Some(view) = &mut self.views.clips {
@@ -1605,7 +1616,7 @@ impl App {
 
     fn typing(&self) -> bool {
         self.views.ai.as_ref().is_some_and(Ai::typing) || self.views.todo.as_ref().is_some_and(Todo::typing)
-            || self.views.clips.as_ref().is_some_and(Clips::typing)
+            || self.views.clips.as_ref().is_some_and(Clips::typing) || self.views.launcher.as_ref().is_some_and(Launcher::typing)
     }
 
     fn typed(&mut self, unit: u16) -> Result<()> {
@@ -1630,6 +1641,14 @@ impl App {
                 self.start(Timer::Close, CLOSE);
             }
             return self.refresh();
+        }
+        if let Some(view) = self.views.launcher.as_mut().filter(|v| v.typing()) {
+            if view.key(&self.ui, unit)? {
+                if let Some(text) = window::clipboard(self.windows.input) {
+                    view.paste(&self.ui, &text)?;
+                }
+            }
+            return self.launcher_wanted();
         }
         let Some(view) = &mut self.views.ai else { return Ok(()) };
         let asked = view.has_asks();
@@ -1657,6 +1676,9 @@ impl App {
             view.stop_typing(&self.ui)?;
         }
         if let Some(view) = self.views.clips.as_mut().filter(|v| v.typing()) {
+            view.stop_typing(&self.ui)?;
+        }
+        if let Some(view) = self.views.launcher.as_mut().filter(|v| v.typing()) {
             view.stop_typing(&self.ui)?;
         }
         if !self.hover {
@@ -1703,6 +1725,47 @@ impl App {
             Some(Want::Drag(what)) => self.dragging = crate::drag::start(self.windows.input, &what),
             None => {}
         }
+    }
+
+    /// Makes the launcher once it is first needed, as many never open it.
+    fn keep_launcher(&mut self) -> Result<()> {
+        if self.views.launcher.is_none() && self.state.view() == View::Expanded(Kind::Launcher) {
+            let mut view = Launcher::new(&self.ui, &self.main, &self.bubble)?;
+            view.set_pins(&self.ui, &self.config.launcher_pins)?;
+            self.views.launcher = Some(view);
+        }
+        Ok(())
+    }
+
+    /// Pins an app in the launcher, after those that are, or takes its pin off.
+    fn pin_app(&mut self, id: String) -> Result<()> {
+        let pins = &mut self.config.launcher_pins;
+        match pins.iter().position(|p| *p == id) {
+            Some(at) => _ = pins.remove(at),
+            // They are saved on one line, with this between them.
+            None if id.contains(['|', '\n', '\r']) => return Ok(()),
+            None => pins.push(id),
+        }
+        if let Some(view) = &mut self.views.launcher {
+            view.set_pins(&self.ui, &self.config.launcher_pins)?;
+        }
+        self.save_config();
+        Ok(())
+    }
+
+    /// Starts the app that was chosen, and closes the launcher after.
+    fn launcher_wanted(&mut self) -> Result<()> {
+        match self.views.launcher.as_mut().and_then(Launcher::take) {
+            Some(launcher::Want::Start(id)) => launch::start(&id),
+            Some(launcher::Want::Close) => {}
+            Some(launcher::Want::Pin(id)) => return self.pin_app(id),
+            None => return Ok(()),
+        }
+        self.state.close();
+        self.parked = os::pointer();
+        // Over an app the bar does not stay without the pointer.
+        self.start(Timer::Close, CALLED);
+        self.end_alert()
     }
 
     /// What was dragged out is let go, wherever that was.
@@ -2150,8 +2213,8 @@ impl App {
         let kind = match id {
             4 if !self.config.clip_card => return Ok(()),
             // The same key closes it again.
-            1 | 4 if match self.state.view() {
-                View::Expanded(kind) => id == 1 || kind == Kind::Clips,
+            1 | 4 | 5 if match self.state.view() {
+                View::Expanded(kind) => id == 1 || kind == if id == 4 { Kind::Clips } else { Kind::Launcher },
                 _ => false,
             } => {
                 self.state.close();
@@ -2173,6 +2236,11 @@ impl App {
                 self.state.peek(true);
                 Some(Kind::Clips)
             }
+            5 => {
+                self.state.reveal();
+                self.state.peek(true);
+                Some(Kind::Launcher)
+            }
             _ => {
                 let _ = self.player.send(media::Command::Toggle);
                 return Ok(());
@@ -2184,6 +2252,12 @@ impl App {
         // A question that waits for an answer stays in front.
         if id == 4 && self.state.view() == View::Expanded(Kind::Clips) {
             if let Some(view) = &mut self.views.clips {
+                view.search(&self.ui)?;
+            }
+        }
+        if id == 5 && self.state.view() == View::Expanded(Kind::Launcher) {
+            self.keep_launcher()?;
+            if let Some(view) = &mut self.views.launcher {
                 view.search(&self.ui)?;
             }
         }
@@ -2516,6 +2590,9 @@ impl App {
         if kind == Kind::Shelf {
             self.shelf_wanted()?;
         }
+        if kind == Kind::Launcher {
+            self.launcher_wanted()?;
+        }
         Ok(used)
     }
 
@@ -2574,7 +2651,7 @@ impl App {
         }
         self.light(self.on_gear(x, y))?;
         // Settings light up the row under the pointer.
-        if self.pressed || matches!(self.state.view(), View::Expanded(Kind::Menu | Kind::Shelf)) {
+        if self.pressed || matches!(self.state.view(), View::Expanded(Kind::Menu | Kind::Shelf | Kind::Launcher)) {
             self.offer(Pointer::Move, x, y)?;
             if self.dragging {
                 // The island makes way for where it is dropped.
@@ -2733,6 +2810,9 @@ impl App {
         if let Some(shelf) = &mut self.views.shelf {
             shelf.unhover(&self.ui)?;
         }
+        if let Some(launcher) = &mut self.views.launcher {
+            launcher.unhover(&self.ui)?;
+        }
         self.hover = false;
         self.petted = false;
         self.light(false)?;
@@ -2751,7 +2831,7 @@ impl App {
         let asked = self.views.ai.as_ref().is_some_and(Ai::has_asks);
         self.offer(Pointer::Up, x, y)?;
         // Of whichever view, as another one may be on show by now.
-        for kind in [Kind::Music, Kind::Ai, Kind::Focus, Kind::Todo, Kind::Calendar, Kind::Clips, Kind::Shelf, Kind::Call, Kind::Plugin] {
+        for kind in [Kind::Music, Kind::Ai, Kind::Focus, Kind::Todo, Kind::Calendar, Kind::Clips, Kind::Shelf, Kind::Launcher, Kind::Call, Kind::Plugin] {
             if let Some(bead) = self.views.get(kind).and_then(|a| a.bead()) {
                 bead.let_go(&self.ui)?;
             }

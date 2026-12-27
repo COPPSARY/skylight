@@ -43,7 +43,7 @@ pub(super) const SECTIONS: [Section; 8] = [
     },
     Section {
         name: "General", icon: &icons::MIXER, tint: (0.45, 0.45, 0.5),
-        tabs: &[(Page::General, "General"), (Page::Keys, "Shortcuts")],
+        tabs: &[(Page::General, "General"), (Page::Launcher, "Launcher"), (Page::Keys, "Shortcuts")],
     },
 ];
 
@@ -88,7 +88,7 @@ mod tests {
             assert!(SECTIONS[section(*page)].tabs.iter().any(|t| t.0 == *page));
         }
         // All but the quick menu, the search, and the studio with its editor.
-        assert_eq!(all.len(), if cfg!(windows) { 22 } else { 21 });
+        assert_eq!(all.len(), if cfg!(windows) { 23 } else { 22 });
         assert!(SIDE_Y + SECTIONS.len() as f32 * TAB < SIZE.1);
     }
 

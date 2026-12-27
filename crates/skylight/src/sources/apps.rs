@@ -12,7 +12,9 @@ pub use sys::exe;
 #[cfg(windows)]
 pub use sys::{icon, notified, opener, packages};
 #[cfg(target_os = "linux")]
-pub use sys::{entries, entry, picture};
+pub use sys::{entries, entry, installed, picture};
+#[cfg(target_os = "macos")]
+pub use sys::{called, face};
 
 /// The program of a running process, as `calls::running` lists it.
 pub fn app(pid: u32) -> Option<String> {

@@ -55,14 +55,27 @@ fn installed(id: &str) -> Option<String> {
     }
 }
 
+/// The name Finder shows for an app.
+pub fn called(path: &str) -> String {
+    objc2::rc::autoreleasepool(|_| unsafe {
+        let files: Object = msg_send![class!(NSFileManager), defaultManager];
+        let name: Retained<NSString> = msg_send![&*files, displayNameAtPath: &*NSString::from_str(path)];
+        let name = name.to_string();
+        let name = name.strip_suffix(".app").unwrap_or(&name);
+        if name.is_empty() { last(path) } else { name.to_owned() }
+    })
+}
+
+/// The name and icon of the app in this folder.
+pub fn face(path: &str, side: u32) -> Face {
+    objc2::rc::autoreleasepool(|_| shown(path, side))
+}
+
 /// The name and icon Finder shows for a file.
 fn shown(path: &str, side: u32) -> Face {
+    let name = called(path);
     unsafe {
         let text = NSString::from_str(path);
-        let files: Object = msg_send![class!(NSFileManager), defaultManager];
-        let name: Retained<NSString> = msg_send![&*files, displayNameAtPath: &*text];
-        let name = name.to_string();
-        let name = name.strip_suffix(".app").unwrap_or(&name).to_owned();
         let workspace: Object = msg_send![class!(NSWorkspace), sharedWorkspace];
         let icon: Object = msg_send![&*workspace, iconForFile: &*text];
         let mut area = cf::rect(0.0, 0.0, side as f64, side as f64);
@@ -74,7 +87,7 @@ fn shown(path: &str, side: u32) -> Face {
             let accent = accent(&pixels);
             Arc::new(Art { pixels, side, accent })
         });
-        Face { name: if name.is_empty() { last(path) } else { name }, icon }
+        Face { name, icon }
     }
 }
 
