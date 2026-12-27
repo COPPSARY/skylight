@@ -17,7 +17,7 @@ use crate::views::ai::Ai;
 use crate::views::call::{self, Call};
 use crate::views::connect::Connect;
 use crate::views::focus::{Change, Focus};
-use crate::views::launcher::LauncherView;
+use crate::views::launcher::{self, Launcher};
 use crate::views::memory::{Memory, CALM, HIGH};
 use crate::views::menu::{Menu, Page};
 use crate::views::music::Music;
@@ -338,7 +338,7 @@ struct Views {
     shelf: Option<crate::views::shelf::Shelf>,
     status: Option<StatusView>,
     memory: Option<Memory>,
-    launcher: Option<LauncherView>,
+    launcher: Option<Launcher>,
     plugins: Option<Plugins>,
     visit: Option<Visit>,
     menu: Option<Menu>,
@@ -1505,6 +1505,11 @@ impl App {
                     }
                 }
                 Event::Shelf(news) => self.shelf(news)?,
+                Event::Launcher(news) => {
+                    if let Some(view) = &mut self.views.launcher {
+                        view.news(&self.ui, news)?;
+                    }
+                }
                 Event::Dropped => self.dropped()?,
                 Event::Pins(saved) => {
                     if let Some(view) = &mut self.views.clips {
@@ -1609,7 +1614,7 @@ impl App {
 
     fn typing(&self) -> bool {
         self.views.ai.as_ref().is_some_and(Ai::typing) || self.views.todo.as_ref().is_some_and(Todo::typing)
-            || self.views.clips.as_ref().is_some_and(Clips::typing)
+            || self.views.clips.as_ref().is_some_and(Clips::typing) || self.views.launcher.as_ref().is_some_and(Launcher::typing)
     }
 
     fn typed(&mut self, unit: u16) -> Result<()> {
@@ -1634,6 +1639,14 @@ impl App {
                 self.start(Timer::Close, CLOSE);
             }
             return self.refresh();
+        }
+        if let Some(view) = self.views.launcher.as_mut().filter(|v| v.typing()) {
+            if view.key(&self.ui, unit)? {
+                if let Some(text) = window::clipboard(self.windows.input) {
+                    view.paste(&self.ui, &text)?;
+                }
+            }
+            return self.launcher_wanted();
         }
         let Some(view) = &mut self.views.ai else { return Ok(()) };
         let asked = view.has_asks();
@@ -1661,6 +1674,9 @@ impl App {
             view.stop_typing(&self.ui)?;
         }
         if let Some(view) = self.views.clips.as_mut().filter(|v| v.typing()) {
+            view.stop_typing(&self.ui)?;
+        }
+        if let Some(view) = self.views.launcher.as_mut().filter(|v| v.typing()) {
             view.stop_typing(&self.ui)?;
         }
         if !self.hover {
@@ -1707,6 +1723,20 @@ impl App {
             Some(Want::Drag(what)) => self.dragging = crate::drag::start(self.windows.input, &what),
             None => {}
         }
+    }
+
+    /// Starts the app that was chosen, and closes the launcher after.
+    fn launcher_wanted(&mut self) -> Result<()> {
+        match self.views.launcher.as_mut().and_then(Launcher::take) {
+            Some(launcher::Want::Start(id)) => launch::start(&id),
+            Some(launcher::Want::Close) => {}
+            None => return Ok(()),
+        }
+        self.state.close();
+        self.parked = os::pointer();
+        // Over an app the bar does not stay without the pointer.
+        self.start(Timer::Close, CALLED);
+        self.end_alert()
     }
 
     /// What was dragged out is let go, wherever that was.
@@ -2520,6 +2550,9 @@ impl App {
         if kind == Kind::Shelf {
             self.shelf_wanted()?;
         }
+        if kind == Kind::Launcher {
+            self.launcher_wanted()?;
+        }
         Ok(used)
     }
 
@@ -2578,7 +2611,7 @@ impl App {
         }
         self.light(self.on_gear(x, y))?;
         // Settings light up the row under the pointer.
-        if self.pressed || matches!(self.state.view(), View::Expanded(Kind::Menu | Kind::Shelf)) {
+        if self.pressed || matches!(self.state.view(), View::Expanded(Kind::Menu | Kind::Shelf | Kind::Launcher)) {
             self.offer(Pointer::Move, x, y)?;
             if self.dragging {
                 // The island makes way for where it is dropped.
@@ -2737,6 +2770,9 @@ impl App {
         if let Some(shelf) = &mut self.views.shelf {
             shelf.unhover(&self.ui)?;
         }
+        if let Some(launcher) = &mut self.views.launcher {
+            launcher.unhover(&self.ui)?;
+        }
         self.hover = false;
         self.petted = false;
         self.light(false)?;
@@ -2755,7 +2791,7 @@ impl App {
         let asked = self.views.ai.as_ref().is_some_and(Ai::has_asks);
         self.offer(Pointer::Up, x, y)?;
         // Of whichever view, as another one may be on show by now.
-        for kind in [Kind::Music, Kind::Ai, Kind::Focus, Kind::Todo, Kind::Calendar, Kind::Clips, Kind::Shelf, Kind::Call, Kind::Plugin] {
+        for kind in [Kind::Music, Kind::Ai, Kind::Focus, Kind::Todo, Kind::Calendar, Kind::Clips, Kind::Shelf, Kind::Launcher, Kind::Call, Kind::Plugin] {
             if let Some(bead) = self.views.get(kind).and_then(|a| a.bead()) {
                 bead.let_go(&self.ui)?;
             }

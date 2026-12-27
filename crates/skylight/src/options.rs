@@ -968,16 +968,16 @@ impl App {
         self.fill_settings(Some(Page::Talk), None)
     }
 
-    pub(super) fn open_launcher(&mut self) -> Result<()> {
+    /// Shows the apps that are installed, ready to search.
+    fn open_launcher(&mut self) -> Result<()> {
         if self.views.launcher.is_none() {
-            self.views.launcher = Some(crate::views::launcher::LauncherView::new(&self.ui, &self.main, &self.bubble)?);
+            self.views.launcher = Some(Launcher::new(&self.ui, &self.main, &self.bubble)?);
         }
-        if let Some(v) = &mut self.views.launcher {
-            v.refresh_apps(&self.ui)?;
+        if let Some(view) = &mut self.views.launcher {
+            view.search(&self.ui)?;
         }
-        self.state.set_ready(Kind::Launcher, true);
+        // Not one of the cards to swipe through. It is only there when asked for.
         self.state.open(Kind::Launcher);
-        self.look()?;
         self.refresh()
     }
 

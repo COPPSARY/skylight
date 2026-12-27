@@ -316,6 +316,14 @@ all of it off.
 
 It does not open under a fullscreen app, and what you drag from a program that runs as administrator is not noticed.
 
+## App launcher
+
+Right-click the island and choose **App launcher** to see the apps that are installed. Type to find one, and press Enter to start the
+first, or click any of them. The first letters of its words are enough, such as `vsc` for Visual Studio Code. Scroll for more, and press Esc
+to close it.
+
+Websites, manuals and uninstallers from the Start menu are left out, as are entries that Linux apps hide from menus.
+
 ## Your own things on the bar
 
 Under **Bar** in settings you can put the time, the date, the battery, the number of tasks left and an
