@@ -4,6 +4,8 @@
 use windows::core::{w, Result, BOOL, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -105,14 +107,59 @@ pub fn copy(owner: HWND, text: &str) {
     }
 }
 
+/// All monitors, each with the bottom of what its taskbar leaves free.
+fn monitors() -> Vec<(crate::screen::Screen, i32)> {
+    unsafe extern "system" fn each(monitor: HMONITOR, _: HDC, _: *mut RECT, all: LPARAM) -> BOOL {
+        unsafe {
+            let all = &mut *(all.0 as *mut Vec<(crate::screen::Screen, i32)>);
+            let mut info = MONITORINFOEXW::default();
+            info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+            if GetMonitorInfoW(monitor, &mut info.monitorInfo).as_bool() {
+                let (mut across, mut down) = (96, 96);
+                let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut across, &mut down);
+                let r = info.monitorInfo.rcMonitor;
+                let name = String::from_utf16_lossy(&info.szDevice);
+                let screen = crate::screen::Screen {
+                    id: name.trim_end_matches('\0').trim_start_matches(r"\\.\").to_owned(),
+                    x: r.left, y: r.top, width: r.right - r.left, height: r.bottom - r.top,
+                    scale: across as f32 / 96.0,
+                    // MONITORINFOF_PRIMARY
+                    main: info.monitorInfo.dwFlags & 1 != 0,
+                };
+                all.push((screen, info.monitorInfo.rcWork.bottom));
+            }
+            BOOL(1)
+        }
+    }
+    let mut all: Vec<(crate::screen::Screen, i32)> = Vec::new();
+    let _ = unsafe { EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut all as *mut _ as isize)) };
+    all
+}
+
+/// The monitor of the island and the bottom of its free area.
+fn monitor() -> (crate::screen::Screen, i32) {
+    let all = monitors();
+    let screens: Vec<_> = all.iter().map(|m| m.0.clone()).collect();
+    let on = crate::screen::current(&screens).map(|s| s.id.clone());
+    all.into_iter().find(|m| Some(&m.0.id) == on.as_ref()).unwrap_or_else(|| {
+        let (width, height) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        (crate::screen::Screen { id: String::new(), x: 0, y: 0, width, height, scale: 1.0, main: true }, height)
+    })
+}
+
 /// Tallest an island may get: down to the taskbar, with some air.
 pub fn tallest(scale: f32) -> f32 {
-    let mut area = RECT::default();
-    let read = unsafe {
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut area as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0))
-    };
-    let bottom = if read.is_ok() && area.bottom > 0 { area.bottom as f32 / scale } else { 640.0 };
-    (bottom - TOP - 24.0).max(CANVAS.1 - 40.0)
+    let (screen, bottom) = monitor();
+    let room = if bottom > screen.y { (bottom - screen.y) as f32 / scale } else { 640.0 };
+    (room - TOP - 24.0).max(CANVAS.1 - 40.0)
+}
+
+/// Picks the screen before there are windows to move.
+pub fn prepare(choice: &str) {
+    let all: Vec<_> = monitors().into_iter().map(|m| m.0).collect();
+    let mut at = POINT::default();
+    let pointer = unsafe { GetCursorPos(&mut at) }.ok().map(|_| (at.x, at.y));
+    crate::screen::choose(&all, choice, pointer, true);
 }
 
 pub struct Windows {
@@ -154,6 +201,9 @@ impl Windows {
             // Alpha 1 is invisible but still receives the mouse.
             SetLayeredWindowAttributes(input, COLORREF(0), 1, LWA_ALPHA)?;
 
+            // Moved there first, so that it tells the scale of that monitor.
+            let on = monitor().0;
+            let _ = SetWindowPos(visual, None, on.x, on.y, 1, 1, SWP_NOACTIVATE | SWP_NOZORDER);
             let me = Self { visual, input, scale: GetDpiForWindow(visual) as f32 / 96.0, room: CANVAS.1, notch: false };
             me.join();
             me.place()?;
@@ -179,7 +229,7 @@ impl Windows {
 
     /// Part of the canvas in pixels on the screen, `height` in DIPs.
     pub fn on_screen(&self, left: f32, width: f32, height: f32) -> RECT {
-        let (x, y) = (self.origin() + self.px(left), self.px(self.top()));
+        let (x, y) = (self.origin() + self.px(left), self.edge_y() + self.px(self.top()));
         RECT { left: x, top: y, right: x + self.px(width), bottom: y + self.px(height) }
     }
 
@@ -211,12 +261,27 @@ impl Windows {
         }
     }
 
-    /// Puts the canvas at the top centre of the main display.
+    pub fn screens(&self) -> Vec<crate::screen::Screen> {
+        monitors().into_iter().map(|m| m.0).collect()
+    }
+
+    pub fn pointer_anywhere(&self) -> Option<(i32, i32)> {
+        let mut at = POINT::default();
+        unsafe { GetCursorPos(&mut at) }.ok()?;
+        Some((at.x, at.y))
+    }
+
+    /// Pointer height on the top edge of the island's monitor.
+    pub fn edge_y(&self) -> i32 {
+        monitor().0.y
+    }
+
+    /// Puts the canvas at the top centre of its monitor.
     pub fn place(&self) -> Result<()> {
         let (w, h) = (self.px(CANVAS.0), self.px(self.room));
         unsafe {
             SetWindowPos(
-                self.visual, Some(HWND_TOPMOST), self.origin(), self.px(self.top()), w, h, SWP_NOACTIVATE,
+                self.visual, Some(HWND_TOPMOST), self.origin(), self.edge_y() + self.px(self.top()), w, h, SWP_NOACTIVATE,
             )
         }
     }
@@ -233,7 +298,7 @@ impl Windows {
         unsafe {
             SetWindowPos(
                 self.input, Some(HWND_TOPMOST),
-                self.origin() + self.px(left), top, self.px(width), height,
+                self.origin() + self.px(left), self.edge_y() + top, self.px(width), height,
                 SWP_NOACTIVATE,
             )
         }
@@ -268,7 +333,8 @@ impl Windows {
     }
 
     fn origin(&self) -> i32 {
-        (unsafe { GetSystemMetrics(SM_CXSCREEN) } - self.px(CANVAS.0)) / 2
+        let screen = monitor().0;
+        screen.x + (screen.width - self.px(CANVAS.0)) / 2
     }
 
     fn px(&self, v: f32) -> i32 {

@@ -529,6 +529,20 @@ impl App {
                 }
             }
             Page::Island => {
+                let screens = self.windows.screens();
+                if screens.len() > 1 {
+                    let mut options = vec![tr("Main screen").into(), tr("The screen you are using").into()];
+                    options.extend(screens.iter().enumerate().map(|(n, s)| {
+                        format!("{} \u{b7} {} ({}\u{d7}{})", n + 1, s.id, s.width, s.height).into()
+                    }));
+                    // None while the chosen one is unplugged.
+                    let at = match c.screen.as_str() {
+                        crate::screen::MAIN => Some(0),
+                        crate::screen::POINTER => Some(1),
+                        id => screens.iter().position(|s| s.id == id).map(|n| n + 2),
+                    };
+                    items.push(Item::List { label: tr("Screen").into(), options, at, what: Which::Screen });
+                }
                 items.push(Item::Choice {
                     label: tr("Style"), note: tr("Floating, or joined to the edge of the screen").into(),
                     options: vec![tr("Island"), tr("Notch")], at: Some(c.notch as usize), what: Which::Style,
@@ -1373,6 +1387,11 @@ impl App {
             Pick::Choose(Which::Animations, i) => c.motion = MOTIONS[i],
             Pick::Choose(Which::Swipe, i) => c.single = i == 0,
             Pick::Choose(Which::Hide, i) => c.hide = HIDING[i],
+            Pick::Choose(Which::Screen, i) => match i {
+                0 => c.screen = crate::screen::MAIN.into(),
+                1 => c.screen = crate::screen::POINTER.into(),
+                n => if let Some(s) = self.windows.screens().get(n - 2) { c.screen.clone_from(&s.id) },
+            },
             Pick::Choose(Which::Shape(n), i) => {
                 if let Some(d) = bluetooth::worn().get(n as usize) {
                     let look = (Thing::Buds(BUDS[i]), c.look_of(d).1);
@@ -1724,7 +1743,8 @@ impl App {
         if now.fullscreen != before.fullscreen {
             self.windows.show(!self.unseen());
         }
-        if now.hide != before.hide {
+        if now.hide != before.hide || now.screen != before.screen {
+            self.follow_look();
             self.look()?;
         }
         if now.pet != before.pet {
@@ -2114,7 +2134,11 @@ impl App {
         let Some(behind) = &self.behind else { return };
         let seen = theme.back == Back::Glass && shows;
         // A little more than the island, for springs that overshoot.
-        behind.watch(seen.then(|| self.windows.on_screen(0.0, CANVAS.0, self.drawn.2 + 24.0)));
+        let area = seen.then(|| self.windows.on_screen(0.0, CANVAS.0, self.drawn.2 + 24.0));
+        // There it counts from the corner of the island's monitor.
+        #[cfg(target_os = "linux")]
+        let area = area.map(|a| self.windows.whole(a));
+        behind.watch(area);
     }
 
     /// The user chose a picture for the icon on the bar.

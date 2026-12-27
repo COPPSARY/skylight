@@ -591,6 +591,9 @@ impl App {
         let mut state = State::new(config.wide, config.hide_when_idle);
         state.no_ai = !config.usage;
         state.ai_off_bar = !config.bar_ai;
+        // Windows and macOS draw for the scale of the screen they start on.
+        #[cfg(not(target_os = "linux"))]
+        crate::window::prepare(&config.screen);
         let (windows, compositor, host) = os::open()?;
         // Before anything is drawn.
         crate::theme::set_paper(config.theme.paper() && windows.camera().is_none());
@@ -1302,7 +1305,7 @@ impl App {
     /// Looking a few times a second keeps the processor from resting, so only
     /// while auto hide or the edge of the screen depends on it.
     fn follow_look(&mut self) {
-        let waiting = !self.asleep() && (self.config.hide != Hide::Off || self.state.away() || (self.config.edge && self.gone()));
+        let waiting = !self.asleep() && (self.config.screen == crate::screen::POINTER || self.config.hide != Hide::Off || self.state.away() || (self.config.edge && self.gone()));
         let every = if waiting { LOOK } else { GLANCE };
         if every != self.looking {
             self.looking = every;
@@ -2157,6 +2160,7 @@ impl App {
 
     /// Makes way for app windows, and comes back when they are gone.
     fn look(&mut self) -> Result<()> {
+        self.follow_screen()?;
         let wide = self.usual.max(IDLE.0);
         // The settings window is about the island, so it stays while the user
         // is in there, and only then.
@@ -2180,7 +2184,8 @@ impl App {
         // Asked for even when not needed, as it tells about clicks since then.
         let pressed = os::clicked();
         let zone = self.windows.on_screen(left(CALL), CALL, 1.0);
-        let on = os::pointer().is_some_and(|(x, y)| y <= 1 && (zone.left..zone.right).contains(&x));
+        let edge = self.windows.edge_y();
+        let on = os::pointer().is_some_and(|(x, y)| (edge..=edge + 1).contains(&y) && (zone.left..zone.right).contains(&x));
         if !self.edge.look(on && self.config.edge && self.gone(), pressed) {
             return Ok(());
         }
@@ -2520,8 +2525,25 @@ impl App {
         self.shown = None;
     }
 
-    /// New resolution, scale or wake from sleep.
+    /// Moves to the screen the settings ask for, if it is not there.
+    fn follow_screen(&mut self) -> Result<()> {
+        // Not while open, held or pulled.
+        let free = !matches!(self.state.view(), View::Expanded(_)) && self.press.is_none() && !self.pull.pulling();
+        let pointer = self.windows.pointer_anywhere();
+        if !crate::screen::choose(&self.windows.screens(), &self.config.screen, pointer, free) {
+            return Ok(());
+        }
+        // What filled the other screen says nothing about this one.
+        self.fullscreen = false;
+        self.windows.show(!self.unseen());
+        self.display_changed()
+    }
+
+    /// New resolution, scale, screens or wake from sleep.
     fn display_changed(&mut self) -> Result<()> {
+        // The chosen screen may have left or come back.
+        let pointer = self.windows.pointer_anywhere();
+        crate::screen::choose(&self.windows.screens(), &self.config.screen, pointer, false);
         self.windows.place()?;
         if (self.windows.real_scale() - self.ui.scale).abs() > 0.01 {
             // Everything is drawn for one scale, so begin afresh.

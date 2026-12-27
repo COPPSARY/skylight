@@ -584,12 +584,62 @@ pub fn destroy(window: HWND) {
 }
 
 /// The height of the main screen, from which Cocoa counts upward.
+/// Height of the main screen, from whose top the app counts.
 fn height() -> f64 {
-    screen().height
+    unsafe {
+        let all: Object = msg_send![class!(NSScreen), screens];
+        let first: Option<Object> = msg_send![&*all, firstObject];
+        first.map_or(900.0, |s| {
+            let frame: CGRect = msg_send![&*s, frame];
+            frame.size.height
+        })
+    }
+}
+
+/// The display the island is on, or 0 for the main one.
+static ON: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Each screen with its name and display number. The main one is first.
+fn named() -> Vec<(Object, String, u32)> {
+    unsafe {
+        let all: Object = msg_send![class!(NSScreen), screens];
+        let count: usize = msg_send![&*all, count];
+        let mut found: Vec<(Object, String, u32)> = Vec::new();
+        for i in 0..count {
+            let screen: Object = msg_send![&*all, objectAtIndex: i];
+            let name: Retained<NSString> = msg_send![&*screen, localizedName];
+            let about: Object = msg_send![&*screen, deviceDescription];
+            let key = NSString::from_str("NSScreenNumber");
+            let number: Option<Object> = msg_send![&*about, objectForKey: &*key];
+            let number: u32 = number.map_or(0, |n| msg_send![&*n, unsignedIntValue]);
+            let mut name = name.to_string();
+            // Two of the same model.
+            let same = found.iter().filter(|f| f.1 == name || f.1.starts_with(&format!("{name} #"))).count();
+            if same > 0 {
+                name = format!("{name} #{}", same + 1);
+            }
+            found.push((screen, name, number));
+        }
+        found
+    }
+}
+
+/// Puts the island on the screen of this name, or on the main one.
+pub fn use_screen(name: &str) {
+    let number = named().into_iter().find(|s| s.1 == name).map_or(0, |s| s.2);
+    ON.store(number, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The names of all screens and what is known of each. The first is the main one.
+pub fn screens() -> Vec<(String, Display)> {
+    named().into_iter().map(|(s, name, _)| (name, unsafe { about(&s) })).collect()
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct Display {
+    /// Top left corner, from that of the main screen.
+    pub x: f64,
+    pub y: f64,
     pub width: f64,
     pub height: f64,
     /// Height of the menu bar, or of the camera housing where there is one.
@@ -603,29 +653,37 @@ pub struct Display {
     pub scale: f64,
 }
 
-/// The main screen.
+/// The screen of the island.
 pub fn screen() -> Display {
-    unsafe {
-        let all: Object = msg_send![class!(NSScreen), screens];
-        let first: Option<Object> = msg_send![&*all, firstObject];
-        let Some(first) = first else {
-            return Display {
-                width: 1440.0, height: 900.0, top: 24.0, bottom: 900.0,
-                notched: false, camera: (0.0, 0.0), scale: 2.0,
-            };
+    let on = ON.load(std::sync::atomic::Ordering::Relaxed);
+    let mut all = named();
+    let at = all.iter().position(|s| s.2 == on).unwrap_or(0);
+    if at >= all.len() {
+        return Display {
+            x: 0.0, y: 0.0, width: 1440.0, height: 900.0, top: 24.0, bottom: 900.0,
+            notched: false, camera: (0.0, 0.0), scale: 2.0,
         };
-        let frame: CGRect = msg_send![&*first, frame];
-        let visible: CGRect = msg_send![&*first, visibleFrame];
-        let scale: f64 = msg_send![&*first, backingScaleFactor];
-        let safe: Insets = msg_send![&*first, safeAreaInsets];
-        let menu = frame.size.height - (visible.origin.y + visible.size.height);
+    }
+    unsafe { about(&all.swap_remove(at).0) }
+}
+
+unsafe fn about(screen: &AnyObject) -> Display {
+    let main = height();
+    unsafe {
+        let frame: CGRect = msg_send![screen, frame];
+        let visible: CGRect = msg_send![screen, visibleFrame];
+        let scale: f64 = msg_send![screen, backingScaleFactor];
+        let safe: Insets = msg_send![screen, safeAreaInsets];
+        let menu = (frame.origin.y + frame.size.height) - (visible.origin.y + visible.size.height);
         Display {
+            x: frame.origin.x,
+            y: main - frame.origin.y - frame.size.height,
             width: frame.size.width,
             height: frame.size.height,
             top: menu.max(safe.top),
-            bottom: frame.size.height - visible.origin.y,
+            bottom: frame.origin.y + frame.size.height - visible.origin.y,
             notched: safe.top > 0.0,
-            camera: if safe.top > 0.0 { (camera_width(&first, frame.size.width), safe.top) } else { (0.0, 0.0) },
+            camera: if safe.top > 0.0 { (camera_width(screen, frame.size.width), safe.top) } else { (0.0, 0.0) },
             scale,
         }
     }
@@ -788,7 +846,7 @@ pub fn in_front() -> bool {
 
 pub fn pointer() -> POINT {
     let at: CGPoint = unsafe { msg_send![class!(NSEvent), mouseLocation] };
-    POINT { x: at.x.floor() as i32, y: (height() - at.y).floor().max(0.0) as i32 }
+    POINT { x: at.x.floor() as i32, y: (height() - at.y).floor() as i32 }
 }
 
 /// True while the key with this Windows number, or the left button, is held.
@@ -1004,9 +1062,13 @@ unsafe impl objc2::Encode for FrameRate {
 fn screen_link() -> Option<Object> {
     let target = delegate();
     unsafe {
-        let screens: Object = msg_send![class!(NSScreen), screens];
-        let first: Option<Object> = msg_send![&*screens, firstObject];
-        let screen = first?;
+        let on = ON.load(std::sync::atomic::Ordering::Relaxed);
+        let mut all = named();
+        let at = all.iter().position(|s| s.2 == on).unwrap_or(0);
+        if at >= all.len() {
+            return None;
+        }
+        let screen = all.swap_remove(at).0;
         let can: Bool = msg_send![&*screen, respondsToSelector: sel!(displayLinkWithTarget:selector:)];
         if !can.as_bool() {
             return None;
@@ -1103,15 +1165,17 @@ pub fn copy(text: &str) {
     }
 }
 
-/// The main screen in points from its top left. May be called from any thread.
+/// The island's screen in points, from the top left of the main one. May be called from any thread.
 pub fn main_bounds() -> RECT {
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
         fn CGMainDisplayID() -> u32;
         fn CGDisplayBounds(display: u32) -> CGRect;
     }
-    let r = unsafe { CGDisplayBounds(CGMainDisplayID()) };
-    RECT { left: 0, top: 0, right: r.size.width as i32, bottom: r.size.height as i32 }
+    let on = ON.load(std::sync::atomic::Ordering::Relaxed);
+    let r = unsafe { CGDisplayBounds(if on == 0 { CGMainDisplayID() } else { on }) };
+    let (left, top) = (r.origin.x as i32, r.origin.y as i32);
+    RECT { left, top, right: left + r.size.width as i32, bottom: top + r.size.height as i32 }
 }
 
 /// Pixels in a point of the main screen. May be called from any thread.

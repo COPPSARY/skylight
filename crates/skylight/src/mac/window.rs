@@ -76,6 +76,19 @@ fn pretended() -> Option<(f64, f64)> {
     Some((width.parse().ok()?, height.parse().ok()?))
 }
 
+fn connected() -> Vec<crate::screen::Screen> {
+    host::screens().into_iter().enumerate().map(|(n, (id, d))| crate::screen::Screen {
+        id, x: d.x as i32, y: d.y as i32, width: d.width as i32, height: d.height as i32,
+        scale: d.scale as f32, main: n == 0,
+    }).collect()
+}
+
+/// Picks the screen before there are windows to move.
+pub fn prepare(choice: &str) {
+    let at = host::pointer();
+    crate::screen::choose(&connected(), choice, Some((at.x, at.y)), true);
+}
+
 pub struct Windows {
     pub visual: HWND,
     pub input: HWND,
@@ -94,6 +107,7 @@ impl Windows {
         let input = host::create(host::Role::Input, proc);
         host::on_reopen(WM_AGAIN);
         answer();
+        host::use_screen(&crate::screen::on());
         // Sizes are in points, which already stand for sharp or plain screens.
         let drawn_for = host::screen().scale;
         let me = Self { visual, input, scale: 1.0, room: CANVAS.1, notch: false, drawn_for };
@@ -133,7 +147,7 @@ impl Windows {
 
     /// Part of the canvas on the screen.
     pub fn on_screen(&self, left: f32, width: f32, height: f32) -> RECT {
-        let (x, y) = (self.origin() + self.px(left), self.px(self.top()));
+        let (x, y) = (self.origin() + self.px(left), self.edge_y() + self.px(self.top()));
         RECT { left: x, top: y, right: x + self.px(width), bottom: y + self.px(height) }
     }
 
@@ -193,9 +207,24 @@ impl Windows {
         (host::screen().scale / self.drawn_for) as f32 * self.scale
     }
 
-    /// Puts the canvas at the top centre of the main display.
+    pub fn screens(&self) -> Vec<crate::screen::Screen> {
+        connected()
+    }
+
+    pub fn pointer_anywhere(&self) -> Option<(i32, i32)> {
+        let at = host::pointer();
+        Some((at.x, at.y))
+    }
+
+    /// Pointer height on the top edge of the island's screen.
+    pub fn edge_y(&self) -> i32 {
+        host::screen().y as i32
+    }
+
+    /// Puts the canvas at the top centre of its screen.
     pub fn place(&self) -> Result<()> {
-        let (left, top) = (self.origin(), self.px(self.top()));
+        host::use_screen(&crate::screen::on());
+        let (left, top) = (self.origin(), self.edge_y() + self.px(self.top()));
         let to = RECT { left, top, right: left + self.px(CANVAS.0), bottom: top + self.px(self.room) };
         host::set_frame(self.visual, to);
         Ok(())
@@ -214,6 +243,7 @@ impl Windows {
             (true, false) => (self.px(self.top()), self.px(height)),
         };
         let x = self.origin() + self.px(left);
+        let top = self.edge_y() + top;
         host::set_frame(self.input, RECT { left: x, top, right: x + self.px(width), bottom: top + height });
         Ok(())
     }
@@ -243,7 +273,8 @@ impl Windows {
     }
 
     fn origin(&self) -> i32 {
-        (host::screen().width as i32 - self.px(CANVAS.0)) / 2
+        let screen = host::screen();
+        screen.x as i32 + (screen.width as i32 - self.px(CANVAS.0)) / 2
     }
 
     fn px(&self, v: f32) -> i32 {

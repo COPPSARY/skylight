@@ -138,6 +138,8 @@ pub struct Config {
     /// Stay visible over fullscreen apps.
     pub fullscreen: bool,
     pub hide: Hide,
+    /// "main", "pointer" or the name of a screen.
+    pub screen: String,
     /// Resting on the top edge of the screen calls it back.
     pub edge: bool,
     /// Alerts show even while it is out of the way.
@@ -296,7 +298,7 @@ impl Default for Config {
             // A Mac keeps the island below the camera or the menu bar, where an
             // app window is nearly always under it.
             hide: if cfg!(target_os = "macos") { Hide::Off } else { Hide::Apps }, edge: true, alerts: true, motion: Motion::Windows, stretchy: true, single: true, power: true, devices: true, low: 20, memory: Memory::Open, pet: None, pet_names: vec![], visits: true, visit_minutes: 45, visit_done: false, visit_notice: false,
-            hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, replies: true, steps: true, step_files: true, private: false, updates: true, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, todo_card: false, calendar_card: true, clip_card: false, clip_save: false, shelf: cfg!(windows), shelf_copies: false, shelf_icons: true, launcher_card: true, launcher_pins: vec![], plugin_news: true, plugin_auto: false, bar_icon: String::new(), bar_ai: true, bar_date: false, bar_clock: false, bar_battery: false, bar_tasks: false, shortcuts: true,
+            screen: crate::screen::MAIN.into(), hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, replies: true, steps: true, step_files: true, private: false, updates: true, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, todo_card: false, calendar_card: true, clip_card: false, clip_save: false, shelf: cfg!(windows), shelf_copies: false, shelf_icons: true, launcher_card: true, launcher_pins: vec![], plugin_news: true, plugin_auto: false, bar_icon: String::new(), bar_ai: true, bar_date: false, bar_clock: false, bar_battery: false, bar_tasks: false, shortcuts: true,
             keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P", "Ctrl+Alt+H", "Ctrl+Alt+K"].map(Into::into), lang: Lang::default(), font: None, favourite: None, notify: vec![], looks: vec![], discord_app: String::new(),
             github: false, github_checks: true, github_review_requests: true, github_reviews: true, github_merges: true }
     }
@@ -577,6 +579,7 @@ impl Config {
                 "show_in_fullscreen" => c.fullscreen = on,
                 "stretchy" => c.stretchy = on,
                 "swipe_moves_one" => c.single = on,
+                "screen" if !value.is_empty() => c.screen = value.into(),
                 "auto_hide" => {
                     c.hide = match value {
                         "off" => Hide::Off,
@@ -766,6 +769,8 @@ impl Config {
              show_in_fullscreen = {}\n\
              # Hide by itself: off, apps (while an app window is in the way) or always.\n\
              auto_hide = {}\n\
+             # main, pointer (the screen you are using) or the name of a screen.\n\
+             screen = {}\n\
              # Resting on the top edge of the screen calls it back.\n\
              top_edge = {}\n\
              alerts_while_hidden = {}\n\
@@ -808,6 +813,7 @@ impl Config {
                 Hide::Apps => "apps",
                 Hide::Always => "always",
             },
+            self.screen,
             yes(self.edge), yes(self.alerts),
             match self.motion {
                 Motion::Windows => "windows",
@@ -1454,6 +1460,7 @@ mod tests {
             stretchy: false,
             single: false,
             hide: Hide::Always,
+            screen: "HDMI-1".into(),
             edge: false,
             alerts: false,
             motion: Motion::On,

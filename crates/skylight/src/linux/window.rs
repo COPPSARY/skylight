@@ -223,12 +223,38 @@ impl Windows {
         scale_of(&self.x.conn, self.x.root)
     }
 
-    /// The main display, as (x, y, width, height).
+    /// All monitors that are connected.
+    pub fn screens(&self) -> Vec<crate::screen::Screen> {
+        let found = self.x.conn.randr_get_monitors(self.x.root, true).ok().and_then(|c| c.reply().ok());
+        let monitors = found.map(|f| f.monitors).unwrap_or_default();
+        monitors.iter().map(|m| {
+            let name = self.x.conn.get_atom_name(m.name).ok().and_then(|c| c.reply().ok());
+            crate::screen::Screen {
+                id: name.map_or_else(|| m.name.to_string(), |n| String::from_utf8_lossy(&n.name).into_owned()),
+                x: m.x.into(), y: m.y.into(), width: m.width.into(), height: m.height.into(),
+                // X programs have one scale for all of them.
+                scale: self.scale, main: m.primary,
+            }
+        }).collect()
+    }
+
+    /// Where the pointer is, from the corner of all monitors together. Wayland
+    /// only tells XWayland while the pointer is over one of its windows.
+    pub fn pointer_anywhere(&self) -> Option<(i32, i32)> {
+        let at = self.x.conn.query_pointer(self.x.root).ok()?.reply().ok()?;
+        Some((at.root_x.into(), at.root_y.into()))
+    }
+
+    /// Pointer height on the top edge of the island's monitor.
+    pub fn edge_y(&self) -> i32 {
+        0
+    }
+
+    /// The monitor of the island, as (x, y, width, height).
     fn display(&self) -> Result<(i32, i32, i32, i32)> {
-        let found = self.x.conn.randr_get_monitors(self.x.root, true).map_err(failed)?.reply().ok();
-        let main = found.and_then(|f| f.monitors.iter().find(|m| m.primary).or_else(|| f.monitors.first()).cloned());
-        if let Some(main) = main {
-            return Ok((main.x.into(), main.y.into(), main.width.into(), main.height.into()));
+        let all = self.screens();
+        if let Some(s) = crate::screen::current(&all) {
+            return Ok((s.x, s.y, s.width, s.height));
         }
         let root = self.x.conn.get_geometry(self.x.root).map_err(failed)?.reply().map_err(failed)?;
         Ok((0, 0, root.width.into(), root.height.into()))

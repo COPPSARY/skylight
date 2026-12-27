@@ -100,6 +100,7 @@ pub enum Slide {
 /// Settings with a few values.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Which {
+    Screen,
     BarIcon,
     Style,
     Corner,
