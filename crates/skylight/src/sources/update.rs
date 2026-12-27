@@ -4,6 +4,7 @@
 use super::web::{fetch, moved};
 use super::{post, Event};
 use crate::config::Config;
+use crate::views::due::Stamp;
 use std::io::{Error, Result, Write};
 use std::path::{Path, PathBuf};
 use std::{fmt, fs};
@@ -22,8 +23,6 @@ const SUMS: &str = "SHA256SUMS.txt";
 /// Far more than the real files need.
 const MOST: usize = 64 << 20;
 const MOST_SUMS: usize = 16 << 10;
-/// An available version is mentioned again after this long, in seconds.
-const DAY: i64 = 24 * 3600;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version([u32; 3]);
@@ -178,6 +177,11 @@ pub fn told(version: Version, now: i64) {
     let _ = fs::write(note(), format!("{version} {now}\n"));
 }
 
+/// The date a clock here shows at `now`, as a number of days.
+pub fn day(now: i64) -> i64 {
+    Stamp::at(now).day()
+}
+
 /// True when it is time to mention `version`.
 pub fn due(version: Version, now: i64) -> bool {
     fs::read_to_string(note()).map_or(true, |text| again(&text, version, now))
@@ -185,8 +189,8 @@ pub fn due(version: Version, now: i64) -> bool {
 
 fn again(note: &str, version: Version, now: i64) -> bool {
     let last = note.trim().split_once(' ').and_then(|(v, at)| Some((Version::read(v)?, at.parse::<i64>().ok()?)));
-    // A clock that was set back must not silence it.
-    last.is_none_or(|(v, at)| v != version || !(0..DAY).contains(&(now - at)))
+    // Any other day will do, so a clock that was set back cannot silence it.
+    last.is_none_or(|(v, at)| v != version || day(at) != day(now))
 }
 
 #[cfg(test)]
@@ -234,10 +238,16 @@ mod tests {
 
     #[test]
     fn a_version_is_mentioned_once_a_day() {
+        let at = |text| Stamp::read(text).unwrap().unix();
+        let told = |text| format!("0.9.1 {}\n", at(text));
         let new = v("0.9.1");
         assert!(again("", new, 5) && again("junk", new, 5));
-        assert!(!again("0.9.1 1000\n", new, 1000 + DAY - 1) && again("0.9.1 1000\n", new, 1000 + DAY));
-        assert!(again("0.9.0 1000\n", new, 1001) && again("0.9.1 1000\n", new, 10));
+        // Not again that day, but on the next, however close it is.
+        let late = told("2026-12-26 23:50");
+        assert!(!again(&late, new, at("2026-12-26 23:59")) && again(&late, new, at("2026-12-27 00:00")));
+        assert!(!again(&told("2026-12-27 00:10"), new, at("2026-12-27 23:50")));
+        // Another version, or a clock that was set back.
+        assert!(again(&late, v("0.9.2"), at("2026-12-26 23:55")) && again(&late, new, at("2026-12-25 12:00")));
     }
 
     #[test]
