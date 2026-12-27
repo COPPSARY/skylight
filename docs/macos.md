@@ -57,8 +57,10 @@ You can also start it yourself, or turn the daily look off, under **General** in
 Versions up to 0.8.7 cannot do this. Quit Skylight, then install the newer version once the same way as the
 first time and let it replace the old one.
 
-This works for an app in **Applications** that you may change. Elsewhere, such as in one you built, the button
-opens the download page. macOS may ask again for the permissions below, as Apple has not checked the app.
+An app in **Applications** is replaced where it is. One that runs from elsewhere, such as from the disk image or
+your downloads, is left there, and the new version goes into **Applications**. The button opens the download page
+for an app in **Applications** that you may not change, and for a program that is not in an app, such as one you
+run with `cargo`. macOS may ask again for the permissions below, as Apple has not checked the app.
 
 ## Open at login
 

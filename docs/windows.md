@@ -48,6 +48,7 @@ To check a download, compare what `Get-FileHash SkylightSetup.exe` prints with
 The island tells you when there is a newer version. Click **Update**: it downloads
 the setup, checks it against the checksum of the release, installs it and opens again. Your settings
 stay. **Later** puts it off until the next day. Nothing is installed without your click.
+A copy you run without installing it is installed by this, and the installed one opens.
 
 You can also start it yourself, or turn the daily look off, under **General** in the settings.
 

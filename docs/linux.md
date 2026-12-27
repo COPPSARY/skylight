@@ -86,8 +86,10 @@ the next day. Nothing is installed without your click.
 You can also start it yourself, or turn the daily look off, under **General** in the settings.
 
 Versions up to 0.8.7 cannot do this. Download the newer file once and install it the same way as the first
-time, which also works for any later version. An island you built and did not install, or one on another
-kind of processor, only opens the download page.
+time, which also works for any later version.
+
+A copy that runs from elsewhere, such as from the unpacked package, is installed by **Update**, and the
+installed one opens. One from a package manager, or on another kind of processor, only opens the download page.
 
 If the update came with a new GNOME extension, that starts working after you sign out and in.
 

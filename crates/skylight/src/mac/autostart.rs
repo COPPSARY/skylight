@@ -1,6 +1,6 @@
 //! "Open at login" through a launch agent of the user.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const LABEL: &str = "com.coppsary.skylight";
 
@@ -42,16 +42,22 @@ pub fn enabled() -> bool {
 
 /// Only called when the user clicks the switch. Takes effect at the next login.
 pub fn set(on: bool) {
-    let file = file();
     if !on {
-        let _ = std::fs::remove_file(file);
+        let _ = std::fs::remove_file(file());
         return;
     }
-    let Ok(exe) = std::env::current_exe() else { return };
+    if let Ok(exe) = std::env::current_exe() {
+        point_to(&exe);
+    }
+}
+
+/// Makes `program` the one that opens at login.
+pub fn point_to(program: &Path) {
+    let file = file();
     if let Some(folder) = file.parent() {
         let _ = std::fs::create_dir_all(folder);
     }
-    let _ = std::fs::write(file, plist(&exe.to_string_lossy()));
+    let _ = std::fs::write(file, plist(&program.to_string_lossy()));
 }
 
 #[cfg(test)]
