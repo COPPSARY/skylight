@@ -120,7 +120,7 @@ adds a small extension that tells the island. With it, as on Windows:
 It answers over your own message bus, draws nothing, and keeps nothing. The picture is taken only while
 a glass theme is on, a quarter of its size, and stays in memory. Only the program that owns the island's
 window gets it, and only of what is behind that window. Other programs of yours can ask where windows
-are, and bring one to the front. You find it as Skylight in the Extensions app. It was tried on GNOME 46.
+are, and bring one to the front. You find it as Skylight in the Extensions app. It was tried on GNOME 46 and 50.
 
 ## KDE Plasma
 
