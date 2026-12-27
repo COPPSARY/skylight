@@ -18,7 +18,7 @@ impl Notices {
         let me = Self::default();
         me.allow(allowed);
         let shared = me.clone();
-        crate::sources::work("notices", move || watch(&shared, side));
+        crate::sources::work("notices", move || { watch(&shared, side); });
         me
     }
 }
