@@ -19,6 +19,7 @@ use crate::views::memory::{Memory, CALM, HIGH};
 use crate::views::menu::{Menu, Page};
 use crate::views::music::Music;
 use crate::views::notice::{Notice, ICON};
+use crate::views::launcher::LauncherView;
 use crate::views::run::Runs;
 use crate::views::status::{Status, StatusView};
 use crate::views::voice::Voice;
@@ -218,6 +219,7 @@ struct Views {
     focus: Option<Focus>,
     status: Option<StatusView>,
     memory: Option<Memory>,
+    launcher: Option<LauncherView>,
     menu: Option<Menu>,
 }
 
@@ -235,6 +237,7 @@ impl Views {
             Kind::Focus => self.focus.as_mut().map(|v| v as _),
             Kind::Status => self.status.as_mut().map(|v| v as _),
             Kind::Memory => self.memory.as_mut().map(|v| v as _),
+            Kind::Launcher => self.launcher.as_mut().map(|v| v as _),
             Kind::Menu => self.menu.as_mut().map(|v| v as _),
         }
     }
@@ -588,7 +591,7 @@ impl App {
                 }
                 _ => (Form::Bar(first), Form::Bar(second)),
             };
-            for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Call, Kind::Run, Kind::Focus, Kind::Status, Kind::Memory, Kind::Menu] {
+            for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Call, Kind::Run, Kind::Focus, Kind::Status, Kind::Memory, Kind::Launcher, Kind::Menu] {
                 if let Some(a) = self.views.get(kind) {
                     let form = match (view, kind) {
                         (View::Bar { music: true, .. }, Kind::Music) => music_part,

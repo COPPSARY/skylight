@@ -16,6 +16,8 @@ pub enum Kind {
     Focus,
     /// Memory in use.
     Memory,
+    /// App launcher.
+    Launcher,
     /// Settings.
     Menu,
 }

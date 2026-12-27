@@ -176,6 +176,7 @@ impl App {
                 more("AI tools", Page::Ai),
                 more("Notifications", Page::Notices),
                 more("Calls", Page::Talk),
+                Row::new("App launcher", End::More, Pick::Launcher),
                 Row::new("All settings", End::More, Pick::Window),
                 Row::new("Quit", End::Nothing, Pick::Quit),
             ]),
@@ -434,6 +435,19 @@ impl App {
         self.fill_settings(Some(Page::Talk), None)
     }
 
+    pub(super) fn open_launcher(&mut self) -> Result<()> {
+        if self.views.launcher.is_none() {
+            self.views.launcher = Some(crate::views::launcher::LauncherView::new(&self.ui, &self.main, &self.bubble)?);
+        }
+        if let Some(v) = &mut self.views.launcher {
+            v.refresh_apps(&self.ui)?;
+        }
+        self.state.set_ready(Kind::Launcher, true);
+        self.state.open(Kind::Launcher);
+        self.look()?;
+        self.refresh()
+    }
+
     pub(super) fn open_settings(&mut self, page: Page) -> Result<()> {
         match &self.settings {
             Some(s) => s.front(),
@@ -471,6 +485,7 @@ impl App {
         match pick {
             Pick::Page(to) => page = to,
             Pick::Window => return self.open_settings(Page::Look),
+            Pick::Launcher => return self.open_launcher(),
             Pick::Chat => return self.open_settings(Page::Talk),
             Pick::Theme(i) => {
                 c.theme.apply(i);

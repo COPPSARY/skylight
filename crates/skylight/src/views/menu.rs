@@ -129,6 +129,8 @@ pub enum Pick {
     Popups,
     /// Notifications of this app.
     App(String),
+    /// Open the app launcher.
+    Launcher,
 }
 
 #[derive(Clone, Copy, PartialEq)]

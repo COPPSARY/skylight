@@ -9,6 +9,7 @@ pub mod guide;
 pub mod lyrics;
 pub mod mascot;
 pub mod memory;
+pub mod launcher;
 pub mod menu;
 pub mod music;
 pub mod notice;
