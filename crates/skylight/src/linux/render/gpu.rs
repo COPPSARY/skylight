@@ -133,6 +133,12 @@ impl Gpu {
         Ok(CompositionDrawingSurface::new(bitmap(pixels, size)?))
     }
 
+    /// Whether other pixels were put into a surface that is there already. Here a
+    /// new one costs no more.
+    pub fn again(&self, _: &CompositionDrawingSurface, _: &[u8], _: (u32, u32)) -> Result<bool> {
+        Ok(false)
+    }
+
     /// Draws the image cut to a circle.
     pub fn circle(&self, dc: &Dc, pixels: &[u8], side: u32, at: (f32, f32), radius: f32) -> Result<()> {
         self.rounded(dc, pixels, side, at, radius * 2.0, radius)

@@ -6,19 +6,21 @@ use crate::sources::update::{self, News, State as Found, Version};
 use crate::views::menu::{End, Pick, Row};
 use crate::views::update::UpdateView;
 
-const DAY: Duration = Duration::from_secs(24 * 3600);
-/// Sooner when there was no answer.
+/// Between tries while there is no answer.
 const HOUR: Duration = Duration::from_secs(3600);
 
 #[derive(Default)]
 pub(super) struct Updates {
     pub state: Found,
-    /// When to look next. Nothing yet means at the first chance.
+    /// The day GitHub last answered, so it is asked once on each.
+    answered: Option<i64>,
+    /// When it may be asked again. Nothing yet means at the first chance.
     next: Option<Instant>,
 }
 
 impl App {
-    /// Once a minute, so the first look is a minute after the start.
+    /// Once a minute, so the first look is a minute after the start, and the
+    /// next one comes with a new day.
     pub(super) fn look_for_updates(&mut self) -> Result<()> {
         if !self.config.updates || matches!(self.updates.state, Found::Loading(_)) {
             return Ok(());
@@ -28,7 +30,8 @@ impl App {
             update::clean();
         }
         let now = Instant::now();
-        if self.updates.next.is_none_or(|at| now >= at) {
+        let new_day = self.updates.answered != Some(update::day(ai::now()));
+        if new_day && self.updates.next.is_none_or(|at| now >= at) {
             self.updates.next = Some(now + HOUR);
             update::look();
         }
@@ -57,7 +60,9 @@ impl App {
             News::Newest(newest) => {
                 let asked = self.updates.state == Found::Asking;
                 if newest.is_some() {
-                    self.updates.next = Some(Instant::now() + DAY);
+                    self.updates.answered = Some(update::day(ai::now()));
+                    // Nothing to wait for when the next day begins.
+                    self.updates.next = Some(Instant::now());
                 }
                 self.update_state(self.updates.state.hear(newest, Version::own()))?;
                 if asked {

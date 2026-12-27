@@ -8,7 +8,7 @@ use crate::sources::{post, Event};
 /// `side` is the icon size in points.
 pub fn start(side: u32) {
     let side = (side as f64 * skylight_mac::host::backing()) as u32;
-    std::thread::spawn(move || {
+    crate::sources::work("calls", move || {
         let mut faces = Faces::new(side);
         let mut seen = Seen::default();
         loop {

@@ -11,10 +11,10 @@ use windows::Win32::System::Registry::*;
 
 pub const SETUP: &str = "SkylightSetup.exe";
 
-/// False for a copy that no setup put there, such as one just built.
+/// Any copy can be updated: the setup installs into its own place wherever this
+/// one runs from, closes it and opens the new one.
 pub fn installed() -> bool {
-    let place = home();
-    std::env::current_exe().is_ok_and(|exe| exe.parent().is_some_and(|at| same(at, &place)))
+    true
 }
 
 fn home() -> PathBuf {

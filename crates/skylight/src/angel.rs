@@ -198,15 +198,19 @@ pub struct Angel {
     pub middle: ContainerVisual,
     /// Has to be kept in the middle of the island.
     pub heart: ContainerVisual,
-    wings: [SpriteVisual; 2],
-    /// What the wings and the colours are drawn on, and in which colours.
-    pictures: [CompositionSurfaceBrush; 6],
+    /// Two layers of wings and script word so line colour changes cross-fade.
+    wings: [[SpriteVisual; 2]; 2],
+    words: [SpriteVisual; 2],
+    /// Line-tinted brushes: `[open_left, open_right, small_left, small_right, name]`.
+    pictures: [[CompositionSurfaceBrush; 5]; 2],
+    sky: CompositionSurfaceBrush,
+    active: Cell<usize>,
     colours: Cell<[[u8; 3]; 2]>,
     /// Whether the island is open, once that is known.
     open: Option<bool>,
 }
 
-fn paint(ui: &Ui, [left, right, small_left, small_right, sky, name]: &[CompositionSurfaceBrush; 6], [fill, line]: [[u8; 3]; 2]) -> Result<()> {
+fn paint_line(ui: &Ui, [left, right, small_left, small_right, name]: &[CompositionSurfaceBrush; 5], [fill, line]: [[u8; 3]; 2]) -> Result<()> {
     let (fill, line) = (rgb(fill), rgb(line));
     let draw = |on: &CompositionSurfaceBrush, size: Point, what: &dyn Fn(&Canvas) -> Result<()>| {
         on.SetSurface(&ui.gpu.surface(size, ui.scale, |dc| what(&Canvas { dc, text: &ui.text }))?)
@@ -216,8 +220,22 @@ fn paint(ui: &Ui, [left, right, small_left, small_right, sky, name]: &[Compositi
         draw(on, WING, &|c| wing(c, (root, ROOT.1), way, size, line))?;
     }
     // A dark island is left plain.
-    draw(name, WORD, &|c| if light(fill) { word(c, (WORD.0 / 2.0, WORD.1 / 2.0), 300.0, line) } else { Ok(()) })?;
-    draw(sky, SHEET, &|c| pearl(c, (0.0, 0.0, SHEET.0, SHEET.1), 130.0, fill))
+    draw(name, WORD, &|c| if light(fill) { word(c, (WORD.0 / 2.0, WORD.1 / 2.0), 300.0, line) } else { Ok(()) })
+}
+
+fn paint_sky(ui: &Ui, sky: &CompositionSurfaceBrush, fill: [u8; 3]) -> Result<()> {
+    let fill = rgb(fill);
+    sky.SetSurface(&ui.gpu.surface(SHEET, ui.scale, |dc| pearl(&Canvas { dc, text: &ui.text }, (0.0, 0.0, SHEET.0, SHEET.1), 130.0, fill))?)
+}
+
+fn fade_visual(ui: &Ui, visual: &SpriteVisual, to: f32, ms: Option<u64>) -> Result<()> {
+    match ms {
+        Some(time) => ui.ease(visual, "Opacity", to, time),
+        None => {
+            visual.StopAnimation(&"Opacity".into())?;
+            visual.SetOpacity(to)
+        }
+    }
 }
 
 impl Angel {
@@ -225,43 +243,113 @@ impl Angel {
     pub fn new(ui: &Ui, colours: [[u8; 3]; 2]) -> Result<Self> {
         let c = &ui.c;
         let brush = || c.CreateSurfaceBrush();
-        let pictures = [brush()?, brush()?, brush()?, brush()?, brush()?, brush()?];
-        paint(ui, &pictures, colours)?;
-        let picture = |size: Point, brush: &CompositionSurfaceBrush| -> Result<SpriteVisual> {
+        let pictures = [
+            [brush()?, brush()?, brush()?, brush()?, brush()?],
+            [brush()?, brush()?, brush()?, brush()?, brush()?],
+        ];
+        let sky_brush = brush()?;
+        paint_line(ui, &pictures[0], colours)?;
+        paint_sky(ui, &sky_brush, colours[0])?;
+        let picture = |size: Point, brush: &CompositionSurfaceBrush, opacity: f32| -> Result<SpriteVisual> {
             let v = c.CreateSpriteVisual()?;
             v.SetSize(ui.v2(size))?;
             v.SetBrush(brush)?;
+            v.SetOpacity(opacity)?;
             Ok(v)
         };
         let part = || c.CreateContainerVisual();
         let (left, right, inside, middle, heart) = (part()?, part()?, part()?, part()?, part()?);
         inside.SetRelativeSizeAdjustment(Vector2 { x: 1.0, y: 1.0 })?;
-        let hung = |on: &ContainerVisual, brush, root: f32| -> Result<SpriteVisual> {
-            let v = picture(WING, brush)?;
+        let hung = |on: &ContainerVisual, brush, root: f32, opacity: f32| -> Result<SpriteVisual> {
+            let v = picture(WING, brush, opacity)?;
             v.SetCenterPoint(ui.v3((root, ROOT.1)))?;
             v.SetOffset(ui.v3((-root, -ROOT.1)))?;
             on.Children()?.InsertAtTop(&v)?;
             Ok(v)
         };
-        let wings = [hung(&left, &pictures[0], WING.0 - ROOT.0)?, hung(&right, &pictures[1], ROOT.0)?];
-        let sky = picture(SHEET, &pictures[4])?;
+        let wings0 = [hung(&left, &pictures[0][0], WING.0 - ROOT.0, 1.0)?, hung(&right, &pictures[0][1], ROOT.0, 1.0)?];
+        let wings1 = [hung(&left, &pictures[1][0], WING.0 - ROOT.0, 0.0)?, hung(&right, &pictures[1][1], ROOT.0, 0.0)?];
+        let sky = picture(SHEET, &sky_brush, 1.0)?;
         sky.SetOffset(ui.v3((-SHEET.0 / 2.0, 0.0)))?;
         middle.Children()?.InsertAtTop(&sky)?;
-        let name = picture(WORD, &pictures[5])?;
-        name.SetOffset(ui.v3((-WORD.0 / 2.0, -WORD.1 / 2.0)))?;
-        heart.Children()?.InsertAtTop(&name)?;
+        let name0 = picture(WORD, &pictures[0][4], 1.0)?;
+        let name1 = picture(WORD, &pictures[1][4], 0.0)?;
+        for name in [&name0, &name1] {
+            name.SetOffset(ui.v3((-WORD.0 / 2.0, -WORD.1 / 2.0)))?;
+            heart.Children()?.InsertAtTop(name)?;
+        }
         heart.SetOpacity(0.0)?;
         for on in [&middle, &heart] {
             inside.Children()?.InsertAtTop(on)?;
         }
-        Ok(Self { corners: [left, right], inside, middle, heart, wings, pictures, colours: Cell::new(colours), open: None })
+        Ok(Self {
+            corners: [left, right],
+            inside,
+            middle,
+            heart,
+            wings: [wings0, wings1],
+            words: [name0, name1],
+            pictures,
+            sky: sky_brush,
+            active: Cell::new(0),
+            colours: Cell::new(colours),
+            open: None,
+        })
     }
 
-    pub fn recolour(&self, ui: &Ui, to: [[u8; 3]; 2]) -> Result<()> {
-        if self.colours.replace(to) == to {
+    pub fn recolour(&self, ui: &Ui, to: [[u8; 3]; 2], fade_ms: Option<u64>) -> Result<()> {
+        let prev = self.colours.replace(to);
+        if prev == to {
             return Ok(());
         }
-        paint(ui, &self.pictures, to)
+        let fill_changed = prev[0] != to[0];
+        if fill_changed {
+            paint_sky(ui, &self.sky, to[0])?;
+        }
+        let fade = fade_ms.filter(|_| ui.motion && !fill_changed);
+        let old = self.active.get();
+        if let Some(time) = fade {
+            let next = 1 - old;
+            paint_line(ui, &self.pictures[next], to)?;
+            self.active.set(next);
+            for v in self.wings[next].iter().chain(std::iter::once(&self.words[next])) {
+                fade_visual(ui, v, 0.0, None)?;
+                fade_visual(ui, v, 1.0, Some(time))?;
+            }
+            for v in self.wings[old].iter().chain(std::iter::once(&self.words[old])) {
+                fade_visual(ui, v, 0.0, Some(time))?;
+            }
+        } else {
+            paint_line(ui, &self.pictures[old], to)?;
+            for v in self.wings[old].iter().chain(std::iter::once(&self.words[old])) {
+                fade_visual(ui, v, 1.0, None)?;
+            }
+            for v in self.wings[1 - old].iter().chain(std::iter::once(&self.words[1 - old])) {
+                fade_visual(ui, v, 0.0, None)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Updates only the pearl sheen fill when `theme.tint` changes without
+    /// affecting an in-flight outline/wing cross-fade.
+    pub fn recolour_fill(&self, ui: &Ui, fill: [u8; 3]) -> Result<()> {
+        let mut now = self.colours.get();
+        if now[0] == fill {
+            return Ok(());
+        }
+        now[0] = fill;
+        self.colours.set(now);
+        let active = self.active.get();
+        paint_sky(ui, &self.sky, fill)?;
+        paint_line(ui, &self.pictures[active], now)?;
+        for v in self.wings[active].iter().chain(std::iter::once(&self.words[active])) {
+            fade_visual(ui, v, 1.0, None)?;
+        }
+        for v in self.wings[1 - active].iter().chain(std::iter::once(&self.words[1 - active])) {
+            fade_visual(ui, v, 0.0, None)?;
+        }
+        Ok(())
     }
 
     /// The wings grow and the word shows when the island opens.
@@ -274,13 +362,15 @@ impl Angel {
         // the island's. It starts at the size of the other and grows or shrinks.
         let (size, from, these) = if open { (OPEN, CLOSED, 0) } else { (CLOSED, OPEN, 2) };
         let ratio = from / size;
-        for (i, wing) in self.wings.iter().enumerate() {
-            wing.SetBrush(&self.pictures[these + i])?;
-            if first || !ui.motion {
-                wing.SetScale(Vector3 { x: 1.0, y: 1.0, z: 1.0 })?;
-            } else {
-                wing.SetScale(Vector3 { x: ratio, y: ratio, z: 1.0 })?;
-                ui.spring_v3(wing, "Scale", Vector3 { x: 1.0, y: 1.0, z: 1.0 })?;
+        for slot in 0..2 {
+            for (i, wing) in self.wings[slot].iter().enumerate() {
+                wing.SetBrush(&self.pictures[slot][these + i])?;
+                if first || !ui.motion {
+                    wing.SetScale(Vector3 { x: 1.0, y: 1.0, z: 1.0 })?;
+                } else {
+                    wing.SetScale(Vector3 { x: ratio, y: ratio, z: 1.0 })?;
+                    ui.spring_v3(wing, "Scale", Vector3 { x: 1.0, y: 1.0, z: 1.0 })?;
+                }
             }
         }
         ui.ease(&self.heart, "Opacity", if open { 1.0 } else { 0.0 }, if open { 260 } else { 120 })

@@ -24,6 +24,13 @@ opt-level = 3
 [profile.release.package.tiny-skia-path]
 opt-level = 3
 
+# Unpacks up to 30 pictures a second for a background that moves.
+[profile.release.package.gif]
+opt-level = 3
+
+[profile.release.package.weezl]
+opt-level = 3
+
 # The devices on the island turn in 3D for two seconds, on all systems.
 [profile.release.package.skylight-model]
 opt-level = 3

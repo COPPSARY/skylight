@@ -851,6 +851,36 @@ pub fn on_space_change(notice: impl Fn() + 'static) {
     }
 }
 
+/// Calls `notice` on the main thread when the screen goes dark or comes back,
+/// with whether it is dark, and when the Mac is locked or unlocked, with
+/// `true` first.
+pub fn on_sight_change(notice: impl Fn(bool, bool) + 'static) {
+    let notice = std::rc::Rc::new(notice);
+    unsafe {
+        let workspace: Object = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let screens: Object = msg_send![&*workspace, notificationCenter];
+        let lock: Object = msg_send![class!(NSDistributedNotificationCenter), defaultCenter];
+        for (center, name, locking, on) in [
+            (&screens, "NSWorkspaceScreensDidSleepNotification", false, true),
+            (&screens, "NSWorkspaceScreensDidWakeNotification", false, false),
+            (&lock, "com.apple.screenIsLocked", true, true),
+            (&lock, "com.apple.screenIsUnlocked", true, false),
+        ] {
+            let notice = notice.clone();
+            let block = RcBlock::new(move |_: *mut AnyObject| notice(locking, on));
+            // Kept for as long as the program runs.
+            let observer: Object = msg_send![
+                &**center,
+                addObserverForName: &*NSString::from_str(name),
+                object: std::ptr::null::<AnyObject>(),
+                queue: std::ptr::null::<AnyObject>(),
+                usingBlock: &*block
+            ];
+            std::mem::forget(observer);
+        }
+    }
+}
+
 /// Calls `work` every `seconds`, also while a menu or a slider is held.
 fn repeat(seconds: f64, work: impl Fn() + 'static) -> Object {
     let block = RcBlock::new(move |_: *mut AnyObject| work());

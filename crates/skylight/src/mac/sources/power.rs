@@ -2,6 +2,7 @@
 
 use std::ffi::c_void;
 use super::Reading;
+use crate::sources::{post, Event};
 use skylight_mac::cf::{self, CFArrayRef, CFTypeRef};
 use skylight_mac::host;
 use windows::core::Result;
@@ -77,10 +78,12 @@ unsafe extern "C" {
 /// Only there to end the wait.
 extern "C" fn changed(_: *mut c_void) {}
 
-/// From now on `window` receives `WM_POWERBROADCAST` for each change.
+/// From now on `window` receives `WM_POWERBROADCAST` for each change, and it
+/// arrives as an event when nobody can see the screen.
 pub fn start(window: HWND) -> Result<()> {
+    host::on_sight_change(|locking, on| post(if locking { Event::Locked(on) } else { Event::Dark(on) }));
     let window = window.0 as usize;
-    std::thread::spawn(move || {
+    crate::sources::work("power", move || {
         let mut last = None;
         // The system wakes this thread when the charger or the charge changes.
         unsafe {

@@ -109,7 +109,6 @@ const SEAM_GAP: f32 = 14.0;
 /// Corners of a bar beside a camera, like the camera's own.
 const NOTCH_ROUND: f32 = 12.0;
 /// Enough when nothing waits on the answer.
-#[cfg(target_os = "macos")]
 const GLANCE: Duration = Duration::from_secs(3);
 /// How long it stays when called without the pointer reaching it.
 const CALLED: Duration = Duration::from_millis(1500);
@@ -155,6 +154,8 @@ enum Timer {
     Pet,
     /// The pet comes by in a card of its own.
     Visit,
+    /// Music stayed paused past the transition grace window.
+    Cover,
     /// The next task of the to-do is due.
     Remind,
     /// Whether something was copied, where the system does not say.
@@ -177,7 +178,6 @@ pub struct App {
     /// The camera housing the island hangs from, showing its bar below.
     camera: Option<Camera>,
     /// How often it looks around now.
-    #[cfg(target_os = "macos")]
     looking: Duration,
     config: Config,
     pending: Vec<connect::Pending>,
@@ -207,6 +207,11 @@ pub struct App {
     /// The current press already did something, so its release must not.
     spent: bool,
     fullscreen: bool,
+    /// The user asked the computer to save its battery.
+    thrifty: bool,
+    /// The screen is off, and the computer is locked.
+    dark: bool,
+    locked: bool,
     /// The gesture that moves the island now.
     pull: Pull,
     /// Where on the screen the island was grabbed.
@@ -267,6 +272,8 @@ pub struct App {
     loaded: Option<(crate::theme::Art, f32)>,
     /// Moves it, if it can.
     reel: Option<crate::sources::reel::Reel>,
+    /// Where its pictures are drawn, one after another, and their size.
+    film: Option<(windows::UI::Composition::CompositionDrawingSurface, (u32, u32))>,
     /// Leads to the settings. Sits in the bubble beside the open island.
     gear: Layer,
     /// The user's own things on the bar, and the battery as last read. The
@@ -275,6 +282,8 @@ pub struct App {
     extras_right: Extras,
     /// The island has had a look once.
     dressed: bool,
+    /// Dynamic outline/light accent and pause-grace state from album artwork.
+    cover: CoverState,
     battery: Option<(u8, bool)>,
     /// Line between the two sides of a card, and how long it was drawn.
     seam: Layer,
@@ -606,6 +615,7 @@ impl App {
             extras,
             extras_right,
             dressed: false,
+            cover: CoverState::default(),
             battery: None,
             events: sources::connect(host.waker(&windows)),
             player: media::start((60.0 * windows.scale) as u32, (26.0 * windows.scale) as u32, config.favourite.clone()),
@@ -628,7 +638,6 @@ impl App {
             shown: None,
             opened: None,
             camera: None,
-            #[cfg(target_os = "macos")]
             looking: LOOK,
             hover: false,
             keys: None,
@@ -638,6 +647,9 @@ impl App {
             stocked: None,
             spent: false,
             fullscreen: false,
+            thrifty: false,
+            dark: false,
+            locked: false,
             pull: Pull::default(),
             press: None,
             lean: 0.0,
@@ -662,6 +674,7 @@ impl App {
             trimmed: Instant::now(),
             loaded: None,
             reel: None,
+            film: None,
             rested: 0.0,
             drawn: (0.0, 0.0, 0.0),
             area: (0.0, 0.0, 0.0),
@@ -1185,7 +1198,6 @@ impl App {
         self.drawn = (from, end, size.1);
         self.area = if open && self.hover { cover(old, self.drawn) } else { self.drawn };
         self.watch();
-        #[cfg(target_os = "macos")]
         self.follow_look();
         // Out of the way means that even clicks at the very top get through.
         let gone = self.gone();
@@ -1256,7 +1268,7 @@ impl App {
 
     /// Shows the pet's mood, and looks again when that will change.
     fn follow_pet(&mut self) -> Result<()> {
-        let seen = self.perch.is_some() && !self.unseen();
+        let seen = self.perch.is_some() && !self.still();
         let now = Instant::now();
         let acts = self.pet.as_ref().filter(|_| self.ui.motion).map_or(&[][..], Pet::acts);
         let mood = self.mind.look(now, seen, acts);
@@ -1283,9 +1295,8 @@ impl App {
 
     /// Looking a few times a second keeps the processor from resting, so only
     /// while auto hide or the edge of the screen depends on it.
-    #[cfg(target_os = "macos")]
     fn follow_look(&mut self) {
-        let waiting = self.config.hide != Hide::Off || self.state.away() || (self.config.edge && self.gone());
+        let waiting = !self.asleep() && (self.config.hide != Hide::Off || self.state.away() || (self.config.edge && self.gone()));
         let every = if waiting { LOOK } else { GLANCE };
         if every != self.looking {
             self.looking = every;
@@ -1310,13 +1321,43 @@ impl App {
         self.fullscreen && !self.config.fullscreen
     }
 
+    /// Nobody can see the screen.
+    fn asleep(&self) -> bool {
+        self.dark || self.locked
+    }
+
+    /// Nothing has to move, as nobody sees it. Alerts come all the same.
+    fn still(&self) -> bool {
+        self.unseen() || self.asleep()
+    }
+
+    /// The screen went dark or came back, or the computer was locked or unlocked.
+    fn sleeps(&mut self, dark: bool, locked: bool) -> Result<()> {
+        let was = self.asleep();
+        (self.dark, self.locked) = (dark, locked);
+        if self.asleep() == was {
+            return Ok(());
+        }
+        self.watch();
+        self.follow_music();
+        self.follow_pet()?;
+        self.follow_look();
+        if was {
+            self.look()?;
+            self.measure()
+        } else {
+            self.stop(Timer::Memory);
+            Ok(())
+        }
+    }
+
     /// Runs the clock and the audio meter only while they are visible.
     fn follow_music(&self) {
         let music = self.views.music.as_ref();
-        let heard = music.filter(|m| !self.unseen() && m.wants_levels());
+        let heard = music.filter(|m| !self.still() && m.wants_levels());
         self.levels.set(heard.map(|m| m.track().app.as_str()));
         match music.and_then(Music::next_tick) {
-            Some(after) if !self.unseen() => self.start(Timer::Tick, after),
+            Some(after) if !self.still() => self.start(Timer::Tick, after),
             _ => self.stop(Timer::Tick),
         }
     }
@@ -1394,6 +1435,8 @@ impl App {
                         view.frame(&self.ui, frame)?;
                     }
                 }
+                Event::Dark(dark) => self.sleeps(dark, self.locked)?,
+                Event::Locked(locked) => self.sleeps(self.dark, locked)?,
                 Event::PowerMode(mode) => {
                     let change = self.power.mode(mode, Instant::now());
                     if let Some(change) = change.filter(|_| self.config.power) {
@@ -1435,7 +1478,7 @@ impl App {
                 #[cfg(target_os = "linux")]
                 Event::Desktop(news) => self.desktop(news)?,
                 Event::Picture(got) => self.pictured(got.map(|p| *p))?,
-                Event::Reel(frame) => self.reeled(&frame)?,
+                Event::Reel(frame) => self.reeled(*frame)?,
                 Event::Behind(Pane::Settings, shot) => {
                     if let Some(settings) = &mut self.settings {
                         settings.show_behind(&self.ui, shot)?;
@@ -2010,6 +2053,8 @@ impl App {
         if self.battery.replace(now.level()) != Some(now.level()) && self.config.bar_battery {
             self.refresh()?;
         }
+        self.thrifty = now.thrifty();
+        self.watch();
         match self.power.look(now, self.config.low, Instant::now()) {
             Some(change) if self.config.power => self.status(Status::Power(change)),
             _ => Ok(()),
@@ -2040,7 +2085,10 @@ impl App {
             }
             self.beat += 1;
         }
-        self.start(Timer::Memory, Duration::from_secs(if open { 2 } else if live { 5 } else { 20 }));
+        // Again once someone can see it.
+        if !self.asleep() {
+            self.start(Timer::Memory, Duration::from_secs(if open { 2 } else if live { 5 } else { 20 }));
+        }
         self.refresh()
     }
 
@@ -2343,8 +2391,11 @@ impl App {
         self.mind.play(track.as_ref().is_some_and(|t| t.playing), Instant::now());
         let Some(track) = track else {
             self.state.set_live(Kind::Music, false);
+            let step = self.cover.on_track(None);
+            self.apply_cover_step(step, true)?;
             return self.refresh();
         };
+        let cover_step = self.cover.on_track(Some(&track));
         let (playing, key, public) = (track.playing, lyrics_key(&track), track.public);
         let known = self.views.music.as_ref().is_some_and(|m| lyrics_key(m.track()) == key);
         if self.config.lyrics && track.public && !known && track.length > 0.0 && !track.artist.is_empty() {
@@ -2372,7 +2423,20 @@ impl App {
         } else {
             self.start(Timer::Rest, REST);
         }
+        self.apply_cover_step(cover_step, true)?;
         self.refresh()
+    }
+
+    fn apply_cover_step(&mut self, (changed, timer): (bool, CoverTimer), animate: bool) -> Result<()> {
+        match timer {
+            CoverTimer::Keep => {}
+            CoverTimer::Start => self.start(Timer::Cover, COVER_GRACE),
+            CoverTimer::Stop => self.stop(Timer::Cover),
+        }
+        if changed && self.config.cover_colours && self.studio_draft.is_none() {
+            self.apply_line(animate)?;
+        }
+        Ok(())
     }
 
     fn rest(&mut self, resting: bool) {
@@ -2796,6 +2860,10 @@ impl App {
                 self.rest(true);
                 self.refresh()?;
             }
+        } else if id == Timer::Cover as usize {
+            self.stop(Timer::Cover);
+            let changed = self.cover.on_grace_expired();
+            self.apply_cover_step((changed, CoverTimer::Keep), true)?;
         } else if id == Timer::Cross as usize {
             self.stop(Timer::Cross);
             if let Some(view) = &mut self.views.todo {
@@ -3002,6 +3070,87 @@ fn moves(config: &Config) -> bool {
         Motion::On => true,
         Motion::Off => false,
     }
+}
+
+/// Matches `media::GRACE` so brief pauses or buffering during track transitions
+/// do not flicker back to the theme's own outline/light colour.
+const COVER_GRACE: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CoverTimer {
+    Keep,
+    Start,
+    Stop,
+}
+
+/// Tracks the dynamic cover accent across track changes and brief pauses.
+#[derive(Default)]
+struct CoverState {
+    accent: Option<(f32, f32, f32)>,
+    grace: bool,
+}
+
+impl CoverState {
+    /// Updates state for a new media snapshot. Returns `(accent_changed, timer_action)`.
+    fn on_track(&mut self, track: Option<&media::Track>) -> (bool, CoverTimer) {
+        let Some(track) = track else {
+            return (self.clear(), CoverTimer::Stop);
+        };
+        let Some(art) = track.art.as_ref() else {
+            return (self.clear(), CoverTimer::Stop);
+        };
+        if track.playing {
+            self.grace = false;
+            let changed = self.accent != Some(art.accent);
+            self.accent = Some(art.accent);
+            return (changed, CoverTimer::Stop);
+        }
+        // Temporarily paused/stopped with artwork present: hold the current
+        // colour briefly so track transitions do not flicker through theme.line.
+        if self.accent.is_some() {
+            if self.grace {
+                (false, CoverTimer::Keep)
+            } else {
+                self.grace = true;
+                (false, CoverTimer::Start)
+            }
+        } else {
+            (false, CoverTimer::Stop)
+        }
+    }
+
+    fn on_grace_expired(&mut self) -> bool {
+        self.clear()
+    }
+
+    fn clear(&mut self) -> bool {
+        self.grace = false;
+        self.accent.take().is_some()
+    }
+}
+
+/// Resolves the runtime outline/light colour without mutating the saved theme.
+fn effective_line(enabled: bool, accent: Option<(f32, f32, f32)>, paper: bool, fallback: [u8; 3]) -> [u8; 3] {
+    if !enabled {
+        return fallback;
+    }
+    accent.and_then(|a| crate::theme::cover_line(a, paper)).unwrap_or(fallback)
+}
+
+/// Resolves the runtime background tint colour without mutating the saved theme.
+/// Background tint only applies when both `cover_colours` and `cover_tint` are enabled.
+fn effective_tint(
+    cover_colours: bool,
+    cover_tint: bool,
+    strength: u32,
+    accent: Option<(f32, f32, f32)>,
+    paper: bool,
+    fallback: [u8; 3],
+) -> [u8; 3] {
+    if !cover_colours || !cover_tint {
+        return fallback;
+    }
+    accent.and_then(|a| crate::theme::cover_tint(a, fallback, strength, paper)).unwrap_or(fallback)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3342,5 +3491,134 @@ mod tests {
         assert_eq!(q.len(), GITHUB_QUEUE_CAP);
         assert_eq!(q.front().unwrap().pr_id, "m5");
         assert_eq!(q.back().unwrap().pr_id, "m24");
+    }
+
+    #[test]
+    fn cover_colours_follow_playing_artwork_and_restore_theme_line() {
+        let theme_line = [25, 120, 220];
+        let art = |accent| Some(Arc::new(media::Art { pixels: vec![0; 4], side: 1, accent }));
+        let red_accent = (0.95, 0.20, 0.25);
+        let blue_accent = (0.20, 0.60, 0.95);
+        let mut cover = CoverState::default();
+
+        // Initially no track -> falls back to theme line.
+        assert_eq!(cover.on_track(None), (false, CoverTimer::Stop));
+        assert_eq!(effective_line(true, cover.accent, false, theme_line), theme_line);
+
+        // Track playing with artwork -> uses cover colour when enabled, theme line when disabled.
+        let song_red = media::Track::sample(true, art(red_accent));
+        assert_eq!(cover.on_track(Some(&song_red)), (true, CoverTimer::Stop));
+        assert_eq!(effective_line(true, cover.accent, false, theme_line), [242, 51, 64]);
+        assert_eq!(effective_line(false, cover.accent, false, theme_line), theme_line);
+
+        // Ordinary refresh with identical artwork does not trigger an update.
+        assert_eq!(cover.on_track(Some(&song_red)), (false, CoverTimer::Stop));
+
+        // Brief pause during track transition holds the previous colour and starts grace timer.
+        let paused_red = media::Track::sample(false, art(red_accent));
+        assert_eq!(cover.on_track(Some(&paused_red)), (false, CoverTimer::Start));
+        assert_eq!(effective_line(true, cover.accent, false, theme_line), [242, 51, 64]);
+
+        // Repeated paused updates keep the existing grace timer without resetting it.
+        assert_eq!(cover.on_track(Some(&paused_red)), (false, CoverTimer::Keep));
+
+        // Next track arrives before grace expires -> stops timer and transitions directly to new colour.
+        let song_blue = media::Track::sample(true, art(blue_accent));
+        assert_eq!(cover.on_track(Some(&song_blue)), (true, CoverTimer::Stop));
+        assert_eq!(effective_line(true, cover.accent, false, theme_line), [51, 153, 242]);
+
+        // Persistent pause expires grace timer -> restores theme line.
+        let paused_blue = media::Track::sample(false, art(blue_accent));
+        assert_eq!(cover.on_track(Some(&paused_blue)), (false, CoverTimer::Start));
+        assert!(cover.on_grace_expired());
+        assert_eq!(effective_line(true, cover.accent, false, theme_line), theme_line);
+
+        // Already paused on startup with artwork stays on theme line.
+        assert_eq!(cover.on_track(Some(&paused_red)), (false, CoverTimer::Stop));
+        assert_eq!(effective_line(true, cover.accent, false, theme_line), theme_line);
+
+        // Resume restores cover colour.
+        assert_eq!(cover.on_track(Some(&song_red)), (true, CoverTimer::Stop));
+        assert_eq!(effective_line(true, cover.accent, false, theme_line), [242, 51, 64]);
+
+        // Track with missing artwork clears immediately (no grace hold).
+        let no_art = media::Track::sample(true, None);
+        assert_eq!(cover.on_track(Some(&no_art)), (true, CoverTimer::Stop));
+        assert_eq!(effective_line(true, cover.accent, false, theme_line), theme_line);
+
+        // Even while paused in grace, switching to a track without artwork clears immediately.
+        assert_eq!(cover.on_track(Some(&song_red)), (true, CoverTimer::Stop));
+        assert_eq!(cover.on_track(Some(&paused_red)), (false, CoverTimer::Start));
+        let paused_no_art = media::Track::sample(false, None);
+        assert_eq!(cover.on_track(Some(&paused_no_art)), (true, CoverTimer::Stop));
+        assert_eq!(effective_line(true, cover.accent, false, theme_line), theme_line);
+
+        // Player disappearing / stopped (None) clears immediately.
+        assert_eq!(cover.on_track(Some(&song_red)), (true, CoverTimer::Stop));
+        assert_eq!(cover.on_track(None), (true, CoverTimer::Stop));
+        assert_eq!(effective_line(true, cover.accent, false, theme_line), theme_line);
+
+        // Greyscale cover fallback restores theme line.
+        let grey = media::Track::sample(true, art((1.0, 1.0, 1.0)));
+        assert_eq!(cover.on_track(Some(&grey)), (true, CoverTimer::Stop));
+        assert_eq!(effective_line(true, cover.accent, false, theme_line), theme_line);
+    }
+
+    #[test]
+    fn cover_tint_respects_flags_pause_grace_and_fallbacks() {
+        let theme_line = [25, 120, 220];
+        let theme_tint = [0, 0, 0];
+        let art = |accent| Some(Arc::new(media::Art { pixels: vec![0; 4], side: 1, accent }));
+        let red_accent = (0.95, 0.20, 0.25);
+        let blue_accent = (0.20, 0.60, 0.95);
+        let mut cover = CoverState::default();
+
+        // Playing red song: background tint follows cover only when both flags are enabled.
+        let song_red = media::Track::sample(true, art(red_accent));
+        assert_eq!(cover.on_track(Some(&song_red)), (true, CoverTimer::Stop));
+        let red_tint_20 = crate::theme::cover_tint(red_accent, theme_tint, 20, false).unwrap();
+        let red_tint_50 = crate::theme::cover_tint(red_accent, theme_tint, 50, false).unwrap();
+        let red_tint_100 = crate::theme::cover_tint(red_accent, theme_tint, 100, false).unwrap();
+        assert_ne!(red_tint_20, theme_tint);
+        // Background tint off: border still updates, background stays at theme base.
+        assert_eq!(effective_line(true, cover.accent, false, theme_line), [242, 51, 64]);
+        assert_eq!(effective_tint(true, false, 100, cover.accent, false, theme_tint), theme_tint);
+        // Master dynamic colours off: neither border nor background tint applies.
+        assert_eq!(effective_line(false, cover.accent, false, theme_line), theme_line);
+        assert_eq!(effective_tint(false, true, 100, cover.accent, false, theme_tint), theme_tint);
+        // Intensity 0%, 20%, 50%, 100% update background without changing dynamic outline colour.
+        assert_eq!(effective_tint(true, true, 0, cover.accent, false, theme_tint), theme_tint);
+        assert_eq!(effective_tint(true, true, 20, cover.accent, false, theme_tint), red_tint_20);
+        assert_eq!(effective_tint(true, true, 50, cover.accent, false, theme_tint), red_tint_50);
+        assert_eq!(effective_tint(true, true, 100, cover.accent, false, theme_tint), red_tint_100);
+        assert_eq!(red_tint_100, [242, 51, 64]);
+        assert_eq!(effective_line(true, cover.accent, false, theme_line), [242, 51, 64]);
+
+        // Brief pause holds previous tint; next track transitions directly to new tint.
+        let paused_red = media::Track::sample(false, art(red_accent));
+        assert_eq!(cover.on_track(Some(&paused_red)), (false, CoverTimer::Start));
+        assert_eq!(effective_tint(true, true, 20, cover.accent, false, theme_tint), red_tint_20);
+        let song_blue = media::Track::sample(true, art(blue_accent));
+        assert_eq!(cover.on_track(Some(&song_blue)), (true, CoverTimer::Stop));
+        let blue_tint = crate::theme::cover_tint(blue_accent, theme_tint, 20, false).unwrap();
+        assert_eq!(effective_tint(true, true, 20, cover.accent, false, theme_tint), blue_tint);
+
+        // Grace expiry restores theme background.
+        let paused_blue = media::Track::sample(false, art(blue_accent));
+        assert_eq!(cover.on_track(Some(&paused_blue)), (false, CoverTimer::Start));
+        assert!(cover.on_grace_expired());
+        assert_eq!(effective_tint(true, true, 20, cover.accent, false, theme_tint), theme_tint);
+
+        // Missing artwork, stopped player (None), and greyscale/invalid covers restore theme background.
+        assert_eq!(cover.on_track(Some(&song_red)), (true, CoverTimer::Stop));
+        assert_eq!(cover.on_track(Some(&media::Track::sample(true, None))), (true, CoverTimer::Stop));
+        assert_eq!(effective_tint(true, true, 20, cover.accent, false, theme_tint), theme_tint);
+
+        assert_eq!(cover.on_track(Some(&song_red)), (true, CoverTimer::Stop));
+        assert_eq!(cover.on_track(None), (true, CoverTimer::Stop));
+        assert_eq!(effective_tint(true, true, 20, cover.accent, false, theme_tint), theme_tint);
+
+        assert_eq!(cover.on_track(Some(&media::Track::sample(true, art((0.5, 0.5, 0.5))))), (true, CoverTimer::Stop));
+        assert_eq!(effective_tint(true, true, 20, cover.accent, false, theme_tint), theme_tint);
     }
 }

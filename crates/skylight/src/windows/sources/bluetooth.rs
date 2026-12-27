@@ -33,7 +33,7 @@ struct Shared {
 }
 
 pub fn start() {
-    std::thread::spawn(|| {
+    crate::sources::work("bluetooth", || {
         unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
         let shared = Arc::new(Mutex::new(Shared::default()));
         // They work for as long as they are kept.

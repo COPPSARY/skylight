@@ -14,7 +14,7 @@ impl Levels {
     pub fn start() -> Self {
         let me = Self::default();
         let shared = me.clone();
-        std::thread::spawn(move || {
+        crate::sources::work("levels", move || {
             unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
             loop {
                 let (app, wake) = &*shared.0;

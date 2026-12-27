@@ -17,7 +17,7 @@ const DEVICE: &str = "org.bluez.Device1";
 const PATIENCE: Duration = Duration::from_secs(4);
 
 pub fn start() {
-    std::thread::spawn(|| {
+    crate::sources::work("bluetooth", || {
         let Some(bus) = bus::system() else { return };
         // Listening comes first, so nothing is missed in between.
         let Some(news) = bus::changes(&bus, "/org/bluez") else { return };

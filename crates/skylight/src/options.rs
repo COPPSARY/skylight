@@ -390,6 +390,21 @@ impl App {
                 items.push(slide(tr("Hue"), "\u{b0}", (0, 360), (line * 360.0).round() as u32, Slide::LineHue));
                 items.push(slide(tr("Richness"), "%", (0, 100), (rich * 100.0).round() as u32, Slide::LineRich));
                 items.push(slide(tr("Light from above"), "%", (0, 100), t.shine, Slide::Shine));
+                items.push(on(
+                    tr("Colours from album cover"),
+                    c.cover_colours,
+                    Pick::CoverColours,
+                    tr("Follows the current song's cover on the outline and light"),
+                ));
+                items.push(on(
+                    tr("Dynamic background tint"),
+                    c.cover_tint,
+                    Pick::CoverTint,
+                    tr("Tint the island background using the album cover's colours."),
+                ));
+                if c.cover_tint {
+                    items.push(slide(tr("Tint intensity"), "%", (0, 100), c.cover_tint_strength, Slide::CoverTintStrength));
+                }
             }
             Page::Extras => {
                 items.push(Item::Head(tr("Christmas")));
@@ -1300,6 +1315,7 @@ impl App {
                 let slot = c.theme.slot();
                 match what {
                     Slide::Cover => c.theme.cover = to,
+                    Slide::CoverTintStrength => c.cover_tint_strength = to.min(100),
                     Slide::Blur => c.theme.blur = to,
                     Slide::Vivid => c.theme.vivid = to,
                     Slide::Edge => c.theme.edge = to,
@@ -1392,6 +1408,8 @@ impl App {
             Pick::Edge => c.edge ^= true,
             Pick::Alerts => c.alerts ^= true,
             Pick::Stretchy => c.stretchy ^= true,
+            Pick::CoverColours => c.cover_colours ^= true,
+            Pick::CoverTint => c.cover_tint ^= true,
             Pick::Pet(pet) => c.pet = pet,
             Pick::Visits => c.visits ^= true,
             Pick::VisitDone => c.visit_done ^= true,
@@ -1684,6 +1702,10 @@ impl App {
         }
         if now.theme != before.theme || now.notch != before.notch || now.private != before.private {
             self.dress()?;
+        } else if now.cover_colours != before.cover_colours || now.cover_tint != before.cover_tint {
+            self.apply_line(true)?;
+        } else if now.cover_tint_strength != before.cover_tint_strength {
+            self.apply_line(false)?;
         }
         if now.fullscreen != before.fullscreen {
             self.windows.show(!self.unseen());
@@ -1953,9 +1975,10 @@ impl App {
             (Back::Picture, Some((_, aspect))) => Under::Picture(&self.picture, *aspect),
             _ => Under::Nothing,
         };
-        self.main.dress(&self.ui, &theme, self.config.notch, under)?;
+        let (main_theme, fill) = self.island_colours(theme);
+        self.main.dress(&self.ui, &main_theme, fill, self.config.notch, under)?;
         // Too small for decorations.
-        self.bubble.dress(&self.ui, &Theme { snow: false, tree: false, ribbon: false, angel: false, ..theme }, false, under)?;
+        self.bubble.dress(&self.ui, &Theme { snow: false, tree: false, ribbon: false, angel: false, ..main_theme }, fill, false, under)?;
         if let Some(size) = self.seen.as_ref().map(|s| s.real) {
             self.main.seen(size)?;
             self.bubble.seen(size)?;
@@ -1967,6 +1990,37 @@ impl App {
             self.repaint()?;
         }
         self.watch();
+        Ok(())
+    }
+
+    /// Returns `theme` with its outline/light line temporarily overridden by
+    /// the playing song's album cover when enabled and not editing a draft.
+    /// Also returns the effective background fill tint separately so Angel's
+    /// pearl sheen keeps using the saved base tint and avoids redraws.
+    pub(super) fn island_colours(&self, mut theme: Theme) -> (Theme, [u8; 3]) {
+        let mut fill = theme.tint;
+        if self.studio_draft.is_none() {
+            let paper = theme.paper() && self.windows.camera().is_none();
+            theme.line = effective_line(self.config.cover_colours, self.cover.accent, paper, theme.line);
+            fill = effective_tint(self.config.cover_colours, self.config.cover_tint, self.config.cover_tint_strength, self.cover.accent, paper, theme.tint);
+        }
+        (theme, fill)
+    }
+
+    /// Returns `theme` with its outline/light line temporarily overridden by
+    /// the playing song's album cover when enabled and not editing a draft.
+    #[cfg(windows)]
+    pub(super) fn island_theme(&self, theme: Theme) -> Theme {
+        self.island_colours(theme).0
+    }
+
+    /// Updates the island outline, light colour, and optional cover background tint in place.
+    pub(super) fn apply_line(&mut self, animate: bool) -> Result<()> {
+        let (theme, fill) = self.island_colours(self.shown_theme());
+        self.main.set_line(&self.ui, &theme, fill, animate)?;
+        self.bubble.set_line(&self.ui, &Theme { snow: false, tree: false, ribbon: false, angel: false, ..theme }, fill, animate)?;
+        #[cfg(windows)]
+        self.polish(false)?;
         Ok(())
     }
 
@@ -1994,7 +2048,7 @@ impl App {
     /// behind them did.
     #[cfg(windows)]
     pub(super) fn polish(&mut self, fresh: bool) -> Result<()> {
-        let theme = self.shown_theme();
+        let theme = self.island_theme(self.shown_theme());
         let Some(pane) = self.pane.as_ref().filter(|_| theme.back == Back::Glass) else { return Ok(()) };
         self.main.polish(&self.ui, pane, &theme, fresh)?;
         self.bubble.polish(&self.ui, pane, &theme, fresh)
@@ -2030,10 +2084,10 @@ impl App {
             return;
         }
         let theme = self.shown_theme();
-        let shows = self.drawn.2 > 0.0 && !self.unseen();
+        let shows = self.drawn.2 > 0.0 && !self.still();
         if let Some(reel) = &self.reel {
             let on = theme.back == Back::Picture && theme.art().as_ref() == self.loaded.as_ref().map(|l| &l.0);
-            reel.play(shows && on && self.ui.motion);
+            reel.play(shows && on && self.ui.motion && !self.thrifty);
         }
         let Some(behind) = &self.behind else { return };
         let seen = theme.back == Back::Glass && shows;
@@ -2131,6 +2185,7 @@ impl App {
         // The theme may be another one by now.
         if self.shown_theme().art().as_ref() == Some(&picture.art) {
             self.picture.SetSurface(&self.ui.gpu.picture(&picture.pixels, picture.size)?)?;
+            self.film = None;
             self.reel = match &picture.art {
                 Art::File(path) => Some(Reel::open(path)),
                 Art::Own(_) => None,
@@ -2142,18 +2197,37 @@ impl App {
     }
 
     /// The next picture of a background that moves.
-    pub(super) fn reeled(&mut self, frame: &reel::Frame) -> Result<()> {
-        if !self.reel.as_ref().is_some_and(|r| r.takes(frame)) {
+    pub(super) fn reeled(&mut self, frame: reel::Frame) -> Result<()> {
+        if !self.reel.as_ref().is_some_and(|r| r.takes(&frame)) {
             return Ok(());
         }
+        let (size, done) = (frame.size, self.project(&frame));
+        // Also after trouble, or it would stand still from then on.
+        if let Some(reel) = &self.reel {
+            reel.shown(frame);
+        }
+        done?;
         let Some((_, shape)) = &mut self.loaded else { return Ok(()) };
-        self.picture.SetSurface(&self.ui.gpu.picture(&frame.pixels, frame.size)?)?;
         // The first one may have been only a part of the whole.
-        let new = aspect(frame.size);
+        let new = aspect(size);
         if (new / *shape - 1.0).abs() > 0.01 {
             *shape = new;
             return self.dress();
         }
+        Ok(())
+    }
+
+    /// Draws over the last picture where that can be, as a new surface for each
+    /// takes several times as long.
+    fn project(&mut self, frame: &reel::Frame) -> Result<()> {
+        if let Some((film, _)) = self.film.as_ref().filter(|f| f.1 == frame.size) {
+            if self.ui.gpu.again(film, &frame.pixels, frame.size)? {
+                return Ok(());
+            }
+        }
+        let film = self.ui.gpu.picture(&frame.pixels, frame.size)?;
+        self.picture.SetSurface(&film)?;
+        self.film = Some((film, frame.size));
         Ok(())
     }
 
@@ -2245,7 +2319,7 @@ fn apply_custom_slide(draft: &mut CustomTheme, shades: &mut [(f32, f32, f32); 2]
             };
             draft.line = from_hsv(shade.0, shade.1, shade.2);
         }
-        Slide::Low | Slide::Work | Slide::Rest | Slide::Visits | Slide::Black | Slide::Plugin(_) => {}
+        Slide::CoverTintStrength | Slide::Low | Slide::Work | Slide::Rest | Slide::Visits | Slide::Black | Slide::Plugin(_) => {}
     }
 }
 

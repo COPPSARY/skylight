@@ -54,6 +54,22 @@ impl Track {
     pub fn same_song(&self, other: &Track) -> bool {
         self.title == other.title && self.artist == other.artist
     }
+
+    #[cfg(test)]
+    pub fn sample(playing: bool, art: Option<Arc<Art>>) -> Self {
+        Self {
+            title: "Song".into(),
+            artist: "Artist".into(),
+            app: "Player".into(),
+            playing,
+            seekable: true,
+            length: 180.0,
+            position: 0.0,
+            at: Instant::now(),
+            public: true,
+            art,
+        }
+    }
 }
 
 /// One running player, for the switcher and the sound list.

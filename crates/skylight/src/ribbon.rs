@@ -67,9 +67,11 @@ pub struct Ribbon {
     pub inside: ContainerVisual,
     /// Has to be kept at the top, in the middle.
     pub middle: ContainerVisual,
-    knot: SpriteVisual,
-    /// What the bow and the pattern are drawn on, and in which colour.
-    pictures: [CompositionSurfaceBrush; 2],
+    knot: ContainerVisual,
+    /// Two sets of brushes and visuals so colour changes can cross-fade.
+    pictures: [[CompositionSurfaceBrush; 2]; 2],
+    layers: [[SpriteVisual; 2]; 2],
+    active: Cell<usize>,
     colour: Cell<[u8; 3]>,
     notch: bool,
     /// Whether the island is open, once that is known.
@@ -86,38 +88,92 @@ fn paint(ui: &Ui, [knot, sheet]: &[CompositionSurfaceBrush; 2], colour: [u8; 3])
     draw(sheet, SHEET, &|c| pattern(c, (0.0, 0.0, SHEET.0, SHEET.1), 34.0, ink))
 }
 
+fn fade_visual(ui: &Ui, visual: &SpriteVisual, to: f32, ms: Option<u64>) -> Result<()> {
+    match ms {
+        Some(time) => ui.ease(visual, "Opacity", to, time),
+        None => {
+            visual.StopAnimation(&"Opacity".into())?;
+            visual.SetOpacity(to)
+        }
+    }
+}
+
 impl Ribbon {
     pub fn new(ui: &Ui, notch: bool, colour: [u8; 3]) -> Result<Self> {
         let c = &ui.c;
-        let pictures = [c.CreateSurfaceBrush()?, c.CreateSurfaceBrush()?];
-        paint(ui, &pictures, colour)?;
-        let picture = |size: Point, brush: &CompositionSurfaceBrush| -> Result<SpriteVisual> {
+        let pictures = [
+            [c.CreateSurfaceBrush()?, c.CreateSurfaceBrush()?],
+            [c.CreateSurfaceBrush()?, c.CreateSurfaceBrush()?],
+        ];
+        paint(ui, &pictures[0], colour)?;
+        let picture = |size: Point, brush: &CompositionSurfaceBrush, opacity: f32| -> Result<SpriteVisual> {
             let v = c.CreateSpriteVisual()?;
             v.SetSize(ui.v2(size))?;
             v.SetBrush(brush)?;
+            v.SetOpacity(opacity)?;
             Ok(v)
         };
         let part = || c.CreateContainerVisual();
-        let (top, inside, middle) = (part()?, part()?, part()?);
+        let (top, inside, middle, knot) = (part()?, part()?, part()?, part()?);
         inside.SetRelativeSizeAdjustment(Vector2 { x: 1.0, y: 1.0 })?;
 
-        let knot = picture(BOW, &pictures[0])?;
+        knot.SetSize(ui.v2(BOW))?;
         knot.SetCenterPoint(ui.v3((BOW.0 / 2.0, BOW.1 / 2.0)))?;
         knot.SetRotationAngleInDegrees(TILT)?;
+        let bow0 = picture(BOW, &pictures[0][0], 1.0)?;
+        let bow1 = picture(BOW, &pictures[1][0], 0.0)?;
+        knot.Children()?.InsertAtTop(&bow0)?;
+        knot.Children()?.InsertAtTop(&bow1)?;
         top.Children()?.InsertAtTop(&knot)?;
 
-        let sheet = picture(SHEET, &pictures[1])?;
-        sheet.SetOffset(ui.v3((-SHEET.0 / 2.0, 0.0)))?;
-        middle.Children()?.InsertAtTop(&sheet)?;
+        let sheet0 = picture(SHEET, &pictures[0][1], 1.0)?;
+        let sheet1 = picture(SHEET, &pictures[1][1], 0.0)?;
+        for s in [&sheet0, &sheet1] {
+            s.SetOffset(ui.v3((-SHEET.0 / 2.0, 0.0)))?;
+            middle.Children()?.InsertAtTop(s)?;
+        }
         inside.Children()?.InsertAtTop(&middle)?;
-        Ok(Self { bow: top, inside, middle, knot, pictures, colour: Cell::new(colour), notch, open: None })
+        Ok(Self {
+            bow: top,
+            inside,
+            middle,
+            knot,
+            pictures,
+            layers: [[bow0, sheet0], [bow1, sheet1]],
+            active: Cell::new(0),
+            colour: Cell::new(colour),
+            notch,
+            open: None,
+        })
     }
 
-    pub fn recolour(&self, ui: &Ui, to: [u8; 3]) -> Result<()> {
+    pub fn recolour(&self, ui: &Ui, to: [u8; 3], fade_ms: Option<u64>) -> Result<()> {
         if self.colour.replace(to) == to {
             return Ok(());
         }
-        paint(ui, &self.pictures, to)
+        let fade = fade_ms.filter(|_| ui.motion);
+        let old = self.active.get();
+        if let Some(time) = fade {
+            let next = 1 - old;
+            paint(ui, &self.pictures[next], to)?;
+            self.active.set(next);
+            for v in &self.layers[next] {
+                fade_visual(ui, v, 0.0, None)?;
+                fade_visual(ui, v, 1.0, Some(time))?;
+            }
+            for v in &self.layers[old] {
+                fade_visual(ui, v, 0.0, Some(time))?;
+            }
+        } else {
+            paint(ui, &self.pictures[old], to)?;
+            for v in &self.layers[old] {
+                fade_visual(ui, v, 1.0, None)?;
+            }
+            for v in &self.layers[1 - old] {
+                fade_visual(ui, v, 0.0, None)?;
+            }
+        }
+        Ok(())
     }
 
     /// The bow grows when the island opens.

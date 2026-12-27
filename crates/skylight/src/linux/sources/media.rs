@@ -34,7 +34,7 @@ struct Held {
 pub fn start(side: u32, icon: u32, favourite: Option<String>) -> Sender<Command> {
     let (send, receive) = channel();
     let me = send.clone();
-    std::thread::spawn(move || {
+    crate::sources::work("media", move || {
         let Some(bus) = bus::session() else { return };
         // Listening starts before the first look, so nothing falls between.
         listen(me);
