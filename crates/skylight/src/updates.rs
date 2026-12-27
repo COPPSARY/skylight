@@ -22,7 +22,7 @@ impl App {
     /// Once a minute, so the first look is a minute after the start, and the
     /// next one comes with a new day.
     pub(super) fn look_for_updates(&mut self) -> Result<()> {
-        if !self.config.updates || matches!(self.updates.state, Found::Loading(_)) {
+        if crate::packaged() || !self.config.updates || matches!(self.updates.state, Found::Loading(_)) {
             return Ok(());
         }
         if self.updates.next.is_none() {
@@ -107,6 +107,10 @@ impl App {
 
     /// The user clicked "Update", or what stands in its place.
     pub(super) fn update_now(&mut self) -> Result<()> {
+        if crate::packaged() {
+            launch::web("ms-windows-store://downloadsandupdates");
+            return Ok(());
+        }
         match self.updates.state {
             Found::Found(version) if update::installed() => {
                 update::install(version);
@@ -151,6 +155,9 @@ impl App {
             Found::Failed(v) => (named("{} was not installed. Download it yourself", v), tr("Open page")),
         };
         let label = named("Version {}", Version::own());
+        if crate::packaged() {
+            return Row::new(&label, End::Word("Microsoft Store"), Pick::Update);
+        }
         let mut row = Row::new(&label, End::Word(button), Pick::Update).note(note);
         row.pick = row.pick.filter(|_| !button.is_empty());
         row

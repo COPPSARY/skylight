@@ -291,6 +291,10 @@ pub fn complete() -> bool {
 fn target() -> PathBuf {
     #[cfg(windows)]
     let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default());
+    #[cfg(windows)]
+    if let Some(family) = crate::boot::package_family() {
+        return base.join(r"Microsoft\WindowsApps").join(family).join(HOOK);
+    }
     #[cfg(target_os = "macos")]
     let base = crate::boot::folder();
     #[cfg(target_os = "linux")]
@@ -301,6 +305,11 @@ fn target() -> PathBuf {
 /// Copies the hook program somewhere stable and returns its path.
 fn place() -> io::Result<String> {
     let to = target();
+    // Windows owns the alias and points it at the current package after an update.
+    if crate::packaged() {
+        fs::symlink_metadata(&to)?;
+        return Ok(to.to_string_lossy().replace('\\', "/"));
+    }
     if let Some(base) = to.parent() {
         fs::create_dir_all(base)?;
     }

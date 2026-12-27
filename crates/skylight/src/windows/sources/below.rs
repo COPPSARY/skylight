@@ -2,6 +2,7 @@
 //! itself. So their own window is never in them, and need not be hidden from screenshots.
 
 use super::Pane;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use windows::core::{factory, w, Interface, Result};
 use windows::Foundation::Metadata::ApiInformation;
@@ -9,6 +10,7 @@ use windows::Graphics::Capture::*;
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
+use windows::Security::Authorization::AppCapabilityAccess::AppCapabilityAccessStatus;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
@@ -39,6 +41,17 @@ pub fn possible() -> bool {
         &"Windows.Graphics.Capture.GraphicsCaptureSession".into(), &"IsBorderRequired".into(),
     );
     quiet.unwrap_or(false) && GraphicsCaptureSession::IsSupported().unwrap_or(false)
+}
+
+/// A copy from the store has to ask before it may leave that frame away. Waits
+/// for the answer, so never on the thread of the windows.
+fn frameless() -> bool {
+    static MAY: OnceLock<bool> = OnceLock::new();
+    *MAY.get_or_init(|| {
+        !crate::packaged()
+            || GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Borderless).and_then(|a| a.join())
+                == Ok(AppCapabilityAccessStatus::Allowed)
+    })
 }
 
 pub struct Below {
@@ -90,6 +103,10 @@ impl Below {
     /// The driver of a graphics card takes some 45 MB, so without `card` Windows
     /// brings the pictures over by itself.
     pub fn new(card: bool, pane: Pane) -> Result<Self> {
+        // Rather no glass than a frame around every window.
+        if !frameless() {
+            return Err(E_ACCESSDENIED.into());
+        }
         let open = |kind| unsafe {
             let (mut device, mut context) = (None, None);
             D3D11CreateDevice(

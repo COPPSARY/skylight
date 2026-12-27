@@ -264,7 +264,39 @@ pub fn discord_id(text: &str) -> Option<String> {
 pub fn adopt() {
     let path = Config::path();
     let new = path.parent().unwrap();
+    #[cfg(windows)]
+    if crate::packaged() {
+        // The other kind of copy may still be in use, so it keeps its own.
+        let old = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("Skylight");
+        let _ = copy_over(&old, new);
+        return;
+    }
     let _ = take_over(&new.with_file_name("Dynamic Islet"), new);
+}
+
+/// Starts a copy from the store with the settings of one that was installed before.
+#[cfg(windows)]
+fn copy_over(old: &Path, new: &Path) -> std::io::Result<()> {
+    fn all(from: &Path, to: &Path) -> std::io::Result<()> {
+        fs::create_dir_all(to)?;
+        for file in fs::read_dir(from)? {
+            let file = file?;
+            let to = to.join(file.file_name());
+            if file.file_type()?.is_dir() { all(&file.path(), &to)? } else { fs::copy(file.path(), to).map(drop)? }
+        }
+        Ok(())
+    }
+    if new.exists() || !old.join("settings.txt").is_file() {
+        return Ok(());
+    }
+    // Complete or not at all, so it is tried again after trouble.
+    let part = new.with_file_name("Skylight.part");
+    let _ = fs::remove_dir_all(&part);
+    all(old, &part)?;
+    let file = part.join("settings.txt");
+    let text = fs::read_to_string(&file)?;
+    fs::write(file, text.replace(&*old.to_string_lossy(), &new.to_string_lossy()))?;
+    fs::rename(part, new)
 }
 
 fn take_over(old: &Path, new: &Path) -> std::io::Result<()> {
@@ -338,6 +370,12 @@ impl Config {
     }
 
     pub fn path() -> PathBuf {
+        // Keep the settings and plugins in the package's writable, visible data folder.
+        #[cfg(windows)]
+        if let Some(family) = crate::boot::package_family() {
+            let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default());
+            return base.join("Packages").join(family).join("LocalState").join("Skylight").join("settings.txt");
+        }
         #[cfg(windows)]
         let base = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default());
         #[cfg(target_os = "macos")]
@@ -1573,6 +1611,28 @@ mod tests {
         fs::create_dir_all(&old).unwrap();
         fs::write(old.join("settings.txt"), "notch = no").unwrap();
         take_over(&old, &new).unwrap();
+        assert_eq!(fs::read_to_string(new.join("settings.txt")).unwrap(), settings(&new));
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_store_copy_starts_with_the_settings_there_are() {
+        let base = std::env::temp_dir().join(format!("skylight-copy-over-{}", std::process::id()));
+        let (old, new) = (base.join("old"), base.join("store").join("Skylight"));
+        let settings = |at: &Path| format!("notch = yes\ntheme_picture = {}", at.join("backgrounds").join("a.png").display());
+        copy_over(&old, &new).unwrap();
+        assert!(!new.exists());
+        fs::create_dir_all(old.join("backgrounds")).unwrap();
+        fs::write(old.join("backgrounds").join("a.png"), "picture").unwrap();
+        fs::write(old.join("settings.txt"), settings(&old)).unwrap();
+        copy_over(&old, &new).unwrap();
+        assert_eq!(fs::read_to_string(old.join("settings.txt")).unwrap(), settings(&old));
+        assert_eq!(fs::read_to_string(new.join("settings.txt")).unwrap(), settings(&new));
+        assert!(new.join("backgrounds").join("a.png").exists());
+        // Never over settings that are already there.
+        fs::write(old.join("settings.txt"), "notch = no").unwrap();
+        copy_over(&old, &new).unwrap();
         assert_eq!(fs::read_to_string(new.join("settings.txt")).unwrap(), settings(&new));
         fs::remove_dir_all(&base).unwrap();
     }

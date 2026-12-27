@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+  xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
+  xmlns:uap6="http://schemas.microsoft.com/appx/manifest/uap/windows10/6"
+  xmlns:uap7="http://schemas.microsoft.com/appx/manifest/uap/windows10/7"
+  xmlns:uap11="http://schemas.microsoft.com/appx/manifest/uap/windows10/11"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap3 uap5 uap6 uap7 uap11 rescap">
+  <Identity Name="Skylight.LocalPreview" Publisher="CN=Skylight Local Preview" Version="1.0.0.0" ProcessorArchitecture="x64"/>
+  <Properties>
+    <DisplayName>Skylight Preview</DisplayName>
+    <PublisherDisplayName>Local Preview</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0"/>
+  </Dependencies>
+  <Resources>
+    <Resource Language="en-US"/>
+  </Resources>
+  <Applications>
+    <Application Id="Skylight" Executable="skylight.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="Skylight Preview" Description="A desktop island for music, notifications, tasks and more."
+          BackgroundColor="transparent" Square44x44Logo="Assets\Small.png" Square150x150Logo="Assets\Medium.png"/>
+      <Extensions>
+        <uap5:Extension Category="windows.startupTask" Executable="skylight.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap5:StartupTask TaskId="SkylightStartup" Enabled="false" DisplayName="Skylight Preview"/>
+        </uap5:Extension>
+      </Extensions>
+    </Application>
+    <Application Id="SkyCli" Executable="sky.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements AppListEntry="none" DisplayName="Skylight Preview" Description="Skylight command line"
+          BackgroundColor="transparent" Square44x44Logo="Assets\Small.png" Square150x150Logo="Assets\Medium.png"/>
+      <Extensions>
+        <uap5:Extension Category="windows.appExecutionAlias" Executable="sky.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap5:AppExecutionAlias><uap5:ExecutionAlias Alias="sky.exe"/></uap5:AppExecutionAlias>
+        </uap5:Extension>
+      </Extensions>
+    </Application>
+    <Application Id="SkylightHook" Executable="skylight-hook.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements AppListEntry="none" DisplayName="Skylight Preview" Description="Skylight hook"
+          BackgroundColor="transparent" Square44x44Logo="Assets\Small.png" Square150x150Logo="Assets\Medium.png"/>
+      <Extensions>
+        <uap5:Extension Category="windows.appExecutionAlias" Executable="skylight-hook.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap5:AppExecutionAlias><uap5:ExecutionAlias Alias="skylight-hook.exe"/></uap5:AppExecutionAlias>
+        </uap5:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+  <Capabilities>
+    <Capability Name="internetClient"/>
+    <uap3:Capability Name="userNotificationListener"/>
+    <uap6:Capability Name="graphicsCapture"/>
+    <uap7:Capability Name="globalMediaControl"/>
+    <uap11:Capability Name="graphicsCaptureWithoutBorder"/>
+    <rescap:Capability Name="runFullTrust"/>
+    <DeviceCapability Name="bluetooth"/>
+  </Capabilities>
+</Package>

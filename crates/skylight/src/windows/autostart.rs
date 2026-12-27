@@ -2,6 +2,11 @@
 
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::System::Registry::*;
+use windows::ApplicationModel::{StartupTask, StartupTaskState};
+
+fn startup_task() -> windows::core::Result<StartupTask> {
+    StartupTask::GetAsync(&HSTRING::from("SkylightStartup"))?.join()
+}
 
 const KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 /// Where Windows keeps what the user switched off in its own list.
@@ -9,6 +14,10 @@ const LIST: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\
 const NAME: PCWSTR = w!("Skylight");
 
 pub fn enabled() -> bool {
+    if crate::packaged() {
+        return matches!(startup_task().and_then(|task| task.State()),
+            Ok(StartupTaskState::Enabled | StartupTaskState::EnabledByPolicy));
+    }
     let entry = unsafe { RegGetValueW(HKEY_CURRENT_USER, KEY, NAME, RRF_RT_REG_SZ, None, None, None).is_ok() };
     let (mut mark, mut size) = ([0u8; 12], 12);
     let known = unsafe {
@@ -21,6 +30,18 @@ pub fn enabled() -> bool {
 
 /// Only called when the user clicks the switch.
 pub fn set(on: bool) {
+    if crate::packaged() {
+        if let Ok(task) = startup_task() {
+            if !on {
+                let _ = task.Disable();
+            } else if task.State().ok() == Some(StartupTaskState::DisabledByUser) {
+                crate::launch::web("ms-settings:startupapps");
+            } else {
+                let _ = task.RequestEnableAsync().and_then(|a| a.join());
+            }
+        }
+        return;
+    }
     unsafe {
         let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, LIST, NAME);
         if !on {

@@ -29,8 +29,14 @@ impl Notices {
         let me = Self::default();
         me.allow(allowed);
         let shared = me.clone();
+        // A copy from the store has to ask, and from the thread of the windows.
+        let ask = crate::packaged()
+            .then(|| UserNotificationListener::Current().and_then(|l| l.RequestAccessAsync()));
         crate::sources::work("notices", move || {
             unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
+            if let Some(Ok(answer)) = ask {
+                let _ = answer.join();
+            }
             let _ = watch(&shared, side);
         });
         me

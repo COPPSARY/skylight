@@ -16,6 +16,14 @@ mod autostart;
 #[cfg_attr(target_os = "macos", path = "mac/boot.rs")]
 #[cfg_attr(target_os = "linux", path = "linux/boot.rs")]
 mod boot;
+
+/// Windows gives each MSIX a stable family name, independent of its version.
+fn packaged() -> bool {
+    #[cfg(windows)]
+    return boot::package_family().is_some();
+    #[cfg(not(windows))]
+    false
+}
 mod angel;
 mod angel_word;
 mod config;
