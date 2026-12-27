@@ -318,9 +318,14 @@ It does not open under a fullscreen app, and what you drag from a program that r
 
 ## App launcher
 
-Right-click the island and choose **App launcher** to see the apps that are installed. Type to find one, and press Enter to start the
-first, or click any of them. The first letters of its words are enough, such as `vsc` for Visual Studio Code. Scroll for more, and press Esc
-to close it.
+Press Ctrl+Alt+K to see the apps that are installed. You can also swipe sideways on the open card to it, or right-click the island and
+choose **App launcher**. Type to find an app, and press Enter to start the first, or click any of them. The first letters of its words are
+enough, such as `vsc` for Visual Studio Code. Scroll for more, and press Esc to close it.
+
+Point at an app and click its pin to keep it in front. Click the pin again to take it off.
+
+**General**, **Launcher** in settings has a switch to take it off the cards you swipe through. The shortcut still opens it then, and can
+be changed or removed under **General**, **Shortcuts**.
 
 Websites, manuals and uninstallers from the Start menu are left out, as are entries that Linux apps hide from menus.
 
@@ -353,6 +358,7 @@ arguments can hold secrets.
 | Ctrl+Alt+M | Show the next player |
 | Ctrl+Alt+P | Play or pause |
 | Ctrl+Alt+H | Open the [clipboard](#clipboard), once its card is on |
+| Ctrl+Alt+K | Open the [app launcher](#app-launcher) |
 
 On a Mac it is Control+Option with the same letters. Change them under "Shortcuts" in settings, which also says when another app already
 uses one.

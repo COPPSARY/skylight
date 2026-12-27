@@ -1,11 +1,12 @@
-//! The apps that are installed. Type to find one, and click it or press Enter to
-//! start it.
+//! The apps that are installed, the pinned ones first. Type to find one, and click
+//! it or press Enter to start it.
 
 use super::draft::{self, Draft, Key, FIELD};
-use super::parts::title;
+use super::parts::{tinted, title};
 use super::touch::Bead;
 use super::{left, Activity, Column, Form, Pointer, EXPANDED_WIDTH as W, PILL};
 use crate::i18n::tr;
+use crate::render::icons;
 use crate::render::text::{style, Align};
 use crate::shape::Shape;
 use crate::sources::launcher::{self, App, News};
@@ -28,6 +29,11 @@ const TALL: f32 = HEAD + ROWS as f32 * TILE + GAP + FIELD + FOOT;
 const FIELD_Y: f32 = TALL - FOOT - FIELD;
 /// How far to scroll for the next row. A notch of a wheel is a little more.
 const NOTCH: f32 = 44.0;
+/// Half the side of the pin on a tile.
+const NEAR: f32 = 11.0;
+/// Of a pin, as on the other cards.
+const BLUE: (f32, f32, f32) = (0.39, 0.7, 1.0);
+const WHITE: (f32, f32, f32) = (1.0, 1.0, 1.0);
 
 type Area = (f32, f32, f32, f32);
 
@@ -35,13 +41,16 @@ type Area = (f32, f32, f32, f32);
 #[derive(Clone, Debug, PartialEq)]
 pub enum Want {
     Start(String),
+    /// Pin it, or take its pin off.
+    Pin(String),
     Close,
 }
 
 pub struct Launcher {
     wide: f32,
-    /// None until they were looked for.
+    /// None until they were looked for. The pinned ones are the first.
     apps: Option<Vec<App>>,
+    pins: Vec<String>,
     /// Places of those that fit to what was typed, as they are shown.
     found: Vec<usize>,
     /// Icons by the id of their app, or that it has none.
@@ -70,6 +79,17 @@ fn tile(at: usize, width: f32) -> Area {
     (PAD + (at % COLS) as f32 * w, HEAD + (at / COLS) as f32 * TILE, w, TILE)
 }
 
+/// Middle of the pin on a tile.
+fn pin_at((x, y, _, _): Area) -> (f32, f32) {
+    (x + 13.0, y + 13.0)
+}
+
+/// The pinned ones first, as they were pinned, and the others by name.
+fn in_order(mut all: Vec<App>, pins: &[String]) -> Vec<App> {
+    all.sort_by_cached_key(|a| (pins.iter().position(|p| *p == a.id).unwrap_or(pins.len()), a.name.to_lowercase(), a.id.clone()));
+    all
+}
+
 fn holds((left, top, w, h): Area, x: f32, y: f32) -> bool {
     (left..left + w).contains(&x) && (top..top + h).contains(&y)
 }
@@ -79,6 +99,7 @@ impl Launcher {
         let me = Self {
             wide: W,
             apps: None,
+            pins: vec![],
             found: vec![],
             icons: HashMap::new(),
             asked: HashSet::new(),
@@ -100,17 +121,28 @@ impl Launcher {
         Ok(me)
     }
 
-    /// It is about to open: ready to type, and with those installed by now.
+    /// These are pinned now, in this order.
+    pub fn set_pins(&mut self, ui: &Ui, pins: &[String]) -> Result<()> {
+        self.pins = pins.to_vec();
+        if let Some(apps) = self.apps.take() {
+            self.apps = Some(in_order(apps, &self.pins));
+        }
+        // Another one may be below the pointer now.
+        (self.under, self.held) = (None, None);
+        self.found_again(ui)
+    }
+
+    /// It is about to open, ready to type.
     pub fn search(&mut self, ui: &Ui) -> Result<()> {
         self.draft.take();
         (self.typing, self.want) = (true, None);
-        launcher::look();
         self.changed(ui)
     }
 
     pub fn news(&mut self, ui: &Ui, news: News) -> Result<()> {
         match news {
             News::All(apps) => {
+                let apps = in_order(apps, &self.pins);
                 if self.apps.as_ref() == Some(&apps) {
                     return Ok(());
                 }
@@ -266,7 +298,17 @@ impl Launcher {
             // Still on its way.
             None => {}
         }
-        c.text.draw(c.dc, &app.name, style(11.0, 520.0, Align::Center), (x + 7.0, y + 67.0, w - 14.0, 16.0), &c.white(0.85)?)
+        c.text.draw(c.dc, &app.name, style(11.0, 520.0, Align::Center), (x + 7.0, y + 67.0, w - 14.0, 16.0), &c.white(0.85)?)?;
+        let (pin, pinned) = (pin_at((x, y, w, h)), self.pins.contains(&app.id));
+        if under {
+            c.disc(pin, 9.0, &c.color((0.16, 0.16, 0.18), 0.92)?);
+        }
+        if pinned {
+            tinted(c, &icons::PIN, pin, 13.0, BLUE, 1.0)?;
+        } else if under {
+            tinted(c, &icons::PIN_LINE, pin, 12.0, WHITE, 0.95)?;
+        }
+        Ok(())
     }
 
     fn pressed(&mut self, ui: &Ui, x: f32, y: f32) -> Result<bool> {
@@ -281,7 +323,15 @@ impl Launcher {
         }
         self.held = self.at(x, y);
         let Some(place) = self.held else { return Ok(false) };
-        let (x, y, w, h) = tile(place - self.from * COLS, width);
+        let area = tile(place - self.from * COLS, width);
+        let pin = pin_at(area);
+        if (x - pin.0).abs() <= NEAR && (y - pin.1).abs() <= NEAR {
+            self.held = None;
+            self.want = self.app(place).map(|a| Want::Pin(a.id.clone()));
+            self.bead.press(ui, (left(width) + pin.0, pin.1), NEAR)?;
+            return Ok(true);
+        }
+        let (x, y, w, h) = area;
         self.bead.press_on(ui, (left(width) + x + 2.0, y + 2.0, w - 4.0, h - 4.0))?;
         Ok(true)
     }
@@ -307,6 +357,10 @@ impl Activity for Launcher {
             let first: HashSet<&str> = all.iter().take(ROWS * COLS).map(|a| a.id.as_str()).collect();
             self.icons.retain(|id, _| first.contains(id.as_str()));
             self.asked.clear();
+        }
+        if self.form != Form::Expanded && form == Form::Expanded {
+            // Some may have been installed since.
+            launcher::look();
         }
         self.form = form;
         self.draw(ui)?;
@@ -438,6 +492,32 @@ mod tests {
         assert_eq!(card.take(), None);
         // There is none.
         assert!(!card.pointer(&ui, Pointer::Down, on(4).0, on(4).1).unwrap());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pinned_ones_come_first() {
+        let (ui, _main, mut card) = open(&["Mail", "Maps", "Music", "News"]);
+        let names = |card: &Launcher| card.shown().map(|i| card.app(i).unwrap().name.clone()).collect::<Vec<_>>();
+        // A click on its pin does not start it.
+        let pin = pin_at(tile(2, W));
+        card.pointer(&ui, Pointer::Down, pin.0, pin.1).unwrap();
+        assert_eq!(card.take(), Some(Want::Pin("no-such-app-Music".into())));
+        card.pointer(&ui, Pointer::Up, pin.0, pin.1).unwrap();
+        assert_eq!(card.take(), None);
+        // In the order they were pinned, and one that is gone leaves no gap.
+        let pins = ["no-such-app-News", "gone", "no-such-app-Mail"].map(String::from);
+        card.set_pins(&ui, &pins).unwrap();
+        assert_eq!(names(&card), ["News", "Mail", "Maps", "Music"]);
+        // Also when they are looked for again, and among those that fit as well.
+        let apps = ["Mail", "Maps", "Music", "News"].map(|n| App { name: n.into(), id: format!("no-such-app-{n}"), icon: String::new() });
+        card.news(&ui, News::All(apps.into())).unwrap();
+        assert_eq!(names(&card), ["News", "Mail", "Maps", "Music"]);
+        card.set_pins(&ui, &["no-such-app-Music".to_string()]).unwrap();
+        write(&ui, &mut card, "m");
+        assert_eq!(names(&card), ["Music", "Mail", "Maps"]);
+        card.set_pins(&ui, &[]).unwrap();
+        assert_eq!(names(&card), ["Mail", "Maps", "Music"]);
     }
 
     #[cfg(target_os = "linux")]

@@ -42,6 +42,7 @@ pub enum Page {
     Calendar,
     Clips,
     Shelf,
+    Launcher,
     Plugins,
     /// The settings of one of them.
     Plugin,
@@ -276,6 +277,7 @@ pub enum Pick {
     App(String),
     /// Opens the app launcher.
     Launcher,
+    LauncherCard,
     /// Switches a plugin on or off: its id, and the command the row shows.
     Plugin(String, Vec<String>),
     /// Opens the settings of a plugin.

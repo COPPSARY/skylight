@@ -78,7 +78,7 @@ pub fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--disconnect") {
         connect::leave();
-        keys::forget(4);
+        keys::forget(crate::config::Config::default().keys.len());
         sources::voice::forget();
         return Ok(());
     }

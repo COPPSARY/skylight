@@ -683,6 +683,13 @@ impl App {
                 }
                 items.push(Item::Hint(tr("Files stay where they are, and are only ever copied. All of it is forgotten when Skylight closes").into()));
             }
+            Page::Launcher => {
+                let add = if c.notch { tr("Add to notch") } else { tr("Add to island") };
+                let card = switch(add, c.launcher_card, Pick::LauncherCard);
+                items.push(Item::Row(card.note(tr("Swipe sideways on the open card to find it").into())));
+                items.push(Item::Row(Row::new(tr("App launcher"), End::More, Pick::Launcher).note(c.keys[4].clone())));
+                items.push(Item::Hint(tr("Point at an app there and click its pin to keep it in front").into()));
+            }
             Page::Plugins => {
                 let plain = |label: &str, note: &str| Item::Row(Row { label: label.into(), note: note.into(), end: End::Nothing, pick: None });
                 if let Some(trouble) = &trouble {
@@ -772,10 +779,9 @@ impl App {
                 let note = if self.taken.is_empty() { String::new() } else { fill(tr("{} in use elsewhere"), &[("", &self.taken.join(", "))]) };
                 items.push(on(tr("Keyboard shortcuts"), c.shortcuts, Pick::Keys, &note));
                 items.push(Item::Head(tr("Click one, then press the keys. Backspace removes it")));
-                let labels = [tr("Open or close"), tr("Next player"), tr("Play or pause"), tr("Open the clipboard")];
-                // The last one does nothing without its card.
-                let count = labels.len() - usize::from(!c.clip_card);
-                for (which, label) in labels.into_iter().take(count).enumerate() {
+                let labels = [tr("Open or close"), tr("Next player"), tr("Play or pause"), tr("Open the clipboard"), tr("App launcher")];
+                // The clipboard's does nothing without its card.
+                for (which, label) in labels.into_iter().enumerate().filter(|(which, _)| *which != 3 || c.clip_card) {
                     items.push(Item::Key { label, value: c.keys[which].clone(), which });
                 }
             }
@@ -970,15 +976,7 @@ impl App {
 
     /// Shows the apps that are installed, ready to search.
     fn open_launcher(&mut self) -> Result<()> {
-        if self.views.launcher.is_none() {
-            self.views.launcher = Some(Launcher::new(&self.ui, &self.main, &self.bubble)?);
-        }
-        if let Some(view) = &mut self.views.launcher {
-            view.search(&self.ui)?;
-        }
-        // Not one of the cards to swipe through. It is only there when asked for.
-        self.state.open(Kind::Launcher);
-        self.refresh()
+        self.key(5)
     }
 
     pub(super) fn open_settings(&mut self, page: Page) -> Result<()> {
@@ -1453,6 +1451,7 @@ impl App {
             Pick::Shelf => c.shelf ^= true,
             Pick::ShelfCopies => c.shelf_copies ^= true,
             Pick::ShelfIcons => c.shelf_icons ^= true,
+            Pick::LauncherCard => c.launcher_card ^= true,
             Pick::BarClock => c.bar_clock ^= true,
             Pick::BarDate => c.bar_date ^= true,
             Pick::BarAi => {
@@ -1765,6 +1764,14 @@ impl App {
                 self.state.set_live(Kind::Reminder, false);
             }
             self.plan()?;
+        }
+        if now.launcher_card != before.launcher_card {
+            self.state.set_ready(Kind::Launcher, now.launcher_card);
+        }
+        if now.launcher_pins != before.launcher_pins {
+            if let Some(view) = &mut self.views.launcher {
+                view.set_pins(&self.ui, &now.launcher_pins)?;
+            }
         }
         if now.calendar_card != before.calendar_card {
             self.state.set_ready(Kind::Calendar, now.calendar_card);
