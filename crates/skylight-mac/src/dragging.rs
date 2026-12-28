@@ -10,7 +10,8 @@ use objc2::runtime::{AnyClass, AnyObject, AnyProtocol, Bool, ClassBuilder, Sel};
 use objc2::{class, msg_send, sel};
 use objc2_foundation::NSString;
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{mpsc, OnceLock};
+use std::time::Duration;
 
 pub enum What<'a> {
     /// A text, and the link that it is.
@@ -24,6 +25,9 @@ static DONE: OnceLock<fn()> = OnceLock::new();
 
 /// Side of what is shown under the pointer, at most.
 const SIDE: f64 = 96.0;
+/// How long the icons of files may take, and how many of them can be told apart.
+const ICONS: Duration = Duration::from_millis(150);
+const APART: usize = 5;
 
 /// Drags it from where the pointer is, with the button held down. `done` is
 /// called when it is over. False if it cannot be.
@@ -36,13 +40,15 @@ pub fn start_all(window: HWND, all: Vec<What>, done: fn()) -> bool {
     let _ = DONE.set(done);
     let Some((view, event)) = host::pressed_view(window) else { return false };
     unsafe {
+        let files = all.iter().filter_map(|w| if let What::File(path) = w { path.to_str().map(String::from) } else { None });
+        let mut icons = icons(files.take(APART).collect()).into_iter();
         let items: Object = msg_send![class!(NSMutableArray), array];
         for (i, what) in all.into_iter().enumerate() {
             let (writer, image) = match what {
                 What::Text(text, link) => (text_writer(text, link), symbol(if link.is_some() { "link" } else { "doc.plaintext" })),
                 What::Picture(png, name) => (promise(png, name), picture(png)),
                 What::File(path) => match board::url_of(path) {
-                    Some(url) => (url, icon(path)),
+                    Some(url) => (url, icons.next().or_else(|| symbol("doc.fill"))),
                     None => continue,
                 },
             };
@@ -54,7 +60,7 @@ pub fn start_all(window: HWND, all: Vec<What>, done: fn()) -> bool {
                 fit(size)
             });
             // A little apart, so that it can be seen that there are several.
-            let off = i.min(4) as f64 * 5.0;
+            let off = i.min(APART - 1) as f64 * 5.0;
             let origin = CGPoint { x: at.x - size.width / 2.0 + off, y: at.y - size.height / 2.0 + off };
             let shown = image.as_ref().map_or(std::ptr::null(), Retained::as_ptr);
             let _: () = msg_send![&*item, setDraggingFrame: CGRect { origin, size }, contents: shown];
@@ -92,11 +98,25 @@ unsafe fn picture(png: &[u8]) -> Option<Object> {
     }
 }
 
-unsafe fn icon(path: &Path) -> Option<Object> {
-    unsafe {
-        let workspace: Object = msg_send![class!(NSWorkspace), sharedWorkspace];
-        msg_send![&*workspace, iconForFile: &*NSString::from_str(path.to_str()?)]
-    }
+/// An image that nobody else has yet.
+struct Fresh(Object);
+unsafe impl Send for Fresh {}
+
+/// The icons of these files, or none at all if macOS takes too long to find
+/// them. A drag has to begin while the button is held.
+fn icons(files: Vec<String>) -> Vec<Object> {
+    let (give, take) = mpsc::channel();
+    std::thread::spawn(move || {
+        objc2::rc::autoreleasepool(|_| {
+            let icon = |path: &String| unsafe {
+                let workspace: Object = msg_send![class!(NSWorkspace), sharedWorkspace];
+                Fresh(msg_send![&*workspace, iconForFile: &*NSString::from_str(path)])
+            };
+            _ = give.send(files.iter().map(icon).collect::<Vec<_>>());
+        })
+    });
+    let all = take.recv_timeout(ICONS).unwrap_or_default();
+    all.into_iter().map(|i| i.0).collect()
 }
 
 unsafe fn symbol(name: &str) -> Option<Object> {
