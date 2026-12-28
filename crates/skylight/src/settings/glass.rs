@@ -183,7 +183,7 @@ impl Glass {
             light: [255; 3], edge: 0.5, pen: ui.scale, shine: 0.35, fine: 1.5,
         };
         let f = lens::frame(pane, &body, &look);
-        self.rim.2.SetSurface(&ui.gpu.picture(&f.pixels, f.size)?)?;
+        ui.gpu.show(&self.rim.2, &f.pixels, f.size)?;
         self.rim.1.SetInsetsWithValues(f.inset, f.inset, f.inset, f.inset)?;
         self.rim.1.SetInsetScales(f.per)
     }
@@ -199,7 +199,7 @@ impl Glass {
         #[cfg(windows)]
         {
             self.light = light(&shot.pixels);
-            self.image.SetSurface(&ui.gpu.picture(&shot.pixels, shot.size)?)?;
+            ui.gpu.show(&self.image, &shot.pixels, shot.size)?;
             if !shot.rim.is_empty() {
                 self.edge = Some(shot.pane());
             }

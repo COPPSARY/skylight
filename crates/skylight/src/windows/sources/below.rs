@@ -24,6 +24,10 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 const KIND: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 /// Pictures grow in steps, not with every frame of an opening island.
 const STEP: i32 = 512;
+/// Behind the bar alone they need not even be that high.
+const LOW: i32 = 128;
+/// Rows that come over from the graphics card at a time.
+const ROWS: usize = 128;
 /// How often to look for the first picture of a window, a few ms apart.
 const TRIES: u32 = 20;
 /// Pictures of a window come no more often than this, where Windows can do that.
@@ -62,6 +66,8 @@ pub struct Below {
     /// Only every so many pixels are taken, across and down.
     step: usize,
     bell: Bell,
+    /// Where pictures wait on their way from the graphics card, and how wide it is.
+    near: Option<(u32, ID3D11Texture2D)>,
 }
 
 /// Where a window is, and how solid it is as a whole.
@@ -90,8 +96,6 @@ struct Eye {
     frame: Option<Direct3D11CaptureFrame>,
     /// Part of it that was read last.
     part: Option<(RECT, Vec<u8>)>,
-    /// Where pictures wait on their way from the graphics card.
-    near: Option<(u32, u32, ID3D11Texture2D)>,
 }
 
 impl Below {
@@ -113,7 +117,7 @@ impl Below {
         let kinds = if card { [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] } else { [D3D_DRIVER_TYPE_WARP, D3D_DRIVER_TYPE_HARDWARE] };
         let (device, context) = open(kinds[0]).or_else(|_| open(kinds[1]))?.ok_or(E_FAIL)?;
         let shared = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&device.cast::<IDXGIDevice>()?)? }.cast()?;
-        Ok(Self { device, context, shared, open: vec![], area: RECT::default(), empty: EMPTY, card, pane, step, bell })
+        Ok(Self { device, context, shared, open: vec![], area: RECT::default(), empty: EMPTY, card, pane, step, bell, near: None })
     }
 
     /// Opaque BGRA pixels of an area of the screen, without the island. None if
@@ -145,7 +149,7 @@ impl Below {
             let size = reach(area, place);
             let known = old.iter().position(|o| o.0.window == now.window).map(|i| old.swap_remove(i).1);
             let mut eye = match known {
-                Some(eye) if eye.as_ref().is_none_or(|e| e.holds(size)) => eye,
+                Some(eye) if eye.as_ref().is_none_or(|e| fits(e.size, size)) => eye,
                 _ => Eye::open(&self.shared, now.window, size, &self.bell).ok(),
             };
             if let Some(eye) = &mut eye {
@@ -157,7 +161,7 @@ impl Below {
                     right: area.right.min(place.right) - place.left,
                     bottom: area.bottom.min(place.bottom) - place.top,
                 };
-                if let Some((from, pixels)) = eye.read(&self.device, &self.context, from, step)? {
+                if let Some((from, pixels)) = eye.read(&self.device, &self.context, from, step, &mut self.near)? {
                     let at = (from.left + place.left - area.left, from.top + place.top - area.top);
                     let wide = ((from.right - from.left) as usize).div_ceil(step);
                     under(&mut all, w, pixels, wide, (at.0 as usize / step, at.1 as usize / step), (now.solid, now.base));
@@ -168,6 +172,11 @@ impl Below {
             if all.iter().skip(3).step_by(4).all(|a| *a == 255) {
                 break;
             }
+        }
+        // Only now are the pictures of those that are gone given back.
+        if !old.is_empty() || !same {
+            drop(old);
+            unsafe { self.context.Flush() };
         }
         // The desktop is below everything, so there are no gaps.
         if all.iter().skip(3).step_by(4).all(|a| *a == 255) {
@@ -185,10 +194,19 @@ impl Below {
 /// How far into a window the area goes, from its top left corner.
 fn reach(area: RECT, place: RECT) -> SizeInt32 {
     let up = |v: i32| (v.max(1) + STEP - 1) / STEP * STEP;
+    let tall = area.bottom.min(place.bottom) - place.top;
     SizeInt32 {
         Width: up(area.right.min(place.right) - place.left),
-        Height: up(area.bottom.min(place.bottom) - place.top),
+        Height: if tall <= LOW { LOW } else { up(tall) },
     }
+}
+
+/// Whether pictures of one size do for another. If not there are new ones: with
+/// more room, the old ones would get nothing until the window changes, and what is
+/// further down would show through. Far too large they only take memory.
+fn fits(has: SizeInt32, needs: SizeInt32) -> bool {
+    let all = |s: SizeInt32| s.Width as i64 * s.Height as i64;
+    needs.Width <= has.Width && needs.Height <= has.Height && all(has) < all(needs) * 4
 }
 
 impl Eye {
@@ -199,20 +217,13 @@ impl Eye {
         let session = pool.CreateCaptureSession(&item)?;
         let bell = bell.clone();
         pool.FrameArrived(&TypedEventHandler::new(move |_, _| { bell(); Ok(()) }))?;
-        let me = Self { pool, session, size, at: (0, 0), read: Instant::now(), tries: TRIES, frame: None, part: None, near: None };
+        let me = Self { pool, session, size, at: (0, 0), read: Instant::now(), tries: TRIES, frame: None, part: None };
         me.session.SetIsBorderRequired(false)?;
         me.session.SetIsCursorCaptureEnabled(false)?;
         // Newer versions of Windows only.
         let _ = me.session.SetMinUpdateInterval(APART.try_into().unwrap_or_default());
         me.session.StartCapture()?;
         Ok(me)
-    }
-
-    /// Whether it has room for this much of the window. If not it takes a new one:
-    /// with more room, this one would get no picture until the window changes, and
-    /// what is further down would show through.
-    fn holds(&self, size: SizeInt32) -> bool {
-        size.Width <= self.size.Width && size.Height <= self.size.Height
     }
 
     /// Takes the newest picture. True if it differs in the area.
@@ -245,7 +256,9 @@ impl Eye {
     }
 
     /// Pixels of a part of the window, and which part it was.
-    fn read(&mut self, device: &ID3D11Device, context: &ID3D11DeviceContext, want: RECT, step: usize) -> Result<Option<(RECT, &[u8])>> {
+    fn read(
+        &mut self, device: &ID3D11Device, context: &ID3D11DeviceContext, want: RECT, step: usize, near: &mut Option<(u32, ID3D11Texture2D)>,
+    ) -> Result<Option<(RECT, &[u8])>> {
         if let (Some(frame), false) = (&self.frame, self.part.as_ref().is_some_and(|p| p.0 == want)) {
             let real = frame.ContentSize()?;
             let part = RECT {
@@ -259,7 +272,7 @@ impl Eye {
             }
             let picture: ID3D11Texture2D = unsafe { frame.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()? };
             self.read = Instant::now();
-            self.part = Some((part, copy(device, context, &picture, part, step, &mut self.near)?));
+            self.part = Some((part, copy(device, context, &picture, part, step, near)?));
         }
         Ok(self.part.as_ref().map(|(part, pixels)| (*part, pixels.as_slice())))
     }
@@ -272,15 +285,15 @@ impl Drop for Eye {
     }
 }
 
-/// Brings a part of a picture over from the graphics card.
+/// Brings a part of a picture over from the graphics card, a few rows at a time.
 fn copy(
     device: &ID3D11Device, context: &ID3D11DeviceContext, from: &ID3D11Texture2D, part: RECT, step: usize,
-    near: &mut Option<(u32, u32, ID3D11Texture2D)>,
+    near: &mut Option<(u32, ID3D11Texture2D)>,
 ) -> Result<Vec<u8>> {
     let (w, h) = ((part.right - part.left) as u32, (part.bottom - part.top) as u32);
     let what = D3D11_TEXTURE2D_DESC {
         Width: w,
-        Height: h,
+        Height: ROWS as u32,
         MipLevels: 1,
         ArraySize: 1,
         Format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -289,31 +302,36 @@ fn copy(
         CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
         ..Default::default()
     };
-    let area = D3D11_BOX {
-        left: part.left as u32, top: part.top as u32, front: 0,
-        right: part.right as u32, bottom: part.bottom as u32, back: 1,
-    };
     let mut pixels = Vec::with_capacity((w as usize).div_ceil(step) * (h as usize).div_ceil(step) * 4);
     unsafe {
-        if near.as_ref().is_none_or(|n| (n.0, n.1) != (w, h)) {
+        if near.as_ref().is_none_or(|n| n.0 < w) {
             let mut new = None;
             device.CreateTexture2D(&what, None, Some(&mut new))?;
-            *near = new.map(|new| (w, h, new));
+            *near = new.map(|new| (w, new));
         }
-        let near = &near.as_ref().ok_or(E_FAIL)?.2;
-        context.CopySubresourceRegion(near, 0, 0, 0, 0, from, 0, Some(&area));
-        let mut map = D3D11_MAPPED_SUBRESOURCE::default();
-        context.Map(near, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
-        for y in (0..h as usize).step_by(step) {
-            let row = (map.pData as *const u8).add(y * map.RowPitch as usize);
-            let row = std::slice::from_raw_parts(row, w as usize * 4);
-            if step == 1 {
-                pixels.extend_from_slice(row);
-            } else {
-                pixels.extend(row.as_chunks::<4>().0.iter().step_by(step).flatten());
+        let near = &near.as_ref().ok_or(E_FAIL)?.1;
+        // Whole steps, so that the rows left out stay the same ones.
+        let rows = ROWS / step * step;
+        for top in (0..h as usize).step_by(rows) {
+            let tall = rows.min(h as usize - top);
+            let area = D3D11_BOX {
+                left: part.left as u32, top: part.top as u32 + top as u32, front: 0,
+                right: part.right as u32, bottom: part.top as u32 + (top + tall) as u32, back: 1,
+            };
+            context.CopySubresourceRegion(near, 0, 0, 0, 0, from, 0, Some(&area));
+            let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+            context.Map(near, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+            for y in (0..tall).step_by(step) {
+                let row = (map.pData as *const u8).add(y * map.RowPitch as usize);
+                let row = std::slice::from_raw_parts(row, w as usize * 4);
+                if step == 1 {
+                    pixels.extend_from_slice(row);
+                } else {
+                    pixels.extend(row.as_chunks::<4>().0.iter().step_by(step).flatten());
+                }
             }
+            context.Unmap(near, 0);
         }
-        context.Unmap(near, 0);
     }
     Ok(pixels)
 }
@@ -408,6 +426,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pictures_are_no_larger_than_they_have_to_be() {
+        let on = |l, t, r, b| RECT { left: l, top: t, right: r, bottom: b };
+        let (window, bar, card) = (on(0, 0, 2560, 1600), on(665, 0, 1895, 103), on(665, 0, 1895, 700));
+        let (low, high) = (reach(bar, window), reach(card, window));
+        assert_eq!(((low.Width, low.Height), (high.Width, high.Height)), ((2048, 128), (2048, 1024)));
+        assert!(fits(low, low) && fits(high, high));
+        assert!(!fits(low, high), "too small for a card");
+        assert!(!fits(high, low), "far too large for the bar");
+        assert!(fits(high, reach(on(665, 0, 1895, 400), window)), "from card to card it stays");
+    }
+
+    #[test]
     fn what_is_further_down_shows_only_through_gaps() {
         // Three pixels: covered, half covered and free.
         let mut all = [[9, 9, 9, 255], [100, 0, 0, 128], [0; 4]].concat();
@@ -435,8 +465,10 @@ mod tests {
     fn pictures_grow_in_steps() {
         let area = RECT { left: 100, top: 0, right: 900, bottom: 80 };
         let size = |place| { let s = reach(area, place); (s.Width, s.Height) };
-        assert_eq!(size(RECT { left: 0, top: 0, right: 2560, bottom: 1600 }), (1024, 512));
-        assert_eq!(size(RECT { left: 50, top: 60, right: 200, bottom: 90 }), (512, 512));
+        assert_eq!(size(RECT { left: 0, top: 0, right: 2560, bottom: 1600 }), (1024, 128));
+        assert_eq!(size(RECT { left: 50, top: 60, right: 200, bottom: 90 }), (512, 128));
+        // The area reaches further down into one that starts above the screen.
+        assert_eq!(size(RECT { left: 0, top: -100, right: 2560, bottom: 1600 }), (1024, 512));
     }
 
     /// Needs a desktop, so only by hand.

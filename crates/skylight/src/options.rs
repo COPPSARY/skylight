@@ -2085,9 +2085,11 @@ impl App {
     pub(super) fn glaze(&mut self) -> Result<()> {
         let theme = self.shown_theme();
         let Some(shot) = self.seen.as_mut().filter(|_| theme.back == Back::Glass) else { return Ok(()) };
+        #[cfg(not(windows))]
         self.screen.SetSurface(&self.ui.gpu.picture(&shot.pixels, shot.size)?)?;
         #[cfg(windows)]
         {
+            self.ui.gpu.show(&self.screen, &shot.pixels, shot.size)?;
             // Only the first time, as it is not drawn from again.
             if !shot.rim.is_empty() {
                 self.pane = Some(shot.pane());

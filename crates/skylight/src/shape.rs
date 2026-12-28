@@ -713,7 +713,7 @@ impl Shape {
             return Ok(());
         }
         let f = lens::frame(pane, &body, &look);
-        image.SetSurface(&ui.gpu.picture(&f.pixels, f.size)?)?;
+        ui.gpu.show(image, &f.pixels, f.size)?;
         brush.SetInsetsWithValues(f.inset, f.inset, f.inset, f.inset)?;
         brush.SetInsetScales(f.per)?;
         self.polished = Some((look, body));
