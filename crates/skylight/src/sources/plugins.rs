@@ -369,12 +369,12 @@ fn find(folder: &Path) -> Vec<Found> {
     all
 }
 
-/// Reads what a plugin printed. None if it is not a card.
 /// An address of the web, or nothing. Anything else could start a program.
 fn web(v: &Value) -> String {
     v.as_str().and_then(|u| Copied::Text(u.into()).link().map(String::from)).unwrap_or_default()
 }
 
+/// Reads what a plugin printed. None if it is not a card.
 fn card(name: &str, text: &str) -> Option<Card> {
     let v: Value = serde_json::from_str(text).ok().filter(Value::is_object)?;
     let get = |what: &str, most| v[what].as_str().map(|t| plain(t, most)).unwrap_or_default();
