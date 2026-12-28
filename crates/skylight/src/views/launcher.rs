@@ -27,8 +27,9 @@ const FOOT: f32 = 16.0;
 /// Always as tall, so the field stays where it is while the user types.
 const TALL: f32 = HEAD + ROWS as f32 * TILE + GAP + FIELD + FOOT;
 const FIELD_Y: f32 = TALL - FOOT - FIELD;
-/// How far to scroll for the next row. A notch of a wheel is a little more.
-const NOTCH: f32 = 44.0;
+/// Turns what is scrolled into how far the rows move: a row for one notch of a
+/// wheel, and on a Mac as far as the fingers moved.
+const SPEED: f32 = TILE / 48.0;
 /// Half the side of the pin on a tile.
 const NEAR: f32 = 11.0;
 /// Of a pin, as on the other cards.
@@ -59,9 +60,8 @@ pub struct Launcher {
     asked: HashSet<String>,
     draft: Draft,
     typing: bool,
-    /// How many rows it is scrolled down, and how far on the way to the next.
-    from: usize,
-    pulled: f32,
+    /// How far down it is scrolled.
+    from: f32,
     form: Form,
     card: Layer,
     /// The card is only ever opened, so this stays empty.
@@ -105,8 +105,7 @@ impl Launcher {
             asked: HashSet::new(),
             draft: Draft::default(),
             typing: false,
-            from: 0,
-            pulled: 0.0,
+            from: 0.0,
             form: Form::Hidden,
             card: ui.layer((W, TALL), |_| Ok(()))?,
             bubble: ui.layer((PILL, PILL), |_| Ok(()))?,
@@ -216,13 +215,13 @@ impl Launcher {
 
     /// Something else was typed, so it starts from the top.
     fn changed(&mut self, ui: &Ui) -> Result<()> {
-        (self.from, self.pulled, self.under, self.held) = (0, 0.0, None, None);
+        (self.from, self.under, self.held) = (0.0, None, None);
         self.found_again(ui)
     }
 
     fn found_again(&mut self, ui: &Ui) -> Result<()> {
         self.found = self.apps.as_ref().map(|all| launcher::find(all, &self.draft.text)).unwrap_or_default();
-        self.from = self.from.min(self.end());
+        self.from = self.from.min(self.deep());
         self.draw(ui)
     }
 
@@ -231,21 +230,38 @@ impl Launcher {
         self.found.len().div_ceil(COLS).saturating_sub(ROWS)
     }
 
-    /// Places in `found` that are on show.
+    fn deep(&self) -> f32 {
+        self.end() as f32 * TILE
+    }
+
+    /// Places in `found` that are on show, also those only partly.
     fn shown(&self) -> std::ops::Range<usize> {
-        let first = self.from * COLS;
-        first..(first + ROWS * COLS).min(self.found.len())
+        let first = (self.from / TILE) as usize * COLS;
+        let after = ((self.from / TILE).ceil() as usize + ROWS) * COLS;
+        first..after.min(self.found.len())
+    }
+
+    /// Where the tile of this place in `found` is now.
+    fn area(&self, place: usize) -> Area {
+        let (x, y, w, h) = tile(place, self.wide);
+        (x, y - self.from, w, h)
     }
 
     /// The place in `found` of the tile here.
     fn at(&self, x: f32, y: f32) -> Option<usize> {
-        let first = self.from * COLS;
-        self.shown().find(|i| holds(tile(i - first, self.wide), x, y))
+        // What slid under the title or the field is not there.
+        if !(HEAD..HEAD + ROWS as f32 * TILE).contains(&y) {
+            return None;
+        }
+        self.shown().find(|i| holds(self.area(*i), x, y))
     }
 
-    /// Loads the icons on show that are not there yet.
+    /// Loads the icons that are not there yet: those on show, and those of the
+    /// rows next to them, so that they are there as they slide in.
     fn load(&mut self, ui: &Ui) {
-        let new: Vec<App> = self.shown().filter_map(|i| self.app(i)).filter(|a| !self.icons.contains_key(&a.id) && !self.asked.contains(&a.id)).cloned().collect();
+        let shown = self.shown();
+        let near = shown.start.saturating_sub(COLS)..(shown.end + COLS).min(self.found.len());
+        let new: Vec<App> = near.filter_map(|i| self.app(i)).filter(|a| !self.icons.contains_key(&a.id) && !self.asked.contains(&a.id)).cloned().collect();
         self.asked.extend(new.iter().map(|a| a.id.clone()));
         launcher::icons(new, (ICON * ui.scale).round() as u32);
     }
@@ -258,13 +274,16 @@ impl Launcher {
         let width = self.wide;
         self.card.redraw(ui, |c| {
             title(c, tr("Apps"), (PAD + 2.0, 14.0, 200.0, 20.0))?;
-            for i in self.shown() {
-                if let Some(app) = self.app(i) {
-                    // What Enter starts looks chosen.
-                    let first = i == 0 && self.typing && !self.draft.empty();
-                    self.draw_tile(ui, c, app, first, self.under == Some(i), tile(i - self.from * COLS, width))?;
+            c.within((0.0, HEAD, width, ROWS as f32 * TILE), |c| {
+                for i in self.shown() {
+                    if let Some(app) = self.app(i) {
+                        // What Enter starts looks chosen.
+                        let first = i == 0 && self.typing && !self.draft.empty();
+                        self.draw_tile(ui, c, app, first, self.under == Some(i), self.area(i))?;
+                    }
                 }
-            }
+                Ok(())
+            })?;
             if self.found.is_empty() && self.apps.is_some() {
                 let area = (PAD, HEAD, width - PAD * 2.0, ROWS as f32 * TILE);
                 c.text.draw(c.dc, tr("Nothing found"), style(14.0, 500.0, Align::Center), area, &c.white(0.45)?)?;
@@ -274,7 +293,7 @@ impl Launcher {
                 // Where in the list it is.
                 let (top, room) = (HEAD + 6.0, ROWS as f32 * TILE - 12.0);
                 let long = (room * ROWS as f32 / (end + ROWS) as f32).max(22.0);
-                let y = top + (room - long) * self.from as f32 / end as f32;
+                let y = top + (room - long) * self.from / self.deep();
                 c.pill((width - 11.0, y, 3.0, long), &c.white(0.3)?);
             }
             draft::search(c, &self.draft, self.typing, tr("Search"), (PAD, FIELD_Y, width - PAD * 2.0))
@@ -323,7 +342,7 @@ impl Launcher {
         }
         self.held = self.at(x, y);
         let Some(place) = self.held else { return Ok(false) };
-        let area = tile(place - self.from * COLS, width);
+        let area = self.area(place);
         let pin = pin_at(area);
         if (x - pin.0).abs() <= NEAR && (y - pin.1).abs() <= NEAR {
             self.held = None;
@@ -332,7 +351,9 @@ impl Launcher {
             return Ok(true);
         }
         let (x, y, w, h) = area;
-        self.bead.press_on(ui, (left(width) + x + 2.0, y + 2.0, w - 4.0, h - 4.0))?;
+        // Only what is in sight sinks under the finger.
+        let (top, bottom) = ((y + 2.0).max(HEAD), (y + h - 2.0).min(HEAD + ROWS as f32 * TILE));
+        self.bead.press_on(ui, (left(width) + x + 2.0, top, w - 4.0, bottom - top))?;
         Ok(true)
     }
 }
@@ -351,10 +372,10 @@ impl Activity for Launcher {
             // Opened again, it starts from the top. Of the icons, only those that
             // are seen first then are worth their memory.
             self.draft.take();
-            (self.typing, self.from, self.pulled, self.under, self.held) = (false, 0, 0.0, None, None);
+            (self.typing, self.from, self.under, self.held) = (false, 0.0, None, None);
             let all = self.apps.as_deref().unwrap_or_default();
             self.found = (0..all.len()).collect();
-            let first: HashSet<&str> = all.iter().take(ROWS * COLS).map(|a| a.id.as_str()).collect();
+            let first: HashSet<&str> = all.iter().take((ROWS + 1) * COLS).map(|a| a.id.as_str()).collect();
             self.icons.retain(|id, _| first.contains(id.as_str()));
             self.asked.clear();
         }
@@ -408,18 +429,14 @@ impl Activity for Launcher {
     }
 
     fn scroll(&mut self, ui: &Ui, by: f32) -> Result<bool> {
-        let end = self.end();
-        if (by > 0.0 && self.from == end) || (by < 0.0 && self.from == 0) || by == 0.0 {
-            self.pulled = 0.0;
+        let deep = self.deep();
+        if (by > 0.0 && self.from >= deep) || (by < 0.0 && self.from <= 0.0) || by == 0.0 {
             return Ok(false);
         }
-        // A touchpad sends many small steps, which add up to a row.
-        self.pulled = if self.pulled * by < 0.0 { by } else { self.pulled + by };
-        if self.pulled.abs() >= NOTCH {
-            self.from = if by > 0.0 { self.from + 1 } else { self.from - 1 };
-            (self.pulled, self.under, self.held) = (0.0, None, None);
-            self.draw(ui)?;
-        }
+        self.from = (self.from + by * SPEED).clamp(0.0, deep);
+        // Another one is below the pointer now.
+        (self.under, self.held) = (None, None);
+        self.draw(ui)?;
         Ok(true)
     }
 
@@ -522,23 +539,28 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn it_scrolls_by_rows_to_the_last_one() {
+    fn it_scrolls_to_the_last_row() {
         let names: Vec<String> = (10..33).map(|i| format!("App {i}")).collect();
         let (ui, _main, mut card) = open(&names.iter().map(String::as_str).collect::<Vec<_>>());
         // 23 of them are five rows.
         assert_eq!((card.end(), card.shown()), (3, 0..10));
         assert!(!card.scroll(&ui, -48.0).unwrap());
+        // A notch of a wheel is one row.
         for _ in 0..3 {
             assert!(card.scroll(&ui, 48.0).unwrap());
         }
         assert_eq!(card.shown(), 15..23);
         assert!(!card.scroll(&ui, 48.0).unwrap());
-        // Small steps add up.
-        (0..10).for_each(|_| _ = card.scroll(&ui, -5.0).unwrap());
-        assert_eq!(card.from, 2);
+        // Also a small step moves them, so a row can be partly in sight.
+        assert!(card.scroll(&ui, -5.0).unwrap());
+        assert!(card.from < card.deep() && card.from > card.deep() - TILE);
+        assert_eq!(card.shown(), 10..23);
+        // What slid under the title is not there to press.
+        let x = card.area(10).0 + 20.0;
+        assert_eq!((card.at(x, HEAD + 1.0), card.at(x, HEAD - 1.0)), (Some(10), None));
         // What is typed is looked for from the top.
         write(&ui, &mut card, "app 3");
-        assert_eq!((card.from, card.found.len()), (0, 3));
+        assert_eq!((card.from, card.found.len()), (0.0, 3));
         // Closed, it forgets that.
         card.arrange(&ui, Form::Hidden).unwrap();
         assert_eq!((card.found.len(), card.typing(), card.draft.empty()), (23, false, true));
