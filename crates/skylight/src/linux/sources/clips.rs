@@ -2,7 +2,8 @@
 //! it when asked. Whoever offers something has to stay to answer.
 
 use super::{picture, tell, wanted, What};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 use std::time::{Duration, Instant};
@@ -44,6 +45,8 @@ pub struct Board {
     pub atoms: Atoms,
     /// Something else was copied while this one was being read.
     again: Cell<bool>,
+    /// Messages that came while an answer was awaited.
+    kept: RefCell<VecDeque<Event>>,
 }
 
 impl Board {
@@ -55,7 +58,7 @@ impl Board {
         let events = CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE);
         conn.create_window(0, window, root, 0, 0, 1, 1, 0, WindowClass::INPUT_ONLY, 0, &events).ok()?;
         conn.flush().ok()?;
-        Some(Self { conn, root, window, atoms, again: Cell::new(false) })
+        Some(Self { conn, root, window, atoms, again: Cell::new(false), kept: RefCell::default() })
     }
 
     /// The next event, or None at that time.
@@ -81,22 +84,39 @@ impl Board {
         (read.bytes_after == 0 && read.value.len() <= most).then_some((read.type_, read.value))
     }
 
+    /// The first message that was put aside meanwhile.
+    pub fn kept(&self) -> Option<Event> {
+        self.kept.borrow_mut().pop_front()
+    }
+
+    fn keep(&self, event: Event) {
+        if matches!(event, Event::ClientMessage(_)) {
+            self.kept.borrow_mut().push_back(event);
+        }
+    }
+
     /// Asks whoever has the clipboard for one kind of what is on it.
-    fn ask(&self, target: Atom, most: usize) -> Option<Vec<u8>> {
+    fn read(&self, target: Atom, most: usize) -> Option<Vec<u8>> {
+        self.ask(self.atoms.CLIPBOARD, target, x11rb::CURRENT_TIME, most, PATIENCE)
+    }
+
+    /// The same for any selection. `time` is when it was handed to us, and
+    /// `patience` how long each part of the answer may take.
+    pub fn ask(&self, from: Atom, target: Atom, time: u32, most: usize, patience: Duration) -> Option<Vec<u8>> {
         let place = self.atoms.SKYLIGHT_CLIP;
         self.conn.delete_property(self.window, place).ok()?;
-        self.conn.convert_selection(self.window, self.atoms.CLIPBOARD, target, place, x11rb::CURRENT_TIME).ok()?;
+        self.conn.convert_selection(self.window, from, target, place, time).ok()?;
         self.conn.flush().ok()?;
-        let until = Instant::now() + PATIENCE;
+        let until = Instant::now() + patience;
         loop {
             match self.next(until)? {
-                Event::SelectionNotify(e) if e.target == target => {
+                Event::SelectionNotify(e) if e.target == target && e.selection == from => {
                     if e.property == x11rb::NONE {
                         return None;
                     }
                     break;
                 }
-                _ => {}
+                other => self.keep(other),
             }
         }
         let (kind, bytes) = self.collect(most)?;
@@ -107,12 +127,11 @@ impl Board {
         // one off asks for the next.
         let mut all = vec![];
         loop {
-            let until = Instant::now() + PATIENCE;
+            let until = Instant::now() + patience;
             loop {
-                if let Event::PropertyNotify(e) = self.next(until)? {
-                    if e.window == self.window && e.atom == place && e.state == Property::NEW_VALUE {
-                        break;
-                    }
+                match self.next(until)? {
+                    Event::PropertyNotify(e) if e.window == self.window && e.atom == place && e.state == Property::NEW_VALUE => break,
+                    other => self.keep(other),
                 }
             }
             let (_, part) = self.collect(most)?;
@@ -130,16 +149,16 @@ impl Board {
     /// what a password manager marks is not even asked for.
     pub fn take(&self) -> Option<What> {
         let a = &self.atoms;
-        let kinds = self.ask(a.TARGETS, 1 << 16)?;
+        let kinds = self.read(a.TARGETS, 1 << 16)?;
         let kinds: Vec<Atom> = kinds.as_chunks::<4>().0.iter().map(|b| u32::from_ne_bytes(*b)).collect();
         let has = |kind: Atom| kinds.contains(&kind);
         if [a.SECRET, a.GNOME_FILES, a.KDE_FILES, a.URIS].into_iter().any(has) {
             return None;
         }
         if let Some(kind) = [a.UTF8_STRING, a.TEXT].into_iter().find(|k| has(*k)) {
-            return Some(What::Text(String::from_utf8(self.ask(kind, super::TEXT)?).ok()?.into()));
+            return Some(What::Text(String::from_utf8(self.read(kind, super::TEXT)?).ok()?.into()));
         }
-        let png = has(a.PNG).then(|| self.ask(a.PNG, super::PNG))??;
+        let png = has(a.PNG).then(|| self.read(a.PNG, super::PNG))??;
         Some(What::Picture(png.into()))
     }
 
@@ -177,11 +196,17 @@ impl Board {
             What::Text(text) => vec![(a.UTF8_STRING, text.as_bytes()), (a.TEXT, text.as_bytes())],
             What::Picture(png) => vec![(a.PNG, png)],
         };
+        self.hold(&offers)
+    }
+
+    /// The same for something that is offered in ways of its own.
+    pub fn hold(&self, offers: &[(Atom, &[u8])]) -> Option<()> {
+        let a = &self.atoms;
         self.conn.set_selection_owner(self.window, a.CLIPBOARD, x11rb::CURRENT_TIME).ok()?;
         self.conn.flush().ok()?;
         loop {
             match self.conn.wait_for_event().ok()? {
-                Event::SelectionRequest(e) => self.answer(&offers, &e)?,
+                Event::SelectionRequest(e) => self.answer(offers, &e)?,
                 Event::SelectionClear(_) => return None,
                 _ => {}
             }

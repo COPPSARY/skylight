@@ -6,6 +6,7 @@
 use crate::i18n::tr;
 use crate::sources::clips::os::Board;
 use crate::sources::clips::What;
+use crate::sources::shelf::Thing;
 use crate::sources::{post, Event as News};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -45,8 +46,19 @@ x11rb::atom_manager! {
 /// it is over. False if it cannot be.
 pub fn start(window: u32, what: &What) -> bool {
     let what = what.clone();
+    begin(window, move || Drag::new(None, &what, folder()))
+}
+
+/// The same for what is on the shelf.
+pub fn start_things(window: u32, things: Vec<Thing>) -> bool {
+    begin(window, move || Drag::things(None, &things))
+}
+
+fn begin(window: u32, make: impl FnOnce() -> Option<Drag> + Send + 'static) -> bool {
     std::thread::spawn(move || {
-        if let Some(mut drag) = Drag::new(None, &what, folder()) {
+        if let Some(mut drag) = make() {
+            crate::catch::ours(drag.board.window);
+            drag.own();
             drag.hand(window);
             drag.run();
             drag.unhand(window);
@@ -83,14 +95,7 @@ fn file(folder: &Path, png: &[u8]) -> Option<String> {
     });
     let (path, mut file) = free?;
     file.write_all(png).ok()?;
-    let mut uri = String::from("file://");
-    for b in path.to_str()?.bytes() {
-        match b {
-            b'/' | b'-' | b'_' | b'.' | b'~' | b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' => uri.push(b as char),
-            _ => uri += &format!("%{b:02X}"),
-        }
-    }
-    Some(uri + "\r\n")
+    Some(crate::catch::address(&path) + "\r\n")
 }
 
 /// A window that takes things: itself, where to tell it, and in which version.
@@ -112,7 +117,6 @@ struct Drag {
 impl Drag {
     fn new(display: Option<&str>, what: &What, folder: Option<PathBuf>) -> Option<Self> {
         let board = Board::new(display)?;
-        let atoms = Atoms::new(&board.conn).ok()?.reply().ok()?;
         let a = &board.atoms;
         let mut picture = None;
         let offers = match what {
@@ -127,12 +131,26 @@ impl Drag {
                 [(a.PNG, png.to_vec())].into_iter().chain(file).collect::<Vec<_>>()
             }
         };
+        Self::with(board, offers, picture)
+    }
+
+    fn things(display: Option<&str>, things: &[Thing]) -> Option<Self> {
+        let board = Board::new(display)?;
+        let offers = crate::catch::offer(&board, things)?;
+        Self::with(board, offers, None)
+    }
+
+    fn with(board: Board, offers: Vec<(Atom, Vec<u8>)>, picture: Option<(Vec<u8>, PathBuf)>) -> Option<Self> {
+        let atoms = Atoms::new(&board.conn).ok()?.reply().ok()?;
         let kinds: Vec<Atom> = offers.iter().map(|o| o.0).collect();
-        let (conn, window) = (&board.conn, board.window);
-        conn.change_property32(PropMode::REPLACE, window, atoms.XdndTypeList, AtomEnum::ATOM, &kinds).ok()?;
-        conn.set_selection_owner(window, atoms.XdndSelection, x11rb::CURRENT_TIME).ok()?;
-        conn.sync().ok()?;
+        board.conn.change_property32(PropMode::REPLACE, board.window, atoms.XdndTypeList, AtomEnum::ATOM, &kinds).ok()?;
         Some(Self { board, atoms, offers, picture })
+    }
+
+    /// Says that something is dragged now.
+    fn own(&self) -> Option<()> {
+        self.board.conn.set_selection_owner(self.board.window, self.atoms.XdndSelection, x11rb::CURRENT_TIME).ok()?;
+        self.board.conn.sync().ok()
     }
 
     /// Shows a hand for as long as the button that was pressed on `window` is
@@ -299,6 +317,15 @@ impl Drag {
     }
 }
 
+/// Drags things until they are let go, as another app would. True if somebody
+/// took them.
+#[cfg(test)]
+pub fn carry(display: Option<&str>, things: &[Thing]) -> Option<bool> {
+    let mut drag = Drag::things(display, things)?;
+    drag.own()?;
+    Some(drag.run())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,7 +397,11 @@ mod tests {
 
     fn drag(screen: &Screen, what: What, folder: Option<PathBuf>) -> std::thread::JoinHandle<bool> {
         let name = screen.1.clone();
-        std::thread::spawn(move || Drag::new(Some(&name), &what, folder).unwrap().run())
+        std::thread::spawn(move || {
+            let mut drag = Drag::new(Some(&name), &what, folder).unwrap();
+            drag.own().unwrap();
+            drag.run()
+        })
     }
 
     #[test]
