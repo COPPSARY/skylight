@@ -19,12 +19,14 @@ use crate::tree;
 use crate::ui::{Canvas, Layer, Ui};
 use crate::views::call::AMBER;
 use crate::views::guide::{Guide, SIZE as ART};
+use crate::views::held::{Lens, Stage};
 use crate::views::menu::{End, Named, Page, Pick, Row, Slide, Which};
 use crate::views::pet::dot;
 use crate::views::parts::{self, icon, tinted};
 use crate::views::roll::{self, Glide};
 use crate::views::touch::{run1, Bead, Thumb};
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::time::{Duration, Instant};
@@ -562,7 +564,14 @@ impl Settings {
         let root = ui.c.CreateContainerVisual()?;
         root.SetSize(ui.v2(SIZE))?;
         let glass = Glass::new(ui, SIZE, black)?;
-        root.Children()?.InsertAtTop(&glass.root)?;
+        // All that glass held by a finger bends, and that glass on top of it.
+        let (seen, held) = (ui.c.CreateContainerVisual()?, ui.c.CreateContainerVisual()?);
+        for v in [&seen, &held] {
+            v.SetSize(ui.v2(SIZE))?;
+            root.Children()?.InsertAtTop(v)?;
+        }
+        let stage = Stage::new(&seen, &held);
+        seen.Children()?.InsertAtTop(&glass.root)?;
         let plain = |put: &ContainerVisual| -> Result<ContainerVisual> {
             let v = ui.c.CreateContainerVisual()?;
             v.SetSize(ui.v2(SIZE))?;
@@ -576,7 +585,7 @@ impl Settings {
             Ok(layer)
         };
         let nothing = (1.0, 1.0);
-        let window = plain(&root)?;
+        let window = plain(&seen)?;
         // What scrolled under the title is cut off.
         let edge = |v: f32| v * ui.scale;
         window.SetClip(&ui.c.CreateInsetClipWithInsets(edge(SIDE), edge(PAGE.1), 0.0, edge(1.0))?)?;
@@ -588,11 +597,11 @@ impl Settings {
         text.visual.SetOffset(ui.v3(PAGE))?;
         let over = plain(&sheet)?;
         let fold = drawn(&sheet, nothing)?;
-        let below = plain(&root)?;
-        let thumbs = [Thumb::new(ui, &below, true)?, Thumb::new(ui, &below, false)?];
-        let top = Bead::new(ui, &plain(&root)?)?;
-        let (side, head, ask) = (drawn(&root, (SIDE, SIZE.1))?, drawn(&root, (SIZE.0 - SIDE, PAGE.1))?, drawn(&root, nothing)?);
-        let bar = drawn(&root, (roll::BAR, 1.0))?;
+        let below = plain(&seen)?;
+        let thumbs = [Thumb::new(ui, &below, true)?.over(&stage), Thumb::new(ui, &below, false)?.over(&stage)];
+        let top = Bead::new(ui, &plain(&seen)?)?;
+        let (side, head, ask) = (drawn(&seen, (SIDE, SIZE.1))?, drawn(&seen, (SIZE.0 - SIDE, PAGE.1))?, drawn(&seen, nothing)?);
+        let bar = drawn(&seen, (roll::BAR, 1.0))?;
         bar.look(ui, 0.0, 0.0, 1.0, 1)?;
         bar.visual.SetOffset(ui.v3((SIZE.0 - 9.0, PAGE.1)))?;
         head.visual.SetOffset(ui.v3((SIDE, 0.0)))?;
@@ -600,7 +609,7 @@ impl Settings {
         Ok(Self {
             frame, glass, seen: None, page: Page::Look, last: std::array::from_fn(|i| SECTIONS[i].tabs[0].0), title: "", items: vec![], theme: Theme::default(), scroll: 0.0,
             glide: Glide::new(0.0), bar, barred: 0.0, top, off: 0.0, slid: false, aim: None,
-            at: None, held: None, sweep: None, unfolded: None, listening: None, trouble: None, sheet, under, text, over, fold, folded: true, live: Live::default(), bead, wash, side, head, thumbs, ask, tall: 0.0, washed: None, asked: false, pet: None, art: None, turned: None,
+            at: None, held: None, sweep: None, unfolded: None, listening: None, trouble: None, sheet, under, text, over, fold, folded: true, live: Live::over(stage), bead, wash, side, head, thumbs, ask, tall: 0.0, washed: None, asked: false, pet: None, art: None, turned: None,
             pictured: 0,
             samples: Default::default(),
             sky: None,

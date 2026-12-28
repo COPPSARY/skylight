@@ -20,6 +20,7 @@ pub mod extras;
 pub mod focus;
 pub mod keys;
 pub mod guide;
+pub mod held;
 pub mod history;
 pub mod lyrics;
 pub mod mascot;

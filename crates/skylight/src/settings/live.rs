@@ -49,13 +49,16 @@ struct Knob {
     visual: ContainerVisual,
     white: Blob,
     glass: ShapeVisual,
+    /// Where it bends what is under it while it is held, and the glass that does.
+    stage: Option<Stage>,
+    lens: RefCell<Option<Lens>>,
 }
 
 /// How much larger it is on both sides together while it is held.
 const LIFT: f32 = 6.0;
 
 impl Knob {
-    fn new(ui: &Ui, put: &ContainerVisual, size: (f32, f32)) -> Result<Self> {
+    fn new(ui: &Ui, put: &ContainerVisual, size: (f32, f32), stage: Option<&Stage>) -> Result<Self> {
         let c = &ui.c;
         let visual = c.CreateContainerVisual()?;
         visual.SetSize(ui.v2(size))?;
@@ -80,7 +83,7 @@ impl Knob {
         glass.SetSize(ui.v2(size))?;
         glass.SetOpacity(0.0)?;
         visual.Children()?.InsertAtTop(&glass)?;
-        Ok(Self { visual, white, glass })
+        Ok(Self { visual, white, glass, stage: stage.cloned(), lens: RefCell::default() })
     }
 
     fn lift(&self, ui: &Ui, (w, h): (f32, f32), on: bool) -> Result<()> {
@@ -91,7 +94,13 @@ impl Knob {
         ui.lively(&self.visual, "Scale", Vector3 { x: 1.0 + more / w, y: 1.0 + more / h, z: 1.0 })?;
         let (white, time) = if on { (0.0, 110) } else { (1.0, 260) };
         ui.ease(&self.white.visual, "Opacity", white, time)?;
-        ui.ease(&self.glass, "Opacity", 1.0 - white, time)
+        let most = (w + LIFT * 2.0, h + LIFT * 2.0);
+        // Without that glass it is clear, and bends nothing.
+        let new = self.stage.as_ref().filter(|_| on).and_then(|s| s.lens(ui, &self.visual, &self.white.outline, most, 9.0).ok().flatten());
+        if new.is_none() && self.lens.borrow().is_none() {
+            ui.ease(&self.glass, "Opacity", 1.0 - white, time)?;
+        }
+        self.lens.replace(new).map_or(Ok(()), |lens| lens.leave(ui))
     }
 }
 
@@ -103,12 +112,12 @@ struct Switch {
 }
 
 impl Switch {
-    fn new(ui: &Ui, put: &ContainerVisual, on: bool) -> Result<Self> {
+    fn new(ui: &Ui, put: &ContainerVisual, on: bool, stage: Option<&Stage>) -> Result<Self> {
         let root = ui.c.CreateContainerVisual()?;
         root.SetSize(ui.v2(SWITCH))?;
         put.Children()?.InsertAtTop(&root)?;
         let green = Blob::new(ui, &root, SWITCH, GREEN)?;
-        let knob = Knob::new(ui, &root, KNOB)?;
+        let knob = Knob::new(ui, &root, KNOB, stage)?;
         green.visual.SetOpacity(if on { 1.0 } else { 0.0 })?;
         knob.visual.SetOffset(ui.v3(Self::at(on)))?;
         Ok(Self { root, green, knob, on })
@@ -161,12 +170,12 @@ struct Slider {
 }
 
 impl Slider {
-    fn new(ui: &Ui, put: &ContainerVisual, part: f32, filled: bool) -> Result<Self> {
+    fn new(ui: &Ui, put: &ContainerVisual, part: f32, filled: bool, stage: Option<&Stage>) -> Result<Self> {
         let root = ui.c.CreateContainerVisual()?;
         root.SetSize(ui.v2((SLIDER, PILL.1)))?;
         put.Children()?.InsertAtTop(&root)?;
         let fill = filled.then(|| Blob::new(ui, &root, (TRACK, TRACK), BLUE)).transpose()?;
-        let knob = Knob::new(ui, &root, PILL)?;
+        let knob = Knob::new(ui, &root, PILL, stage)?;
         let mut me = Self { root, fill, knob, part: -1.0 };
         me.set(ui, part, true)?;
         Ok(me)
@@ -213,9 +222,16 @@ pub(super) struct Live {
     /// By what each one changes, so that it stays the same one when rows come
     /// and go above it.
     parts: HashMap<String, Part>,
+    /// Where glass is held.
+    stage: Option<Stage>,
 }
 
 impl Live {
+    /// Bends what is under it while it is held.
+    pub fn over(stage: Stage) -> Self {
+        Self { parts: HashMap::new(), stage: Some(stage) }
+    }
+
     /// Brings all parts in line with the page. `held` is the item under a finger.
     pub fn sync(&mut self, ui: &Ui, (below, above): (&ContainerVisual, &ContainerVisual), items: &[(usize, &Item, Range<f32>)], held: Option<usize>) -> Result<()> {
         let mut old = std::mem::take(&mut self.parts);
@@ -244,17 +260,18 @@ impl Live {
                     }
                     match want {
                         Want::Switch(at, on) => {
-                            let s = Switch::new(ui, above, on)?;
+                            let s = Switch::new(ui, above, on, self.stage.as_ref())?;
                             s.root.SetOffset(ui.v3(at))?;
                             Part::Switch(s)
                         }
                         Want::Slider(at, part, filled) => {
-                            let s = Slider::new(ui, above, part, filled)?;
+                            let s = Slider::new(ui, above, part, filled, self.stage.as_ref())?;
                             s.root.SetOffset(ui.v3(at))?;
                             Part::Slider(s)
                         }
                         Want::Choice(area) => {
                             let t = Thumb::new(ui, below, false)?;
+                            let t = if let Some(stage) = &self.stage { t.over(stage) } else { t };
                             t.go(ui, area)?;
                             Part::Choice(t)
                         }

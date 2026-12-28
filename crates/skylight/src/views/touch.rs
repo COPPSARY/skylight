@@ -1,5 +1,6 @@
 //! How buttons answer a press. The compositor runs every motion here.
 
+use super::held::{Lens, Stage};
 use super::parts::{color, icon};
 use crate::render::icons::{self, Icon};
 use crate::theme::{ink, inverse};
@@ -397,6 +398,9 @@ pub struct Thumb {
     pull: RefCell<Option<CompositionPropertySet>>,
     /// Where it was before the place it is on its way to, and since when.
     before: Cell<Option<(Area, Instant)>>,
+    /// Where it bends what is under it while it is held, and the glass that does.
+    stage: Option<Stage>,
+    lens: RefCell<Option<Lens>>,
 }
 
 impl Thumb {
@@ -422,7 +426,13 @@ impl Thumb {
         root.Children()?.InsertAtTop(&body)?;
         root.SetOpacity(0.0)?;
         put.Children()?.InsertAtTop(&root)?;
-        Ok(Self { root, body, outline, area: Cell::default(), upright, held: Cell::default(), pull: RefCell::default(), before: Cell::default() })
+        Ok(Self { root, body, outline, area: Cell::default(), upright, held: Cell::default(), pull: RefCell::default(), before: Cell::default(), stage: None, lens: RefCell::default() })
+    }
+
+    /// While it is held it lies over all else there, and bends it.
+    pub fn over(mut self, stage: &Stage) -> Self {
+        self.stage = Some(stage.clone());
+        self
     }
 
     /// Slides to an area, or goes away without one. It is just there the first time,
@@ -523,7 +533,17 @@ impl Thumb {
     fn lift(&self, ui: &Ui, on: bool) -> Result<()> {
         let Some((_, _, w, h)) = self.area.get() else { return Ok(()) };
         let more = if on && ui.motion { LIFT * 2.0 } else { 0.0 };
-        ui.lively(&self.root, "Scale", Vector3 { x: 1.0 + more / w, y: 1.0 + more / h, z: 1.0 })
+        ui.lively(&self.root, "Scale", Vector3 { x: 1.0 + more / w, y: 1.0 + more / h, z: 1.0 })?;
+        // The next one may be longer.
+        let most = if self.upright { (w + 20.0, h * 1.5 + 40.0) } else { (w * 1.5 + 40.0, h + 20.0) };
+        // Without that glass it stays the clear one that it is.
+        let new = self.stage.as_ref().filter(|_| on && ui.motion).and_then(|s| s.lens(ui, &self.root, &self.outline, most, 13.0).ok().flatten());
+        let held = new.is_some();
+        let old = self.lens.replace(new);
+        if held || old.is_some() {
+            ui.ease(&self.body, "Opacity", if held { 0.0 } else { 1.0 }, if held { 110 } else { 260 })?;
+        }
+        old.map_or(Ok(()), |lens| lens.leave(ui))
     }
 }
 
