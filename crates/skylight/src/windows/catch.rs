@@ -5,12 +5,12 @@ use crate::drag::{file, set};
 use crate::sources::clips::os::{block, free, named, read};
 use crate::sources::shelf::{News, Thing, LONG};
 use crate::sources::favicon;
+use crate::sources::parcel::{as_file, put, room, safe};
 use crate::sources::{post, Event};
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 use windows::core::{implement, w, Error, Ref, Result, HSTRING};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::*;
@@ -343,20 +343,6 @@ fn bytes(data: &IDataObject, format: u32, index: i32) -> Option<Vec<u8>> {
     }
 }
 
-/// Where files are saved that only another app had. Windows clears it.
-fn received() -> PathBuf {
-    std::env::temp_dir().join("skylight-shelf")
-}
-
-/// The name another app gave a file, without anything that leads elsewhere.
-fn safe(name: &str) -> String {
-    let last = name.rsplit(['\\', '/']).next().unwrap_or_default();
-    let odd = |c: char| c.is_control() || "<>:\"|?*".contains(c);
-    let clean: String = last.chars().map(|c| if odd(c) { '_' } else { c }).collect();
-    let clean = clean.trim_matches([' ', '.']);
-    if clean.is_empty() { "File".into() } else { clean.chars().take(150).collect() }
-}
-
 /// Size of one entry in a list of promised files.
 const EACH: usize = 592;
 
@@ -392,39 +378,7 @@ fn receive(data: &IDataObject) -> Option<Vec<PathBuf>> {
     (!saved.is_empty()).then_some(saved)
 }
 
-/// A new folder for each time, so that names can stay as they are.
-fn room() -> Option<PathBuf> {
-    let folder = received().join(SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_nanos().to_string());
-    std::fs::create_dir_all(&folder).ok()?;
-    Some(folder)
-}
-
-/// Writes a new file, and never over another one.
-fn put(folder: &Path, name: &str, bytes: &[u8]) -> Option<PathBuf> {
-    let mut path = folder.join(name);
-    let mut turn = 2;
-    while path.exists() {
-        path = folder.join(format!("{turn} {name}"));
-        turn += 1;
-    }
-    std::fs::File::create_new(&path).and_then(|mut f| f.write_all(bytes)).ok()?;
-    Some(path)
-}
-
 // Handing files out.
-
-/// A link or a text as a file: what it is called, and what is in it.
-fn as_file(what: &Thing) -> Option<(String, Vec<u8>)> {
-    let name = |end: &str| {
-        let short: String = safe(&what.name().replace(['/', '\\'], "-")).chars().take(80).collect();
-        format!("{}{end}", short.trim_end())
-    };
-    match what {
-        Thing::File(_) => None,
-        Thing::Link { url, .. } => Some((name(".url"), format!("[InternetShortcut]\r\nURL={url}\r\n").into_bytes())),
-        Thing::Text(text) => Some((name(".txt"), text.clone().into_bytes())),
-    }
-}
 
 /// All of these in every way another app may want them.
 pub fn offer(things: &[Thing]) -> Result<IDataObject> {
@@ -603,16 +557,8 @@ impl IDropTarget_Impl for Target_Impl {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_name_cannot_lead_elsewhere() {
-        for (name, good) in [
-            ("a.png", "a.png"), ("..\\..\\evil.exe", "evil.exe"), ("../../evil", "evil"), ("C:\\x\\y.txt", "y.txt"),
-            ("a:b?.txt", "a_b_.txt"), ("..", "File"), ("", "File"), (" .x. ", "x"),
-        ] {
-            assert_eq!(safe(name), good, "{name}");
-        }
-    }
+    use crate::sources::parcel::received;
+    use std::path::Path;
 
     #[test]
     fn files_are_offered_as_explorer_does() {

@@ -175,6 +175,9 @@ The program prints one JSON object and ends. All of these can be left out:
 | `icon` | `alert`, `bell`, `bolt`, `check`, `cross`, `drop`, `gauge`, `leaf`, `note`, `phone`, `photo`, `repeat`, `star` or `timer` |
 | `color` | Such as `"#30d158"`. Dark ones are made lighter |
 | `actions` | Up to 3 [buttons](#buttons) |
+| `url` | An address of the web, opened by a click on the card |
+| `badge` | A short value on the right, such as `"42%"`. It is on the closed island too |
+| `progress` | From `0` to `1`, as a bar with the percentage |
 | `live` | `true` puts it on the closed island too. Use it only while something is going on |
 | `bar` | What the closed island says in its small form, in place of the title |
 | `hidden` | `true` when there is nothing to show now |
@@ -187,9 +190,12 @@ The program prints one JSON object and ends. All of these can be left out:
 
 When one is clicked, the program runs at once, with the button's `id` in the environment variable
 `SKYLIGHT_ACTION`. It can print a new card. If it prints nothing, it is run again without the button, to
-see what changed.
+see what changed. A button with a `url` opens that address of the web instead, and the program is not run.
 
 These are always set as well: `SKYLIGHT_PLUGIN_ID`, the name of the folder, and `SKYLIGHT_PLUGIN_DIR`, where it is.
+
+The same is on the standard input as JSON, for programs that would rather read that: `id`, `name`, `dir` and `action`,
+which is empty when no button was clicked.
 
 ## A plugin that runs Claude Code
 

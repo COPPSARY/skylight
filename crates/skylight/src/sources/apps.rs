@@ -12,7 +12,7 @@ pub use sys::exe;
 #[cfg(windows)]
 pub use sys::{icon, notified, opener, packages};
 #[cfg(target_os = "linux")]
-pub use sys::{entries, entry, installed, picture};
+pub use sys::{entries, entry, installed, picture, themed_picture};
 #[cfg(target_os = "macos")]
 pub use sys::{called, face};
 

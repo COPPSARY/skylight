@@ -82,6 +82,10 @@ fn hwnd(id: usize) -> HWND {
     HWND(id as *mut c_void)
 }
 
+pub(crate) fn view_of(window: HWND) -> Option<Object> {
+    find(|w| w.id == id_of(window), |w| w.view.clone())
+}
+
 fn find<R>(f: impl Fn(&Window) -> bool, get: impl FnOnce(&Window) -> R) -> Option<R> {
     WINDOWS.with_borrow(|all| all.iter().find(|w| f(w)).map(get))
 }
@@ -408,6 +412,7 @@ fn view_class() -> &'static AnyClass {
         b.add_method(sel!(mouseDragged:), mouse_dragged as extern "C-unwind" fn(_, _, _));
         b.add_method(sel!(mouseExited:), ignore as extern "C-unwind" fn(_, _, _));
         crate::dragging::teach(b);
+        crate::catching::teach(b);
         b.add_method(sel!(scrollWheel:), scroll as extern "C-unwind" fn(_, _, _));
         b.add_method(sel!(keyDown:), key_down as extern "C-unwind" fn(_, _, _));
         b.add_method(sel!(performKeyEquivalent:), key_equivalent as extern "C-unwind" fn(_, _, _) -> _);
@@ -882,7 +887,7 @@ pub fn on_sight_change(notice: impl Fn(bool, bool) + 'static) {
 }
 
 /// Calls `work` every `seconds`, also while a menu or a slider is held.
-fn repeat(seconds: f64, work: impl Fn() + 'static) -> Object {
+pub(crate) fn repeat(seconds: f64, work: impl Fn() + 'static) -> Object {
     let block = RcBlock::new(move |_: *mut AnyObject| work());
     unsafe {
         let timer: Object =
@@ -895,7 +900,7 @@ fn repeat(seconds: f64, work: impl Fn() + 'static) -> Object {
     }
 }
 
-fn stop(timer: &Object) {
+pub(crate) fn stop(timer: &Object) {
     unsafe {
         let _: () = msg_send![&**timer, invalidate];
     }

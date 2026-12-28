@@ -33,6 +33,7 @@ pub mod plugins;
 pub mod power;
 pub mod reel;
 pub mod run;
+pub mod parcel;
 pub mod shelf;
 pub mod update;
 pub mod voice;

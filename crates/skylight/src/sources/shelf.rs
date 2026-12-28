@@ -6,32 +6,18 @@ use super::clips::What;
 use super::{favicon, picture, post, Event};
 use std::path::{Path, PathBuf};
 
-#[cfg(windows)]
-#[path = "../windows/sources/shelf.rs"]
+#[cfg_attr(windows, path = "../windows/sources/shelf.rs")]
+#[cfg_attr(target_os = "macos", path = "../mac/sources/shelf.rs")]
+#[cfg_attr(target_os = "linux", path = "../linux/sources/shelf.rs")]
 pub mod os;
-#[cfg(not(windows))]
-pub mod os {
-    pub fn ready() {}
-    pub fn away(_: &std::fs::Metadata) -> bool {
-        false
-    }
-    pub fn picture(_: &std::path::Path, _: (u32, u32)) -> Option<(Vec<u8>, (u32, u32), bool)> {
-        None
-    }
-    pub fn thumb(_: &std::path::Path, _: u32) -> Option<super::Thumb> {
-        None
-    }
-}
 
 /// Older ones than the last this many are forgotten.
 const MOST: usize = 60;
 
 /// Longest text that is kept, in letters.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub const LONG: usize = 100_000;
 
 /// Something on the shelf.
-#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Thing {
     File(PathBuf),
@@ -42,7 +28,6 @@ pub enum Thing {
 
 impl Thing {
     /// None if it is not an address of the web.
-    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn link(url: &str, title: &str) -> Option<Self> {
         let url = What::Text(url.into()).link()?.to_string();
         let title: String = title.split_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|c| !c.is_control()).take(200).collect();
@@ -69,7 +54,6 @@ impl Thing {
     }
 
     /// It as plain text.
-    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn text(&self) -> String {
         match self {
             Self::File(path) => path.to_string_lossy().into_owned(),
@@ -90,7 +74,6 @@ impl Thing {
 /// A square picture: premultiplied BGRA, and its side.
 pub type Thumb = (Vec<u8>, u32);
 
-#[cfg_attr(not(windows), allow(dead_code))]
 pub enum News {
     /// Files or a link are dragged somewhere on the screen.
     Near,
@@ -251,7 +234,6 @@ pub fn solid(pixels: &mut [u8]) -> bool {
 
 /// Makes a picture of any shape square. A photo is cut to its middle, and an
 /// icon gets room around it.
-#[cfg_attr(not(windows), allow(dead_code))]
 fn square(mut pixels: Vec<u8>, (w, h): (u32, u32)) -> Option<Thumb> {
     if w == 0 || h == 0 || pixels.len() != (w * h * 4) as usize {
         return None;

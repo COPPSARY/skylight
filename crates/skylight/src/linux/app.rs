@@ -559,6 +559,17 @@ impl Loop {
                 }
                 None
             }
+            // Something is dragged above the island.
+            Event::ClientMessage(e) if e.window == self.x.window => {
+                crate::catch::pass(&self.x.conn, &e, |at| {
+                    let corner = with(|a| a.windows.screen()).unwrap_or_default();
+                    // The pointer itself is not told of meanwhile.
+                    let at = at.map(|(x, y)| (i32::from(x) - corner.0, i32::from(y) - corner.1));
+                    POINTER.set(at);
+                    with(|a| !a.gone() && at.is_some_and(|at| a.inside(at).is_some())).unwrap_or(false)
+                });
+                None
+            }
             event => self.adjust(event, settings?),
         }
     }

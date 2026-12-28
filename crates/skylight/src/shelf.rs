@@ -3,7 +3,6 @@
 use super::*;
 use crate::sources::shelf::{self as things, News, Thing};
 use crate::views::shelf::Shelf;
-#[cfg(windows)]
 use crate::views::shelf::Want;
 
 /// How long it stays after something arrived, and after it went elsewhere.
@@ -18,7 +17,6 @@ impl App {
     /// Starts to notice what is dragged, or stops, as the settings have it.
     pub(super) fn keep_shelf(&mut self) -> Result<()> {
         if !self.config.shelf {
-            #[cfg(windows)]
             crate::catch::stop();
             self.hauling = false;
             if let Some(view) = &mut self.views.shelf {
@@ -35,7 +33,6 @@ impl App {
         self.picture_things();
         self.state.set_ready(Kind::Shelf, true);
         self.follow_shelf();
-        #[cfg(windows)]
         crate::catch::start(self.windows.input, self.config.shelf_copies)?;
         Ok(())
     }
@@ -142,16 +139,13 @@ impl App {
     /// Does what was asked for on the card.
     pub(super) fn shelf_wanted(&mut self) -> Result<()> {
         match self.views.shelf.as_mut().and_then(Shelf::take) {
-            #[cfg(windows)]
             Some(Want::Copy(some)) => _ = crate::catch::copy(&some),
-            #[cfg(windows)]
             Some(Want::Open(one)) => crate::catch::open(&one),
-            #[cfg(windows)]
             Some(Want::Drag(some)) => {
                 self.dragging = crate::drag::start_things(self.windows.input, some);
                 self.stocked = None;
             }
-            _ => {}
+            None => {}
         }
         // Something may have been taken off.
         self.follow_shelf();
