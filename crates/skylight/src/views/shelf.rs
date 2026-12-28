@@ -1,7 +1,7 @@
 //! Files, links and texts put down for a moment. Dropped here, they can be
 //! dragged out again one by one or together, copied, pinned or taken off.
 
-use super::parts::{button, color, icon, tinted, title, title_style};
+use super::parts::{color, icon, tinted, title, title_style};
 use super::peek::{self, Peek, Spot};
 use super::touch::Bead;
 use super::{left, Activity, Column, Form, Pointer, EXPANDED_WIDTH as W, PILL};
@@ -33,11 +33,8 @@ const EMPTY: f32 = 80.0;
 const WORDS_X: f32 = PAD + THUMB + 14.0;
 /// Corners of what is no picture of its own.
 const ROUND: f32 = 11.0;
-const GAP: f32 = 10.0;
 pub const BUTTON: f32 = 36.0;
 pub const FOOT: f32 = 16.0;
-/// Width of the button that copies.
-const COPY: f32 = 96.0;
 const COMPACT: f32 = 118.0;
 /// The button that clears it all: its top, height, and the room beside its text.
 const CLEAR: (f32, f32, f32) = (11.0, 26.0, 13.0);
@@ -88,7 +85,6 @@ enum Haul {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum On {
     Tile(u64),
-    All,
     /// The one that is looked at.
     Peek,
 }
@@ -125,10 +121,9 @@ pub struct Shelf {
     /// something is above the island.
     zone: Part,
     lit: Part,
-    /// The top, the words of an empty shelf, and the buttons.
+    /// The top, and the words of an empty shelf.
     head: Part,
     intro: Part,
-    keys: Part,
     /// The card only opens now, so all on it is just there.
     still: bool,
     /// Something was let go: where on the card, and how many.
@@ -294,7 +289,7 @@ fn tall(count: usize) -> f32 {
     if count == 0 {
         return EMPTY;
     }
-    HEAD + lines(count).min(ROWS) as f32 * TILE + GAP + BUTTON + FOOT
+    HEAD + lines(count).min(ROWS) as f32 * TILE + FOOT
 }
 
 /// Where the tile at this place of those shown is.
@@ -306,13 +301,6 @@ fn tile(at: usize, width: f32) -> Area {
 /// Centres of its three small buttons: pin, look closer and take off.
 fn corners((x, y, w, _): Area) -> [(f32, f32); 3] {
     [(x + 13.0, y + 13.0), (x + w / 2.0, y + 13.0), (x + w - 13.0, y + 13.0)]
-}
-
-/// The two large buttons below the tiles.
-fn buttons(count: usize, width: f32) -> [Area; 2] {
-    let y = tall(count) - FOOT - BUTTON;
-    let w = width - PAD * 2.0 - COPY - 8.0;
-    [(PAD, y, w, BUTTON), (PAD + w + 8.0, y, COPY, BUTTON)]
 }
 
 pub fn holds((left, top, w, h): Area, x: f32, y: f32) -> bool {
@@ -343,7 +331,7 @@ impl Shelf {
         let (zone, lit) = (Part::new(ui, &on)?, Part::new(ui, &on)?);
         let board = ui.c.CreateContainerVisual()?;
         on.InsertAtTop(&board)?;
-        let (head, intro, keys) = (Part::new(ui, &on)?, Part::new(ui, &on)?, Part::new(ui, &on)?);
+        let (head, intro) = (Part::new(ui, &on)?, Part::new(ui, &on)?);
         let me = Self {
             wide: W,
             list: List::default(),
@@ -359,7 +347,6 @@ impl Shelf {
             lit,
             head,
             intro,
-            keys,
             still: true,
             landing: None,
             card,
@@ -516,9 +503,9 @@ impl Shelf {
         if self.under.take().is_some() | std::mem::take(&mut self.sure) { self.draw(ui) } else { Ok(()) }
     }
 
-    /// The chosen ones in their order, or all, without those that are gone.
+    /// The chosen ones in their order, without those that are gone.
     fn picked(&self) -> Vec<Thing> {
-        let these = |i: &&Item| !i.missing && (self.chosen.is_empty() || self.chosen.contains(&i.id));
+        let these = |i: &&Item| !i.missing && self.chosen.contains(&i.id);
         self.items().iter().filter(these).map(|i| i.what.clone()).collect()
     }
 
@@ -570,25 +557,28 @@ impl Shelf {
     fn lay_parts(&mut self, ui: &Ui, named: f32) -> Result<()> {
         let (n, width, high, still) = (self.items().len(), self.wide, self.high(), self.still);
         let (hauls, open) = (self.haul != Haul::None, self.haul == Haul::None && self.peek.is_none());
-        for (part, high) in [(&mut self.head, HEAD), (&mut self.intro, EMPTY), (&mut self.keys, BUTTON)] {
+        for (part, high) in [(&mut self.head, HEAD), (&mut self.intro, EMPTY)] {
             part.layer.resize(ui, (width, high))?;
         }
         if open && n > 0 {
+            let copied = self.copied;
             self.head.layer.redraw(ui, |c| {
                 title(c, tr("Shelf"), (PAD + 2.0, 14.0, 160.0, 20.0))?;
                 let chosen = self.chosen.len();
-                let said = if chosen > 0 { fill(tr("{} chosen"), &[("", &chosen)]) } else { count(n) };
+                // A second click on a text copies it, which is told here.
+                let said = match chosen {
+                    _ if copied => tr("Copied").into(),
+                    0 => count(n),
+                    _ => fill(tr("{} chosen"), &[("", &chosen)]),
+                };
                 c.text.draw(c.dc, &said, style(12.5, 520.0, Align::Left), (PAD + 12.0 + named, 14.5, 130.0, 20.0), &c.white(0.5)?)
             })?;
-            self.keys.layer.redraw(ui, |c| self.draw_buttons(c, n, width))?;
         } else if open {
             self.intro.layer.redraw(ui, |c| self.draw_empty(c, width))?;
         }
         let (zoom, time) = WORDS;
         self.head.set(ui, open && n > 0, (0.0, 0.0), zoom, time, still)?;
         self.intro.set(ui, open && n == 0, (0.0, 0.0), zoom, time, still)?;
-        // They go along with the lower edge, which has the same spring.
-        self.keys.set(ui, open && n > 0, (0.0, tall(n) - FOOT - BUTTON), zoom, time, still)?;
 
         let size = (width - EDGE * 2.0, high - EDGE * 2.0);
         if hauls {
@@ -749,7 +739,7 @@ impl Shelf {
         if pages < 2 {
             return Ok(());
         }
-        let y = tall(n) - FOOT - BUTTON - GAP / 2.0;
+        let y = tall(n) - FOOT / 2.0;
         let first = width / 2.0 - (pages - 1) as f32 * 4.0;
         for i in 0..pages {
             c.disc((first + i as f32 * 8.0, y), 2.0, &c.white(if i == self.from { 0.9 } else { 0.25 })?);
@@ -757,23 +747,11 @@ impl Shelf {
         Ok(())
     }
 
-    fn draw_buttons(&self, c: &Canvas, n: usize, width: f32) -> Result<()> {
-        // They are on a layer of their own.
-        let [all, copy] = buttons(n, width).map(|b| (b.0, 0.0, b.2, b.3));
-        let said = match self.chosen.len() {
-            0 if n == 1 => tr("Drag it out").into(),
-            0 => fill(tr("Drag all {}"), &[("", &n)]),
-            some => fill(tr("Drag {} chosen"), &[("", &some)]),
-        };
-        button(c, &said, all, true, 1.0)?;
-        button(c, if self.copied { tr("Copied") } else { tr("Copy") }, copy, false, 1.0)
-    }
-
     fn pressed(&mut self, ui: &Ui, x: f32, y: f32) -> Result<bool> {
         if self.peek.is_some() {
             return self.pressed_peek(ui, x, y);
         }
-        let (n, width) = (self.items().len(), self.wide);
+        let width = self.wide;
         let sure = std::mem::take(&mut self.sure);
         let clear = (width - PAD - self.clear, CLEAR.0 - 4.0, self.clear, CLEAR.1 + 8.0);
         if self.clear > 0.0 && holds(clear, x, y) {
@@ -788,24 +766,6 @@ impl Shelf {
         }
         if sure {
             self.draw(ui)?;
-        }
-        if n == 0 {
-            return Ok(false);
-        }
-        let [all, copy] = buttons(n, width);
-        for (area, on) in [(all, true), (copy, false)] {
-            if holds(area, x, y) {
-                self.bead.press_on(ui, (left(width) + area.0, area.1, area.2, area.3))?;
-                if on {
-                    self.held = Some((On::All, (x, y)));
-                } else {
-                    let some = self.picked();
-                    self.copied = !some.is_empty();
-                    self.want = self.copied.then_some(Want::Copy(some));
-                }
-                self.draw(ui)?;
-                return Ok(true);
-            }
         }
         let Some((id, area)) = self.at(x, y) else {
             // Beside the tiles nothing stays chosen.
@@ -840,8 +800,8 @@ impl Shelf {
         let some = match on {
             // One that is not chosen goes alone.
             On::Tile(id) if !self.chosen.contains(&id) => self.one(id),
+            On::Tile(_) => self.picked(),
             On::Peek => self.peek.as_ref().map(|p| self.one(p.id)).unwrap_or_default(),
-            _ => self.picked(),
         };
         self.tapped = None;
         self.want = (!some.is_empty()).then_some(Want::Drag(some));
@@ -1075,8 +1035,7 @@ mod tests {
         for width in [W, W * 1.4] {
             let last = tile(COLS * ROWS - 1, width);
             assert!(last.0 + last.2 <= width - PAD + 0.1);
-            let [all, copy] = buttons(COLS * ROWS, width);
-            assert!(last.1 + last.3 <= all.1 && all.0 + all.2 < copy.0 && copy.0 + copy.2 <= width - PAD + 0.1);
+            assert!(last.1 + last.3 <= tall(COLS * ROWS));
             let [pin, eye, off] = corners(tile(0, width));
             assert!(eye.0 - pin.0 > NEAR * 2.0 && off.0 - eye.0 > NEAR * 2.0);
         }
@@ -1138,9 +1097,6 @@ mod tests {
         // One that is not chosen still goes alone.
         press(&mut card, &ui, on(1), away);
         assert_eq!(card.take(), Some(Want::Drag(vec![path("b")])));
-        let [_, copy] = buttons(3, W);
-        press(&mut card, &ui, (copy.0 + 9.0, copy.1 + 9.0), (copy.0 + 9.0, copy.1 + 9.0));
-        assert_eq!(card.take(), Some(Want::Copy(vec![path("a"), path("c")])));
     }
 
     #[cfg(target_os = "linux")]
@@ -1154,8 +1110,10 @@ mod tests {
         card.change(&ui, |list| list.missing(&[gone])).unwrap();
         press(&mut card, &ui, on(0), (300.0, 390.0));
         assert_eq!(card.take(), None);
-        let [all, _] = buttons(2, W);
-        press(&mut card, &ui, (all.0 + 9.0, all.1 + 9.0), (300.0, 390.0));
+        // Chosen together with another, it is left behind.
+        press(&mut card, &ui, on(0), on(0));
+        press(&mut card, &ui, on(1), on(1));
+        press(&mut card, &ui, on(1), (300.0, 390.0));
         assert_eq!(card.take(), Some(Want::Drag(vec![path("b")])));
     }
 
