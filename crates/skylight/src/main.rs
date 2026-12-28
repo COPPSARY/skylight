@@ -16,8 +16,9 @@ mod autostart;
 #[cfg_attr(target_os = "macos", path = "mac/boot.rs")]
 #[cfg_attr(target_os = "linux", path = "linux/boot.rs")]
 mod boot;
-#[cfg(windows)]
-#[path = "windows/catch.rs"]
+#[cfg_attr(windows, path = "windows/catch.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/catch.rs")]
+#[cfg_attr(target_os = "linux", path = "linux/catch.rs")]
 mod catch;
 mod angel;
 mod angel_word;

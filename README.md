@@ -33,7 +33,7 @@ when you point at it, and gets out of the way of your windows.
 - **To-do:** a short list for today, with tasks that come back every day, and reminders at a time you choose.
 - **Calendar:** the month at a glance, one click from the date on the bar.
 - **Clipboard:** the last texts, links and pictures you copied, to copy again, pin, search or drag into another app.
-- **Shelf:** drag files or links anywhere and the island opens. Drop them on it, and drag them out where you need them. On Windows for now.
+- **Shelf:** drag files or links anywhere and the island opens. Drop them on it, and drag them out where you need them.
 - **Plugins:** browse cards that others made, or [make your own](docs/plugins.md) in any language.
 - **Your bar:** add the time, date, battery, tasks left and your own emoji or picture.
 - **Your look:** sixteen themes, among them Ribbon, Angel, Christmas, a snow globe with a tree and lights, and Edgerunners, Spider-Man and
@@ -167,11 +167,12 @@ secret is not read, but not every app marks its secrets. Files are left out. Onl
 those you pinned saved, unencrypted, in the folder `clipboard` beside the settings. Turning that off deletes them, and **Clear
 everything** deletes all there is. Nothing is sent anywhere.
 
-**Shelf.** On Windows, the island is told when a drag starts, and asks once what is dragged. It opens for files and links, and
+**Shelf.** The island notices when a drag starts, and looks once at what kind of thing is dragged. It opens for files and links, and
 keeps nothing that is not dropped on it. What is on the shelf is in memory only, until Skylight closes or you turn it off: of
-files only where they are, and links and texts themselves. It never moves or deletes a file. Previews of files come from
-Windows, and the start of one is only read when you click its eye. Something that only another app has, such as a picture from
-a browser, is saved in the temporary folder of Windows. So are links and texts that you drag out together with files. The
+files only where they are, and links and texts themselves. It never moves or deletes a file. On Windows, previews of files
+come from the system. On Linux and macOS, pictures are read to show them small. The start of any other file is only read when you
+click its eye. Something that only another app has, such as a picture from
+a browser, is saved in the temporary folder of the system. So are links and texts that you drag out together with files. The
 clipboard is only looked at if you turn on **Keep files that I copy too**.
 
 For the icon of a link, its website is asked for its start page and its icon, which may be kept at another address that the page

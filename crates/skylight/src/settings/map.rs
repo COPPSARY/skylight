@@ -31,8 +31,6 @@ pub(super) const SECTIONS: [Section; 8] = [
         name: "Cards", icon: &icons::STAR, tint: (1.0, 0.58, 0.0),
         tabs: &[
             (Page::Music, "Music"), (Page::Focus, "Focus"), (Page::Todo, "To-do"), (Page::Calendar, "Calendar"), (Page::Clips, "Clipboard"),
-            // The other systems have no shelf yet.
-            #[cfg(windows)]
             (Page::Shelf, "Shelf"),
         ],
     },
@@ -88,7 +86,7 @@ mod tests {
             assert!(SECTIONS[section(*page)].tabs.iter().any(|t| t.0 == *page));
         }
         // All but the quick menu, the search, and the studio with its editor.
-        assert_eq!(all.len(), if cfg!(windows) { 23 } else { 22 });
+        assert_eq!(all.len(), 23);
         assert!(SIDE_Y + SECTIONS.len() as f32 * TAB < SIZE.1);
     }
 
