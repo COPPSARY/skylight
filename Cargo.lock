@@ -1390,6 +1390,7 @@ dependencies = [
  "sha2",
  "skylight-compose",
  "skylight-hook",
+ "skylight-lens",
  "skylight-mac",
  "skylight-model",
  "tiny-skia",
@@ -1418,6 +1419,10 @@ version = "0.8.12"
 dependencies = [
  "serde_json",
 ]
+
+[[package]]
+name = "skylight-lens"
+version = "0.8.12"
 
 [[package]]
 name = "skylight-mac"

@@ -3,7 +3,7 @@
 mod below;
 
 use super::{post, Event, Pane};
-use crate::lens::{self, Haze};
+use crate::lens::{self, shrink, Haze, Raw};
 use below::Below;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -16,7 +16,7 @@ fn less(pane: Pane) -> usize {
     if pane == Pane::Settings { 8 } else { 3 }
 }
 
-/// And so many are not even looked at.
+/// And only every so many rows are looked at.
 fn step(pane: Pane) -> usize {
     if pane == Pane::Settings { 2 } else { 1 }
 }
@@ -47,14 +47,6 @@ impl Shot {
         let per = |real: u32, size: u32| real as f32 / size.max(1) as f32;
         lens::Pane { pixels: std::mem::take(&mut self.rim), size: self.size, per: (per(self.real.0, self.size.0), per(self.real.1, self.size.1)) }
     }
-}
-
-/// The same as it was seen.
-#[derive(PartialEq)]
-struct Raw {
-    pixels: Vec<u8>,
-    size: (u32, u32),
-    real: (u32, u32),
 }
 
 /// Whether the island has to be left out of screenshots while glass is on.
@@ -175,16 +167,14 @@ fn look(below: &mut Option<Below>, card: &mut bool, area: RECT, pane: Pane, bell
         return None;
     }
     if below.is_none() {
-        *below = Below::new(*card, pane, step(pane), bell.clone()).ok();
+        *below = Below::new(*card, pane, (less(pane), step(pane)), bell.clone()).ok();
     }
     let seen = below.as_mut()?.look(area);
     if seen.is_err() {
         *below = None;
         *card = true;
     }
-    let step = step(pane);
-    let small = shrink(&seen.ok()??, (w as usize).div_ceil(step), (h as usize).div_ceil(step), less(pane) / step);
-    Some(Raw { real: (w as u32, h as u32), ..small })
+    seen.ok()?
 }
 
 /// Copies part of the screen.
@@ -218,43 +208,5 @@ fn grab(area: RECT, less: usize) -> Option<Raw> {
         let _ = DeleteDC(copy);
         ReleaseDC(None, screen);
         done.then(|| shrink(&pixels, w as usize, h as usize, less))
-    }
-}
-
-/// Averages squares of pixels.
-fn shrink(pixels: &[u8], w: usize, h: usize, less: usize) -> Raw {
-    let (sw, sh) = (w.div_ceil(less), h.div_ceil(less));
-    let mut out = Vec::with_capacity(sw * sh * 4);
-    let mut sums = vec![[0u32; 3]; sw];
-    for rows in pixels[..w * h * 4].chunks(w * 4 * less) {
-        sums.fill([0; 3]);
-        for row in rows.chunks_exact(w * 4) {
-            for (sum, square) in sums.iter_mut().zip(row.as_chunks::<4>().0.chunks(less)) {
-                for p in square {
-                    (0..3).for_each(|c| sum[c] += p[c] as u32);
-                }
-            }
-        }
-        let tall = rows.len() / (w * 4);
-        for (x, sum) in sums.iter().enumerate() {
-            let n = (less.min(w - x * less) * tall) as u32;
-            let [b, g, r] = sum.map(|s| (s / n) as u8);
-            out.extend([b, g, r, 255]);
-        }
-    }
-    Raw { pixels: out, size: (sw as u32, sh as u32), real: (w as u32, h as u32) }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shrinking_averages_and_covers_the_edges() {
-        // Left four columns black, the rest white: 6 x 5 pixels.
-        let pixels: Vec<u8> = (0..30).flat_map(|i| if i % 6 < 4 { [0, 0, 0, 9] } else { [255, 255, 255, 9] }).collect();
-        let s = shrink(&pixels, 6, 5, 4);
-        assert_eq!((s.size, s.real), ((2, 2), (6, 5)));
-        assert_eq!(s.pixels, [[0, 0, 0, 255], [255, 255, 255, 255]].concat().repeat(2));
     }
 }

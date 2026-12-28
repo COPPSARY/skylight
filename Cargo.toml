@@ -35,5 +35,9 @@ opt-level = 3
 [profile.release.package.skylight-model]
 opt-level = 3
 
+# Blurs and bends what is behind the glass, up to 60 times a second.
+[profile.release.package.skylight-lens]
+opt-level = 3
+
 [profile.release.package.skylight-compose]
 opt-level = 3
