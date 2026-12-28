@@ -69,13 +69,6 @@ pub fn title_fit(c: &Canvas, text: &str, area: (f32, f32, f32, f32)) -> Result<(
     c.text.draw(c.dc, text, c.text.fit(text, title_style(), area.2)?, area, &ink)
 }
 
-/// A button of a card. The one that is meant most is solid.
-pub fn button(c: &Canvas, text: &str, area: (f32, f32, f32, f32), first: bool, alpha: f32) -> Result<()> {
-    c.pill(area, &c.white(if first { 0.95 } else { 0.14 } * alpha)?);
-    let ink = if first { c.color(crate::theme::inverse(), 1.0)? } else { c.white(alpha)? };
-    c.text.draw(c.dc, text, style(14.5, 620.0, Align::Center), area, &ink)
-}
-
 /// Rounded bar with a fill the compositor can move on its own.
 pub struct Slider {
     pub root: ContainerVisual,

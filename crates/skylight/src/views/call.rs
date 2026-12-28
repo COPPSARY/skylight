@@ -77,7 +77,7 @@ impl Call {
             sound: None,
             grab: false,
             form: Form::Hidden,
-            keys: [Bead::button(ui, &on)?, Bead::button(ui, &on)?],
+            keys: [Bead::button(ui, &on, false)?, Bead::button(ui, &on, false)?],
             from: left(W),
             card,
             pill: ui.layer((COMPACT, PILL), |_| Ok(()))?,

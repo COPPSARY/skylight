@@ -33,7 +33,7 @@ use crate::views::todo::Todo;
 use crate::views::extras::{self, Extras, Part};
 use crate::views::visit::{self, Visit};
 use crate::views::voice::Voice;
-use crate::views::{left, Activity, Camera, Column, Form, Pointer, EXPANDED_WIDTH, PILL, SONG_WIDTH};
+use crate::views::{left, Activity, Camera, Column, Form, Pointer, Target, EXPANDED_WIDTH, PILL, SONG_WIDTH};
 use crate::window::{self, Windows, CANVAS};
 use crate::{connect, launch};
 use std::cell::RefCell;
@@ -212,6 +212,9 @@ pub struct App {
     stocked: Option<Instant>,
     /// The current press already did something, so its release must not.
     spent: bool,
+    /// What is held down, and what the pointer is on.
+    aim: Option<Aim>,
+    lit_up: Option<(Kind, Target)>,
     fullscreen: bool,
     /// The user asked the computer to save its battery.
     thrifty: bool,
@@ -664,6 +667,8 @@ impl App {
             hauling: false,
             stocked: None,
             spent: false,
+            aim: None,
+            lit_up: None,
             fullscreen: false,
             thrifty: false,
             dark: false,
@@ -1852,6 +1857,8 @@ impl App {
     /// Forgets that the button was held, which others are told of now.
     fn unpress(&mut self) -> Result<()> {
         (self.pressed, self.spent, self.press) = (false, false, None);
+        self.let_aim_go()?;
+        self.look_away()?;
         #[cfg(target_os = "linux")]
         os::let_go();
         for bead in [self.views.clips.as_ref().and_then(|v| v.bead()), self.views.shelf.as_ref().and_then(|v| v.bead())].into_iter().flatten() {
@@ -2654,11 +2661,50 @@ impl App {
         }
         let from = self.inset(kind);
         let (x, y) = (x - from, y - self.below());
-        let view = self.views.get(kind);
-        let used = view.map_or(Ok(false), |a| a.pointer(&self.ui, what, x, y))?;
+        // Where the view starts on the canvas.
+        let start = from + self.start_x;
+        let target = self.views.get(kind).and_then(|a| a.target(x, y)).filter(|_| what == Pointer::Down);
+        if let Some(target) = target {
+            self.look_away()?;
+            let Some(view) = self.views.get(kind) else { return Ok(false) };
+            if let Some(bead) = view.bead_for(&target) {
+                bead.press_at(&self.ui, moved_by(target.area, start), target.round)?;
+            }
+            self.aim = Some(Aim { kind, target, at: (x, y) });
+        }
+        let mut what = what;
+        let aim = self.aim;
+        if let Some(aim) = aim.filter(|a| what == Pointer::Up || !a.target.own) {
+            match what {
+                // It counts once it is let go.
+                Pointer::Down => return Ok(true),
+                Pointer::Move => {
+                    if let Some(bead) = self.views.get(aim.kind).and_then(|a| a.bead_for(&aim.target)) {
+                        bead.follow(&self.ui, (start + x, y))?;
+                    }
+                    return Ok(true);
+                }
+                Pointer::Up => {
+                    self.let_aim_go()?;
+                    if !aim.target.own {
+                        // Moved away it is taken back, and what took its place was not meant.
+                        let there = self.views.get(kind).and_then(|a| a.target(aim.at.0, aim.at.1));
+                        if kind != aim.kind || !aim.target.near(x, y) || there.map(|t| t.key) != Some(aim.target.key) {
+                            return Ok(true);
+                        }
+                        what = Pointer::Down;
+                    }
+                }
+            }
+        }
+        // Where it was pressed, though it may be let go a little beside it.
+        let (x, y) = aim.filter(|a| what == Pointer::Down && !a.target.own).map_or((x, y), |a| a.at);
+        let used = self.views.get(kind).map_or(Ok(false), |a| a.pointer(&self.ui, what, x, y))?;
         if what != Pointer::Up {
-            if let Some(bead) = self.views.get(kind).and_then(|a| a.bead()) {
-                bead.follow(&self.ui, (from + x, y))?;
+            let on = aim.filter(|a| a.kind == kind).map(|a| a.target);
+            let bead = self.views.get(kind).and_then(|a| match on { Some(t) => a.bead_for(&t), None => a.bead() });
+            if let Some(bead) = bead {
+                bead.follow(&self.ui, (start + x, y))?;
             }
         }
         if what == Pointer::Down && kind == Kind::Todo && self.views.todo.as_ref().is_some_and(Todo::striking) {
@@ -2682,7 +2728,70 @@ impl App {
         Ok(used)
     }
 
+    /// The light goes from what the pointer was on.
+    fn look_away(&mut self) -> Result<()> {
+        let Some((kind, target)) = self.lit_up.take() else { return Ok(()) };
+        match self.views.get(kind).and_then(|a| a.bead_for(&target)) {
+            Some(bead) => bead.hover(&self.ui, None),
+            None => Ok(()),
+        }
+    }
+
+    /// Lights up what can be pressed at this place of the open card.
+    fn look_at(&mut self, x: f32, y: f32) -> Result<()> {
+        let View::Expanded(kind) = self.state.view() else { return self.look_away() };
+        if self.pressed || self.dragging || !self.on_island(x, y) {
+            return self.look_away();
+        }
+        let kind = self.part(x).unwrap_or(kind);
+        let (from, below) = (self.inset(kind), self.below());
+        let now = self.views.get(kind).and_then(|a| a.target(x - from, y - below)).map(|t| (kind, t));
+        if now == self.lit_up {
+            return Ok(());
+        }
+        // From one to the next on the same glass the light only moves.
+        let glass = |views: &mut Views, on: &(Kind, Target)| views.get(on.0).and_then(|a| a.bead_for(&on.1)).map(std::ptr::from_ref);
+        let same = match (&self.lit_up, &now) {
+            (Some(was), Some(is)) => glass(&mut self.views, was) == glass(&mut self.views, is),
+            _ => false,
+        };
+        if !same {
+            self.look_away()?;
+        }
+        self.lit_up = now;
+        if let Some((kind, target)) = now {
+            let start = from + self.start_x;
+            if let Some(bead) = self.views.get(kind).and_then(|a| a.bead_for(&target)) {
+                bead.hover(&self.ui, Some((moved_by(target.area, start), target.round)))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The same where the pointer is now, after what is below it changed.
+    fn look_again(&mut self) -> Result<()> {
+        let top = self.below() + if self.state.peeking() { self.windows.top() } else { 0.0 };
+        let below = self.below();
+        let at = self.cursor().map(|(x, y)| (x + self.area.0 - self.start_x, y - top + below)).filter(|_| self.hover);
+        let Some((x, y)) = at else { return self.look_away() };
+        if !self.pressed && self.state.view() == View::Expanded(Kind::Shelf) && self.on_island(x, y) {
+            self.offer(Pointer::Move, x, y)?;
+        }
+        self.look_at(x, y)
+    }
+
+    /// What was held down springs back.
+    fn let_aim_go(&mut self) -> Result<()> {
+        let Some(aim) = self.aim.take() else { return Ok(()) };
+        match self.views.get(aim.kind).and_then(|a| a.bead_for(&aim.target)) {
+            Some(bead) => bead.let_go(&self.ui),
+            None => Ok(()),
+        }
+    }
+
     fn down(&mut self, x: f32, y: f32) -> Result<()> {
+        // In case the last press never ended.
+        self.let_aim_go()?;
         // Nothing can be dragged still when the button goes down.
         self.dragging = false;
         self.pressed = true;
@@ -2710,6 +2819,14 @@ impl App {
         let asked = self.views.ai.as_ref().is_some_and(Ai::has_asks);
         self.spent = self.offer(Pointer::Down, x, y)?;
         self.press = os::pointer().filter(|_| !self.spent);
+        if self.aim.is_some_and(|a| !a.target.own) {
+            return Ok(());
+        }
+        self.pressed_on(asked)
+    }
+
+    /// Does what a press on the open view asked for.
+    fn pressed_on(&mut self, asked: bool) -> Result<()> {
         self.focus_changed();
         if let Some((id, done)) = self.views.reminder.as_mut().and_then(Reminder::take) {
             return self.reminded(id, done);
@@ -2736,6 +2853,7 @@ impl App {
             return if self.pull.pulling() { self.give(24) } else { Ok(()) };
         }
         self.light(self.on_gear(x, y))?;
+        self.look_at(x, y)?;
         // Settings light up the row under the pointer.
         if self.pressed || matches!(self.state.view(), View::Expanded(Kind::Menu | Kind::Shelf | Kind::Launcher)) {
             self.offer(Pointer::Move, x, y)?;
@@ -2902,6 +3020,7 @@ impl App {
         self.hover = false;
         self.petted = false;
         self.light(false)?;
+        self.look_away()?;
         if self.press.is_none() {
             self.relax(0.0)?;
         }
@@ -2915,6 +3034,7 @@ impl App {
             return Ok(());
         }
         let asked = self.views.ai.as_ref().is_some_and(Ai::has_asks);
+        let waited = self.aim.is_some_and(|a| !a.target.own);
         self.offer(Pointer::Up, x, y)?;
         // Of whichever view, as another one may be on show by now.
         for kind in [Kind::Music, Kind::Ai, Kind::Focus, Kind::Todo, Kind::Calendar, Kind::Clips, Kind::Shelf, Kind::Launcher, Kind::Call, Kind::Plugin] {
@@ -2924,6 +3044,11 @@ impl App {
         }
         let tapped = self.pressed && !self.spent;
         self.pressed = false;
+        if waited {
+            self.press = None;
+            self.pressed_on(asked)?;
+            return self.look_again();
+        }
         if asked && !self.views.ai.as_ref().is_some_and(Ai::has_asks) {
             // That was the last question.
             self.press = None;
@@ -2948,12 +3073,16 @@ impl App {
                 View::Expanded(kind) => Some(kind),
                 _ => self.under(x),
             };
+            if kind == Some(Kind::Notice) && self.views.notice.as_ref().is_some_and(Notice::sent) {
+                return self.show_sent();
+            }
             if let Some(a) = kind.and_then(|k| self.views.get(k)) {
                 a.open();
                 return self.end_alert();
             }
         }
-        self.refresh()
+        self.refresh()?;
+        self.look_again()
     }
 
     /// Opens what is under the pointer.
@@ -3058,6 +3187,16 @@ impl App {
                 let speed = self.pull.speed();
                 self.pull = Pull::default();
                 self.relax(speed)?;
+            }
+            // Something else comes to rest below the pointer.
+            let rolls = match self.state.view() {
+                View::Expanded(kind) => self.views.get(kind).is_some_and(|a| a.rolls()),
+                _ => false,
+            };
+            if rolls {
+                self.start(Timer::Quiet, Duration::from_millis(80));
+            } else {
+                self.look_again()?;
             }
         } else if id == Timer::Look as usize {
             // Drawing takes about 4 MB that stay until they are handed back.
@@ -3205,7 +3344,7 @@ impl App {
                 if view.map_or(Ok(false), |a| a.scroll(&self.ui, -delta * 0.4))? {
                     // The rest of this gesture must not close the island.
                     self.pull.take(now);
-                    return Ok(());
+                    return self.look_away();
                 }
             }
         }
@@ -3223,6 +3362,19 @@ impl App {
         // One notch comes all at once, so it needs a softer start.
         if self.pull.pulling() { self.give(if notch { 110 } else { 45 }) } else { Ok(()) }
     }
+}
+
+/// Something that is held down: in which view, and where that was pressed.
+#[derive(Clone, Copy)]
+struct Aim {
+    kind: Kind,
+    target: Target,
+    at: (f32, f32),
+}
+
+/// An area of a view on the canvas, where that view starts at `by`.
+fn moved_by((x, y, w, h): (f32, f32, f32, f32), by: f32) -> (f32, f32, f32, f32) {
+    (x + by, y, w, h)
 }
 
 /// Identifies a song across updates. Length matters because it arrives late.

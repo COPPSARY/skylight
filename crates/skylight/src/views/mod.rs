@@ -17,6 +17,7 @@ pub mod due;
 pub mod edit;
 pub mod extras;
 pub mod focus;
+pub mod keys;
 pub mod guide;
 pub mod history;
 pub mod lyrics;
@@ -33,6 +34,7 @@ pub mod pet;
 pub mod play;
 pub mod plugin;
 pub mod reminder;
+pub mod roll;
 pub mod run;
 pub mod phone;
 pub mod shelf;
@@ -40,6 +42,7 @@ pub mod status;
 mod telling;
 pub mod tick;
 pub mod todo;
+pub mod tools;
 pub mod touch;
 pub mod update;
 pub mod visit;
@@ -47,6 +50,7 @@ pub mod voice;
 
 use crate::ui::{Layer, Ui};
 use crate::window::CANVAS;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use windows::core::Result;
 
 /// The time now, as the desktop writes it.
@@ -109,6 +113,40 @@ pub enum Pointer {
     Up,
 }
 
+/// Something that can be pressed. It lights up below the pointer, swells while it
+/// is held, and counts when it is let go there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Target {
+    /// Where it is on the open card.
+    pub area: (f32, f32, f32, f32),
+    /// How round it is at most.
+    pub round: f32,
+    /// Which thing it is. If another one is there once it is let go, nothing happens.
+    pub key: u64,
+    /// The view gets the pointer as it is, and decides itself what counts.
+    pub own: bool,
+}
+
+impl Target {
+    pub fn new(area: (f32, f32, f32, f32), what: impl Hash) -> Self {
+        Self { area, round: f32::MAX, key: key(what), own: false }
+    }
+
+    /// Whether letting go at this place still means it.
+    pub fn near(&self, x: f32, y: f32) -> bool {
+        const FAR: f32 = 18.0;
+        let (left, top, w, h) = self.area;
+        (left - FAR..=left + w + FAR).contains(&x) && (top - FAR..=top + h + FAR).contains(&y)
+    }
+}
+
+/// Tells one thing that can be pressed from all others.
+pub fn key(what: impl Hash) -> u64 {
+    let mut all = DefaultHasher::new();
+    what.hash(&mut all);
+    all.finish()
+}
+
 pub trait Activity {
     fn size(&self, form: Form) -> (f32, f32);
     /// Moves content to its place for `form`.
@@ -127,6 +165,19 @@ pub trait Activity {
     /// What answers a press on its buttons.
     fn bead(&self) -> Option<&touch::Bead> {
         None
+    }
+    /// What can be pressed at this place of the open view. The app does the rest,
+    /// and only then passes the press on to `pointer`.
+    fn target(&self, _: f32, _: f32) -> Option<Target> {
+        None
+    }
+    /// Whether a list on it still glides.
+    fn rolls(&self) -> bool {
+        false
+    }
+    /// What answers a press on this one.
+    fn bead_for(&self, _: &Target) -> Option<&touch::Bead> {
+        self.bead()
     }
     /// Expanded view only, relative to its top-left. True if used.
     fn pointer(&mut self, ui: &Ui, what: Pointer, x: f32, y: f32) -> Result<bool>;
@@ -148,4 +199,18 @@ pub trait Activity {
 /// Canvas x of the left edge of an island this wide.
 pub fn left(width: f32) -> f32 {
     (CANVAS.0 - width) / 2.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_is_meant_as_long_as_the_pointer_stays_near() {
+        let button = Target::new((100.0, 50.0, 40.0, 20.0), "copy");
+        assert!([(100.0, 50.0), (120.0, 60.0), (83.0, 87.0), (157.0, 33.0)].iter().all(|p| button.near(p.0, p.1)));
+        assert!([(81.0, 60.0), (159.0, 60.0), (120.0, 31.0), (120.0, 89.0)].iter().all(|p| !button.near(p.0, p.1)));
+        // Another file in the same place is another thing.
+        assert_ne!(Target::new(button.area, (1u64, "off")).key, Target::new(button.area, (2u64, "off")).key);
+    }
 }

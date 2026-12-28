@@ -44,6 +44,8 @@ const ALONE: Duration = Duration::from_secs(5 * 60);
 /// come one after another.
 const LOOK: Duration = Duration::from_millis(120);
 const QUICK: Duration = Duration::from_millis(4);
+/// With nothing more after so long, all is there.
+const DONE: Duration = Duration::from_secs(5);
 /// How often the card hears of a file on its way.
 const TELL: Duration = Duration::from_millis(250);
 /// Longest name of a file, in bytes, with room for what is added to it.
@@ -74,7 +76,7 @@ pub enum Stage {
     Asking,
     /// The address to scan.
     Code(String),
-    /// A phone wants in: what kind it is, and the number it shows as well.
+    /// A phone wants in: its name, and the number it shows as well.
     Knock(String, String),
     /// It was let in, and what it sends.
     In(String, Option<Moving>),
@@ -87,6 +89,8 @@ pub enum News {
     Stage(Stage),
     /// A file is there, all of it.
     Arrived(PathBuf),
+    /// All that this phone had to send for now is there: its name, and how many files.
+    All(String, usize),
 }
 
 fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -165,6 +169,8 @@ struct Inner {
     /// When something last happened, and when the card last heard of it.
     last: Instant,
     told: Option<Instant>,
+    /// How many files came since the user last heard of it.
+    fresh: usize,
 }
 
 struct Session {
@@ -183,7 +189,18 @@ fn no(status: u16) -> Reply {
     (status, json!({}))
 }
 
-/// What a phone calls itself, as far as it matters to its owner.
+/// How long the name of a phone may be.
+const LETTERS: usize = 28;
+
+/// The name that was typed on a phone, without what could make it look like something else.
+fn clean(said: &str) -> Option<String> {
+    let odd = |c: char| c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
+    let plain: String = said.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|c| !odd(*c)).collect();
+    let short: String = plain.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(LETTERS).collect();
+    Some(short.trim_end().to_string()).filter(|s| !s.is_empty())
+}
+
+/// What a phone is, for one without a name.
 fn kind(agent: &str) -> &'static str {
     match agent {
         a if a.contains("iPhone") => "iPhone",
@@ -215,7 +232,7 @@ fn short(name: &str) -> String {
 
 impl Session {
     fn new(key: [u8; 16], folder: PathBuf, tell: Box<dyn Fn(News) + Send + Sync>) -> Arc<Self> {
-        let inner = Inner { guest: None, files: vec![], there: HashMap::new(), next: 0, last: Instant::now(), told: None };
+        let inner = Inner { guest: None, files: vec![], there: HashMap::new(), next: 0, last: Instant::now(), told: None, fresh: 0 };
         Arc::new(Self { key, folder: Mutex::new(folder), tell, on: AtomicBool::new(true), busy: AtomicUsize::new(0), inner: Mutex::new(inner) })
     }
 
@@ -253,9 +270,24 @@ impl Session {
                 let inner = lock(&self.inner);
                 (inner.last.elapsed(), inner.guest.as_ref().is_some_and(|g| g.welcome))
             };
+            // The page says when it is done, unless it was closed right then.
+            if idle > DONE {
+                self.all();
+            }
             if idle > if welcome { IDLE } else { ALONE } {
                 self.end(Stage::Over);
             }
+        }
+    }
+
+    /// Tells once that all files are there, unless one is still on its way.
+    fn all(&self) {
+        let mut inner = lock(&self.inner);
+        if inner.fresh > 0 && inner.files.is_empty() {
+            let many = std::mem::take(&mut inner.fresh);
+            let name = inner.guest.as_ref().map(|g| g.name.clone()).unwrap_or_default();
+            drop(inner);
+            (self.tell)(News::All(name, many));
         }
     }
 
@@ -311,9 +343,14 @@ impl Session {
         let Some(welcome) = self.knows(head, &hash) else { return no(403) };
         match (head.method.as_str(), head.path.as_str()) {
             ("GET", "/state") => (200, json!({ "in": welcome })),
+            ("POST", "/name") => said().map_or(no(400), |v| self.rename(&v)),
             _ if !welcome => no(403),
             ("POST", "/start") => said().map_or(no(400), |v| self.start(&v)),
             ("POST", "/done") => self.done(head),
+            ("POST", "/all") => {
+                self.all();
+                (200, json!({}))
+            }
             ("PUT", "/part") => self.part(head, body),
             _ => no(404),
         }
@@ -333,16 +370,31 @@ impl Session {
         let mut inner = lock(&self.inner);
         if let Some(guest) = &inner.guest {
             // The same one again, after the page was loaded anew.
-            return if guest.device == device { (200, json!({ "in": guest.welcome })) } else { no(403) };
+            return if guest.device == device { (200, json!({ "in": guest.welcome, "name": guest.name })) } else { no(403) };
         }
+        // No phone tells a page its name, nor anybody on the network. Its owner does.
+        let name = said["name"].as_str().and_then(clean).unwrap_or_else(|| kind(&head.agent).into());
         let key = sign(&self.key, format!("phone {device}").as_bytes());
-        let name = kind(&head.agent).to_string();
         let digits = digits(&key);
         inner.guest = Some(Guest { device: device.into(), name: name.clone(), key, welcome: false, once: Once::default() });
         inner.last = Instant::now();
         drop(inner);
-        self.stage(Stage::Knock(name, digits));
-        (200, json!({ "in": false }))
+        self.stage(Stage::Knock(name.clone(), digits));
+        (200, json!({ "in": false, "name": name }))
+    }
+
+    /// Its owner calls it something else.
+    fn rename(&self, said: &Value) -> Reply {
+        let Some(name) = said["name"].as_str().and_then(clean) else { return no(400) };
+        let mut inner = lock(&self.inner);
+        let Some(guest) = inner.guest.as_mut() else { return no(403) };
+        let stage = if guest.welcome { Stage::In(name.clone(), None) } else { Stage::Knock(name.clone(), digits(&guest.key)) };
+        let new = std::mem::replace(&mut guest.name, name.clone()) != name;
+        drop(inner);
+        if new {
+            self.stage(stage);
+        }
+        (200, json!({ "name": name }))
     }
 
     /// None if it is not from the phone that used the code, or came before.
@@ -482,7 +534,11 @@ impl Session {
             let _ = std::fs::remove_file(&to);
             return no(503);
         }
-        lock(&self.inner).there.insert(path, to.clone());
+        {
+            let mut inner = lock(&self.inner);
+            inner.there.insert(path, to.clone());
+            inner.fresh += 1;
+        }
         self.moved(None);
         (self.tell)(News::Arrived(to));
         (200, json!({}))
@@ -522,6 +578,14 @@ fn page() -> String {
         "over": tr("The connection ended. Scan the code on your computer again"),
         "lost": tr("Your computer does not answer. Is the phone on the same Wi-Fi?"),
         "sample": tr("Try to save a test file"),
+        "called": tr("Name of this phone"),
+        "ask": tr("What is this phone called?"),
+        "why": tr("Your computer shows this name, so you know who sends. The phone remembers it"),
+        "example": tr("Such as Anna\u{2019}s phone"),
+        "go": tr("Continue"),
+        "all": tr("All {} files are on your computer"),
+        "one": tr("The file is on your computer"),
+        "some": tr("Some files did not arrive. See below"),
     });
     // Nothing in it may end the script it stands in.
     PAGE.replace("{/*words*/}", &words.to_string().replace('<', "\\u003c"))
@@ -736,6 +800,11 @@ mod tests {
         assert_eq!(here.hello(DEVICE), 200);
         let Ok(News::Stage(Stage::Knock(name, shown))) = here.news.recv() else { panic!() };
         assert_eq!((name.as_str(), shown), ("iPhone", digits(&guest())));
+        // Its owner has a better name for it, without anything hidden in it.
+        assert_eq!(here.ask("POST", "/name", json!({ "name": " Anna's\u{202e} phone" }).to_string().as_bytes()), (200, json!({ "name": "Anna's phone" })));
+        let Ok(News::Stage(again)) = here.news.recv() else { panic!() };
+        assert_eq!(again, Stage::Knock("Anna's phone".into(), digits(&guest())));
+        assert_eq!(here.ask("POST", "/name", json!({ "name": " " }).to_string().as_bytes()).0, 400);
         // Someone else with a picture of the code.
         assert_eq!(here.hello("ff112233445566778899aabbccddeeff"), 403);
         // It waits, and cannot do a thing.
@@ -748,6 +817,27 @@ mod tests {
         // Loaded anew, it is the same phone.
         assert_eq!(here.hello(DEVICE), 200);
         here.session.on.store(false, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn nothing_hides_in_a_name() {
+        assert_eq!(clean("  Anna\u{2019}s \n phone\u{202e}\u{200b}\u{7} ").as_deref(), Some("Anna\u{2019}s phone"));
+        assert_eq!(clean("\u{200b} \t"), None);
+        assert_eq!(clean(&"x".repeat(500)).unwrap().len(), LETTERS);
+    }
+
+    #[test]
+    fn it_tells_once_when_all_files_are_there() {
+        let here = Here::new("all").enter();
+        let told = || here.news.try_iter().filter_map(|n| if let News::All(name, many) = n { Some((name, many)) } else { None }).collect::<Vec<_>>();
+        let id = |name: &str| here.start(name, 0).1["id"].as_u64().unwrap();
+        let (a, b) = (id("a.txt"), id("b.txt"));
+        assert_eq!(here.ask("POST", &format!("/done?id={a}"), b"").0, 200);
+        // One is still on its way.
+        assert_eq!((here.ask("POST", "/all", b"").0, told()), (200, vec![]));
+        assert_eq!(here.ask("POST", &format!("/done?id={b}"), b"").0, 200);
+        assert_eq!((here.ask("POST", "/all", b"").0, told()), (200, vec![("iPhone".into(), 2)]));
+        assert_eq!((here.ask("POST", "/all", b"").0, told()), (200, vec![]));
     }
 
     #[test]
@@ -913,6 +1003,7 @@ mod tests {
                 }
                 News::Stage(Stage::Over) => return,
                 News::Arrived(path) => println!("{}", path.display()),
+                News::All(name, many) => println!("{name} sent {many}"),
                 News::Stage(_) => {}
             }
         }

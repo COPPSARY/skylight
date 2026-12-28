@@ -1,7 +1,9 @@
 //! A closer look at one thing from the shelf, in place of all of them.
 
-use super::parts::{button, icon, tinted};
-use super::shelf::{draw_link, holds, Area, BUTTON, FOOT, HEAD, PAD, WHITE};
+use super::keys::Key;
+use super::parts::icon;
+use super::shelf::{draw_link, holds, Area, BUTTON, FOOT, HEAD, PAD};
+use super::{key, Target};
 use crate::i18n::tr;
 use crate::render::icons;
 use crate::render::text::{style, Align, Style};
@@ -26,7 +28,7 @@ const MARGIN: f32 = 14.0;
 const BESIDE: f32 = 44.0;
 
 /// What can be pressed.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq)]
 pub enum Spot {
     Back,
     Before,
@@ -113,7 +115,7 @@ impl Peek {
         spots(width, many, opens(what)).into_iter().find(|(_, area)| holds(*area, x, y))
     }
 
-    pub fn draw(&self, ui: &Ui, c: &Canvas, item: &Item, width: f32, many: bool) -> Result<()> {
+    pub fn draw(&self, ui: &Ui, c: &Canvas, item: &Item, width: f32) -> Result<()> {
         let (x, y, w, h) = body(width);
         icon(c, &icons::BACK, (PAD + 7.0, 24.0), 19.0, 0.85)?;
         let small = style(12.5, 520.0, Align::Right);
@@ -125,27 +127,34 @@ impl Peek {
         c.card((x, y, w, h), 14.0, &c.white(0.06)?);
         c.within((x, y, w, h), |c| self.draw_body(ui, c, item, (x, y, w, h)))?;
 
-        for (spot, area) in spots(width, many, opens(&item.what)) {
-            let middle = (area.0 + area.2 / 2.0, area.1 + area.3 / 2.0);
-            match spot {
-                Spot::Before | Spot::Next => {
-                    c.disc(middle, 13.0, &c.color((0.12, 0.12, 0.14), 0.78)?);
-                    let way = if spot == Spot::Before { (&icons::BACK, -1.0) } else { (&icons::MORE, 1.0) };
-                    tinted(c, way.0, (middle.0 + way.1, middle.1), 14.0, WHITE, 0.95)?;
-                }
-                Spot::Drag => button(c, tr("Drag it out"), area, true, if item.missing { 0.35 } else { 1.0 })?,
-                Spot::Open | Spot::Copy => {
-                    let said = match spot {
-                        Spot::Open => tr("Open"),
-                        _ if self.copied => tr("Copied"),
-                        _ => tr("Copy"),
-                    };
-                    button(c, said, area, false, 1.0)?;
-                }
-                Spot::Back | Spot::Body => {}
-            }
-        }
         Ok(())
+    }
+
+    /// Its buttons as they are now.
+    pub fn keys(&self, item: &Item, width: f32, many: bool) -> Vec<Key> {
+        let make = |(spot, area): (Spot, Area)| {
+            let (icon, said) = match spot {
+                Spot::Back | Spot::Body => return None,
+                Spot::Before => (Some(&icons::BACK), ""),
+                Spot::Next => (Some(&icons::MORE), ""),
+                Spot::Drag => (None, tr("Drag it out")),
+                Spot::Open => (None, tr("Open")),
+                Spot::Copy => (None, if self.copied { tr("Copied") } else { tr("Copy") }),
+            };
+            // Smaller than the room to press them.
+            let less = if icon.is_some() { 4.0 } else { 0.0 };
+            let area = (area.0 + less, area.1 + less, area.2 - less * 2.0, area.3 - less * 2.0);
+            let alpha = if spot == Spot::Drag && item.missing { 0.35 } else { 1.0 };
+            Some(Key { icon, first: spot == Spot::Drag, alpha, ..Key::word(key((spot, self.id)), area, said) })
+        };
+        spots(width, many, opens(&item.what)).into_iter().filter_map(make).collect()
+    }
+
+    /// What can be pressed here. The thing itself is there to be dragged.
+    pub fn target(&self, item: &Item, width: f32, many: bool, x: f32, y: f32) -> Option<Target> {
+        let (spot, area) = self.at(width, many, &item.what, x, y).filter(|s| s.0 != Spot::Body)?;
+        let area = self.keys(item, width, many).iter().find(|k| k.id == key((spot, self.id))).map_or(area, |k| k.area);
+        Some(Target { own: spot == Spot::Drag, ..Target::new(area, (spot, self.id)) })
     }
 
     fn draw_body(&self, ui: &Ui, c: &Canvas, item: &Item, (x, y, w, h): Area) -> Result<()> {

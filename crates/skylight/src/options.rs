@@ -313,9 +313,14 @@ impl App {
             more(tr("Notifications"), Page::System),
             more(tr("Calls"), Page::Talk),
             Row::new(tr("App launcher"), End::More, Pick::Launcher),
+        ];
+        if self.config.shelf && self.config.shelf_phone {
+            rows.push(Row::new(tr("Connect a phone"), End::More, Pick::DialPhone));
+        }
+        rows.extend([
             Row::new(tr("All settings"), End::More, Pick::Window),
             Row::new(tr("Quit"), End::Nothing, Pick::Quit),
-        ];
+        ]);
         rows.splice(0..0, self.update_row());
         rows
     }
@@ -1075,6 +1080,7 @@ impl App {
             Pick::Page(to) => page = to,
             Pick::Window => return self.open_settings(Page::Look),
             Pick::Launcher => return self.open_launcher(),
+            Pick::DialPhone => return self.dial_phone(),
             Pick::Close => return self.close_settings(),
             Pick::Chat => return self.open_settings(Page::Talk),
             Pick::Theme(i) => {

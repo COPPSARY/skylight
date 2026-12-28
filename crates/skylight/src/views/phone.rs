@@ -1,8 +1,10 @@
 //! The code that a phone scans, the question whether to let it in, and what it
 //! sends. On the card of the shelf, in place of what is on it.
 
-use super::parts::{button, icon};
+use super::keys::Key;
+use super::parts::icon;
 use super::shelf::{holds, Area, BUTTON, FOOT, HEAD, PAD};
+use super::{key, Target};
 use crate::i18n::{fill, tr};
 use crate::render::icons;
 use crate::render::text::{style, Align};
@@ -21,7 +23,7 @@ pub const TALL: f32 = HEAD + CODE + FOOT;
 const EDGE: i32 = 2;
 
 /// What can be pressed.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq)]
 pub enum Press {
     Back,
     /// Show a new code.
@@ -103,6 +105,22 @@ impl Panel {
         matches!(self.stage, Some(Stage::Code(_) | Stage::Knock(..) | Stage::In(..)))
     }
 
+    /// Whether one was let in.
+    pub fn joined(&self) -> bool {
+        matches!(self.stage, Some(Stage::In(..)))
+    }
+
+    /// What its button on the shelf says.
+    pub fn says(&self) -> String {
+        match &self.stage {
+            Some(Stage::In(_, Some(m))) => format!("{}%", (part(m.done, m.size) * 100.0) as u32),
+            // Next to the name of the shelf there is not much room.
+            Some(Stage::In(name, None)) if name.chars().count() > 15 => format!("{}\u{2026}", name.chars().take(14).collect::<String>().trim_end()),
+            Some(Stage::In(name, None)) => name.clone(),
+            _ => tr("Phone").into(),
+        }
+    }
+
     /// Whether the island has to stay open, as the user has the phone in hand.
     pub fn waits(&self) -> bool {
         self.shown && matches!(self.stage, Some(Stage::Starting | Stage::Asking | Stage::Code(_) | Stage::Knock(..)))
@@ -130,6 +148,30 @@ impl Panel {
     pub fn at(&self, width: f32, x: f32, y: f32) -> Option<(Press, Area)> {
         let all = spots(width, self.stage.as_ref().unwrap_or(&Stage::Starting));
         all.into_iter().find(|(.., area)| holds(*area, x, y)).map(|(press, _, area)| (press, area))
+    }
+
+    /// The same as something to press. Whoever knocks belongs to it, so that nobody
+    /// else is let in should another phone knock while it is held.
+    pub fn target(&self, width: f32, x: f32, y: f32) -> Option<Target> {
+        self.at(width, x, y).map(|(press, area)| Target { key: self.key(press), ..Target::new(area, ()) })
+    }
+
+    fn key(&self, press: Press) -> u64 {
+        match &self.stage {
+            Some(Stage::Knock(name, digits)) => key((press, name, digits)),
+            _ => key(press),
+        }
+    }
+
+    /// Its buttons as they are now.
+    pub fn keys(&self, width: f32) -> Vec<Key> {
+        let stage = self.stage.as_ref().unwrap_or(&Stage::Starting);
+        let some = spots(width, stage).into_iter().filter(|s| s.0 != Press::Back);
+        some.map(|(press, said, area)| {
+            let first = matches!(press, Press::LetIn | Press::Permit | Press::Start) && !matches!((press, stage), (Press::Start, Stage::Knock(..)));
+            let said = if press == Press::Copy && self.copied { tr("Copied") } else { said };
+            Key { first, ..Key::word(self.key(press), area, said) }
+        }).collect()
     }
 
     /// Follows a press, and gives what is to be done elsewhere.
@@ -202,13 +244,6 @@ impl Panel {
             }
             Stage::Trouble(why) => line(why, 108.0, true)?,
             Stage::Over => line(tr("The connection ended"), 108.0, true)?,
-        }
-        for (press, said, area) in spots(width, stage) {
-            let first = matches!(press, Press::LetIn | Press::Permit | Press::Start) && !said.is_empty() && !matches!((press, stage), (Press::Start, Stage::Knock(..)));
-            let said = if press == Press::Copy && self.copied { tr("Copied") } else { said };
-            if press != Press::Back {
-                button(c, said, area, first, 1.0)?;
-            }
         }
         Ok(())
     }
@@ -295,6 +330,25 @@ mod tests {
         panel.open();
         panel.set(Stage::Code("a".into()));
         assert_eq!((panel.press(Press::Back), panel.runs()), (Some(Press::Stop), false));
+    }
+
+    #[test]
+    fn another_phone_is_never_let_in_by_a_press_for_the_one_before() {
+        let mut panel = Panel::default();
+        panel.set(Stage::Knock("a".into(), "1111".into()));
+        let allow = spots(W, panel.stage.as_ref().unwrap()).into_iter().find(|s| s.0 == Press::LetIn).unwrap().2;
+        let on = |panel: &Panel| panel.target(W, allow.0 + 5.0, allow.1 + 5.0).unwrap().key;
+        let before = on(&panel);
+        assert_eq!(on(&panel), before);
+        panel.set(Stage::Knock("a".into(), "2222".into()));
+        assert_ne!(on(&panel), before);
+        // Each button on the card is one that can be pressed there.
+        for stage in stages() {
+            panel.set(stage);
+            for k in panel.keys(W) {
+                assert_eq!(panel.target(W, k.area.0 + k.area.2 / 2.0, k.area.1 + 3.0).unwrap().key, k.id);
+            }
+        }
     }
 
     #[test]

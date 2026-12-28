@@ -2,7 +2,7 @@
 
 use super::parts::{color, icon};
 use crate::render::icons::{self, Icon};
-use crate::theme::ink;
+use crate::theme::{ink, inverse};
 use crate::ui::{ms, Canvas, Kept, Layer, Ui};
 use std::cell::Cell;
 use std::time::{Duration, Instant};
@@ -63,6 +63,10 @@ const GLOW: f32 = 120.0;
 /// A press shorter than this would hardly be seen.
 const TAP: Duration = Duration::from_millis(120);
 type Point = (f32, f32);
+type Area = (f32, f32, f32, f32);
+/// How much light the pointer brings, on glass and on something solid.
+const LIGHT: f32 = 0.09;
+const SHADE: f32 = 0.12;
 
 /// Follows less and less the further it goes, and never past `REACH`.
 fn rubber(by: f32) -> f32 {
@@ -84,32 +88,40 @@ pub struct Bead {
     body: ShapeVisual,
     outline: CompositionRoundedRectangleGeometry,
     glow: Layer,
-    /// Where it is at rest, as x, y, width and height.
-    area: Cell<(f32, f32, f32, f32)>,
+    /// A soft light where the pointer is, before anything is pressed.
+    wash: ShapeVisual,
+    wash_outline: CompositionRoundedRectangleGeometry,
+    lit: Cell<Option<(Area, f32)>>,
+    /// Where it is at rest, as x, y, width and height, and how round at most.
+    area: Cell<Area>,
+    round: Cell<f32>,
     /// Since when it is held, and where the finger went down.
     held: Cell<Option<(Instant, Option<Point>)>>,
     /// What is written on it, for one that is a button itself and always there.
     label: Option<Layer>,
     /// Where its parent starts on the canvas.
     from: Cell<f32>,
-    /// Follows the ink.
-    _ink: Kept,
+    /// Follow the ink.
+    _ink: [Kept; 2],
 }
 
 impl Bead {
     /// Lies below everything else in `put`, and shows only while pressed.
     pub fn new(ui: &Ui, put: &ContainerVisual) -> Result<Self> {
-        let me = Self::build(ui)?;
+        let me = Self::build(ui, false)?;
         put.Children()?.InsertAtBottom(&me.root)?;
+        put.Children()?.InsertAtBottom(&me.wash)?;
         me.glow.visual.SetOpacity(1.0)?;
         Ok(me)
     }
 
-    /// A button of glass on top of `put`. `write` gives it a place and a label.
-    pub fn button(ui: &Ui, put: &ContainerVisual) -> Result<Self> {
-        let mut me = Self::build(ui)?;
+    /// A button of glass on top of `put`, or a solid one. `write` gives it a
+    /// place and a label.
+    pub fn button(ui: &Ui, put: &ContainerVisual, solid: bool) -> Result<Self> {
+        let mut me = Self::build(ui, solid)?;
         let label = ui.layer((1.0, 1.0), |_| Ok(()))?;
         label.show(ui, true)?;
+        me.root.Children()?.InsertAtTop(&me.wash)?;
         me.root.Children()?.InsertAtTop(&label.visual)?;
         me.label = Some(label);
         put.Children()?.InsertAtTop(&me.root)?;
@@ -118,10 +130,18 @@ impl Bead {
 
     /// Puts it at `area` of its parent, which starts at `from` on the canvas.
     pub fn write(&mut self, ui: &Ui, from: f32, area: (f32, f32, f32, f32), draw: impl FnOnce(&Canvas) -> Result<()>) -> Result<()> {
-        if let Some(label) = &mut self.label {
-            label.resize(ui, (area.2, area.3))?;
-            label.redraw(ui, draw)?;
-        }
+        self.label(ui, (area.2, area.3), draw)?;
+        self.place(ui, from, area)
+    }
+
+    /// Writes on it, at this size.
+    pub fn label(&mut self, ui: &Ui, size: (f32, f32), draw: impl FnOnce(&Canvas) -> Result<()>) -> Result<()> {
+        let Some(label) = &mut self.label else { return Ok(()) };
+        label.resize(ui, size)?;
+        label.redraw(ui, draw)
+    }
+
+    pub fn place(&self, ui: &Ui, from: f32, area: Area) -> Result<()> {
         self.from.set(from);
         // It may be pressed right now, and swings back to its place then.
         if self.area.get() != area {
@@ -138,12 +158,57 @@ impl Bead {
         self.root.SetOpacity(0.0)
     }
 
-    fn build(ui: &Ui) -> Result<Self> {
+    /// A button that is not needed any more goes from where it was put.
+    pub fn leave(&self, put: &ContainerVisual) -> Result<()> {
+        put.Children()?.Remove(&self.root)
+    }
+
+    /// Where its parent starts on the canvas.
+    pub fn based(&self, from: f32) {
+        self.from.set(from);
+    }
+
+    /// The pointer is on something at this area of the canvas, so round at most,
+    /// or on nothing.
+    pub fn hover(&self, ui: &Ui, on: Option<(Area, f32)>) -> Result<()> {
+        let was = self.lit.replace(on);
+        if was == on {
+            return Ok(());
+        }
+        if let Some(((x, y, w, h), round)) = on.filter(|_| self.label.is_none()) {
+            let to = ui.v3((x - self.from.get(), y));
+            // Among things of one size it slides from one to the next.
+            if ui.motion && was.is_some_and(|b| (b.0.2, b.0.3) == (w, h)) {
+                ui.spring_v3(&self.wash, "Offset", to)?;
+            } else {
+                ui.put(&self.wash, to)?;
+            }
+            self.wash_as(ui, (w, h), round)?;
+        }
+        let time = if !ui.motion { 1 } else if on.is_some() { 130 } else { 200 };
+        ui.ease(&self.wash, "Opacity", if on.is_some() { 1.0 } else { 0.0 }, time)
+    }
+
+    /// What the light is on.
+    pub fn lit(&self) -> Option<(Area, f32)> {
+        self.lit.get()
+    }
+
+    fn wash_as(&self, ui: &Ui, (w, h): (f32, f32), round: f32) -> Result<()> {
+        let round = (w.min(h) / 2.0).min(round);
+        self.wash.SetSize(ui.v2((w, h)))?;
+        self.wash_outline.SetSize(ui.v2((w, h)))?;
+        self.wash_outline.SetCornerRadius(ui.v2((round, round)))
+    }
+
+    fn build(ui: &Ui, solid: bool) -> Result<Self> {
         let c = &ui.c;
         let all = Vector2 { x: 1.0, y: 1.0 };
         let (root, body, inner) = (c.CreateContainerVisual()?, c.CreateShapeVisual()?, c.CreateContainerVisual()?);
         let outline = c.CreateRoundedRectangleGeometry()?;
         let mut inks = vec![];
+        // Solid is the same glass, only so strong that nothing shines through.
+        let fill = if solid { [(0.0, 1.0), (0.5, 0.93), (1.0, 0.96)] } else { [(0.0, 0.17), (0.5, 0.09), (1.0, 0.12)] };
         let mut gradient = |stops: &[(f32, f32)], to: Point| -> Result<CompositionLinearGradientBrush> {
             let brush = c.CreateLinearGradientBrush()?;
             brush.SetStartPoint(Vector2 { x: 0.0, y: 0.0 })?;
@@ -156,10 +221,22 @@ impl Bead {
             Ok(brush)
         };
         let shape = c.CreateSpriteShapeWithGeometry(&outline)?;
-        shape.SetFillBrush(&gradient(&[(0.0, 0.17), (0.5, 0.09), (1.0, 0.12)], (0.0, 1.0))?)?;
+        shape.SetFillBrush(&gradient(&fill, (0.0, 1.0))?)?;
         shape.SetStrokeBrush(&gradient(&crate::shape::GLINT.map(|(at, part)| (at, part * 0.6)), (1.0, 1.0))?)?;
         shape.SetStrokeThickness(ui.scale)?;
         body.Shapes()?.Append(&shape)?;
+        let part = |alpha: f32, dark: bool, outline: &CompositionRoundedRectangleGeometry| -> Result<(ShapeVisual, Kept)> {
+            let tone = move || if dark { inverse() } else { ink() };
+            let brush = c.CreateColorBrushWithColor(color(tone(), alpha))?;
+            let shape = c.CreateSpriteShapeWithGeometry(outline)?;
+            shape.SetFillBrush(&brush)?;
+            let visual = c.CreateShapeVisual()?;
+            visual.Shapes()?.Append(&shape)?;
+            Ok((visual, ui.keep(move |_| brush.SetColor(color(tone(), alpha)))))
+        };
+        let wash_outline = c.CreateRoundedRectangleGeometry()?;
+        let (wash, tint) = if solid { part(SHADE, true, &wash_outline)? } else { part(LIGHT, false, &wash_outline)? };
+        wash.SetOpacity(0.0)?;
         // Many faint discs, for a light without an edge.
         let glow = ui.still((GLOW, GLOW), |c| {
             let faint = c.white(0.032)?;
@@ -175,8 +252,9 @@ impl Bead {
         root.Children()?.InsertAtTop(&inner)?;
         root.SetOpacity(0.0)?;
         Ok(Self {
-            root, body, outline, glow, area: Cell::default(), held: Cell::default(), label: None, from: Cell::default(),
-            _ink: ui.keep(move |_| inks.iter().try_for_each(|(stop, alpha)| stop.SetColor(color(ink(), *alpha)))),
+            root, body, outline, glow, wash, wash_outline, lit: Cell::default(), area: Cell::default(), round: Cell::new(f32::MAX),
+            held: Cell::default(), label: None, from: Cell::default(),
+            _ink: [ui.keep(move |_| inks.iter().try_for_each(|(stop, alpha)| stop.SetColor(color(ink(), *alpha)))), tint],
         })
     }
 
@@ -185,7 +263,18 @@ impl Bead {
         self.press_on(ui, (at.0 - radius, at.1 - radius, radius * 2.0, radius * 2.0))
     }
 
+    /// Something at this area of the canvas, so round at most.
+    pub fn press_at(&self, ui: &Ui, (x, y, w, h): Area, round: f32) -> Result<()> {
+        self.round.set(round);
+        self.push(ui, (x - self.from.get(), y, w, h))
+    }
+
     pub fn press_on(&self, ui: &Ui, area: (f32, f32, f32, f32)) -> Result<()> {
+        self.round.set(f32::MAX);
+        self.push(ui, area)
+    }
+
+    fn push(&self, ui: &Ui, area: Area) -> Result<()> {
         if !ui.motion {
             return Ok(());
         }
@@ -205,8 +294,11 @@ impl Bead {
     fn lay(&self, ui: &Ui, area: (f32, f32, f32, f32)) -> Result<()> {
         let (x, y, w, h) = area;
         let size = ui.v2((w, h));
-        let round = w.min(h) / 2.0;
+        let round = (w.min(h) / 2.0).min(self.round.get());
         self.area.set(area);
+        if self.label.is_some() {
+            self.wash_as(ui, (w, h), round)?;
+        }
         for what in ["Offset", "Scale"] {
             self.root.StopAnimation(&what.into())?;
         }

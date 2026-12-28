@@ -7,7 +7,9 @@ use crate::launch;
 use crate::render::icons;
 use crate::render::text::{style, Align};
 use crate::shape::Shape;
-use crate::sources::notices::Notice as Data;
+use crate::sources::media::Art;
+use crate::sources::notices::{Notice as Data, PHONE};
+use crate::sources::shelf::Thumb;
 use crate::ui::{Layer, Ui};
 use std::time::{Duration, Instant};
 use windows::core::Result;
@@ -43,10 +45,25 @@ impl Notice {
     }
 
     pub fn replace(&mut self, ui: &Ui, data: Data) -> Result<()> {
-        let same = data.id == self.data.id && data.title == self.data.title;
+        // Of files it says itself how many there are.
+        let same = data.id != PHONE && data.id == self.data.id && data.title == self.data.title;
         self.count = if same && self.at.elapsed() < TOGETHER { self.count + 1 } else { 1 };
         self.at = Instant::now();
         self.data = data;
+        self.draw(ui)
+    }
+
+    /// Whether this is about files that a phone sent.
+    pub fn sent(&self) -> bool {
+        self.data.id == PHONE
+    }
+
+    /// The picture of a file is there only a little later.
+    pub fn pictured(&mut self, ui: &Ui, (pixels, side): &Thumb) -> Result<()> {
+        if !self.sent() || self.data.icon.is_some() {
+            return Ok(());
+        }
+        self.data.icon = Some(Art { pixels: pixels.clone(), side: *side, accent: Default::default() });
         self.draw(ui)
     }
 
@@ -62,6 +79,7 @@ impl Notice {
             match &d.icon {
                 Some(i) if d.round => ui.gpu.circle(c.dc, &i.pixels, i.side, middle, ICON / 2.0)?,
                 Some(i) => ui.gpu.rounded(c.dc, &i.pixels, i.side, middle, ICON, 10.0)?,
+                None if self.data.id == PHONE => tinted(c, &icons::PHONE, middle, 30.0, crate::theme::ink(), 0.9)?,
                 None => tinted(c, &icons::BELL, middle, 28.0, crate::theme::ink(), 0.9)?,
             }
             let top = (height - 22.0 - lines as f32 * LINE) / 2.0;

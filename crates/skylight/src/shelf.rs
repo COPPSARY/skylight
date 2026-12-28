@@ -1,6 +1,9 @@
 //! The shelf on the island: when it opens, and what is done with what is on it.
 
 use super::*;
+use crate::i18n::{fill, tr};
+use crate::sources::media::Art;
+use crate::sources::notices::{self, Notice as Said};
 use crate::sources::phone;
 use crate::sources::shelf::{self as things, News, Thing};
 use crate::views::phone::Press;
@@ -47,9 +50,9 @@ impl App {
         Ok(())
     }
 
-    /// On the closed island only while something is on it, or on its way there.
+    /// On the closed island only while something is on it, or a phone is connected.
     fn follow_shelf(&mut self) {
-        let any = self.views.shelf.as_ref().is_some_and(|v| !v.items().is_empty() || v.phone().progress().is_some());
+        let any = self.views.shelf.as_ref().is_some_and(|v| !v.items().is_empty() || v.phone().joined());
         self.state.set_live(Kind::Shelf, any && self.config.shelf);
     }
 
@@ -117,7 +120,13 @@ impl App {
                 self.put(all, false)
             }
             News::Copied(all, cut) => self.put(all, cut),
-            News::Thumb(id, thumb) => view.picture(&self.ui, id, thumb),
+            News::Thumb(id, thumb) => {
+                let newest = view.items().first().is_some_and(|i| i.id == id);
+                if let (true, Some(notice), Some(thumb)) = (newest, &mut self.views.notice, &thumb) {
+                    notice.pictured(&self.ui, thumb)?;
+                }
+                view.picture(&self.ui, id, thumb)
+            }
             News::Peeked(seen) => view.peeked(&self.ui, *seen),
             News::Missing(ids) => {
                 let before = view.items().len();
@@ -138,7 +147,15 @@ impl App {
             return Ok(());
         }
         match news {
-            phone::News::Arrived(path) => self.put(vec![Thing::File(path)], false),
+            // Not each of them opens the island. That one is on its way is seen on the pill.
+            phone::News::Arrived(path) => {
+                let Some(view) = &mut self.views.shelf else { return Ok(()) };
+                view.change(&self.ui, |list| list.add(vec![Thing::File(path)], false))?;
+                self.picture_things();
+                self.follow_shelf();
+                self.shelf_changed()
+            }
+            phone::News::All(name, many) => self.sent(&name, many),
             phone::News::Stage(stage) => {
                 let Some(view) = &mut self.views.shelf else { return Ok(()) };
                 let knocks = view.phoned(&self.ui, stage)?;
@@ -146,6 +163,41 @@ impl App {
                 if knocks { self.alert(Kind::Shelf) } else { Ok(()) }
             }
         }
+    }
+
+    /// Says that all files of a phone are there, unless they are being looked at.
+    fn sent(&mut self, name: &str, many: usize) -> Result<()> {
+        self.stocked = Some(Instant::now());
+        let Some(view) = &mut self.views.shelf else { return Ok(()) };
+        if self.state.view() == View::Expanded(Kind::Shelf) && self.hover {
+            return view.arrived(&self.ui);
+        }
+        // The newest are at the front.
+        let new = view.items().iter().take(many);
+        let icon = new.clone().find_map(|i| i.thumb.clone()).map(|(pixels, side)| Art { pixels, side, accent: Default::default() });
+        let title = if many == 1 { fill(tr("{} sent a file"), &[("", &name)]) } else { fill(tr("{name} sent {count} files"), &[("name", &name), ("count", &many)]) };
+        let body = new.last().filter(|_| many == 1).map_or_else(|| tr("Click to see them on your shelf").into(), |i| i.what.name());
+        self.notice(Said { id: notices::PHONE.into(), title, body, icon, round: false })
+    }
+
+    /// The card says that files came, and was clicked.
+    pub(super) fn show_sent(&mut self) -> Result<()> {
+        self.state.open(Kind::Shelf);
+        self.shown = None;
+        self.start(Timer::Close, KEYED);
+        self.refresh()
+    }
+
+    /// Opens the shelf with the code for a phone on it.
+    pub(super) fn dial_phone(&mut self) -> Result<()> {
+        let Some(view) = &mut self.views.shelf else { return Ok(()) };
+        view.connect(&self.ui)?;
+        self.state.reveal();
+        self.state.open(Kind::Shelf);
+        self.shown = None;
+        self.shelf_wanted()?;
+        self.start(Timer::Close, KEYED);
+        self.refresh()
     }
 
     fn dial(&mut self, press: Press) {

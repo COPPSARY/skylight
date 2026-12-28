@@ -15,8 +15,8 @@ const HEAD: f32 = 50.0;
 const ROW: f32 = 42.0;
 const FOOT: f32 = 14.0;
 /// More rows than this scroll.
-/// Room for the first page with an update on top of it.
-const SHOWN: usize = 10;
+/// Room for the first page with a phone to connect, and an update on top of it.
+const SHOWN: usize = 12;
 const GREEN: (f32, f32, f32) = (0.19, 0.82, 0.35);
 const RED: (f32, f32, f32) = (1.0, 0.27, 0.23);
 
@@ -208,6 +208,8 @@ pub enum Pick {
     ShelfPhone,
     PhoneFolder,
     PhoneHome,
+    /// Shows the code for a phone.
+    DialPhone,
     BarClock,
     BarDate,
     BarAi,

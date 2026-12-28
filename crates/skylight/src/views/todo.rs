@@ -455,7 +455,7 @@ impl Todo {
             typing: false,
             from: 0.0,
             form: Form::Hidden,
-            undo: Bead::button(ui, &card.visual.cast()?)?,
+            undo: Bead::button(ui, &card.visual.cast()?, false)?,
             card,
             bubble: ui.layer((PILL, PILL), |_| Ok(()))?,
             bead: Bead::new(ui, &main.content)?,
