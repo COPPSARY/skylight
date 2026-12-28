@@ -1142,7 +1142,8 @@ pub fn backing() -> f64 {
 
 struct Ask {
     title: &'static str,
-    kinds: &'static [&'static str],
+    /// None for a folder.
+    kinds: Option<&'static [&'static str]>,
     done: Box<dyn FnOnce(Option<std::path::PathBuf>) + Send>,
 }
 
@@ -1153,11 +1154,17 @@ extern "C" fn open_panel(context: *mut c_void) {
         let _: () = msg_send![&*app, activateIgnoringOtherApps: Bool::YES];
         let panel: Object = msg_send![class!(NSOpenPanel), openPanel];
         let _: () = msg_send![&*panel, setMessage: &*NSString::from_str(ask.title)];
-        let kinds: Vec<Retained<NSString>> = ask.kinds.iter().map(|k| NSString::from_str(k)).collect();
-        let pointers: Vec<*const NSString> = kinds.iter().map(Retained::as_ptr).collect();
-        let pointers = pointers.as_ptr().cast::<*const AnyObject>();
-        let list: Object = msg_send![class!(NSArray), arrayWithObjects: pointers, count: kinds.len()];
-        let _: () = msg_send![&*panel, setAllowedFileTypes: &*list];
+        if let Some(kinds) = ask.kinds {
+            let kinds: Vec<Retained<NSString>> = kinds.iter().map(|k| NSString::from_str(k)).collect();
+            let pointers: Vec<*const NSString> = kinds.iter().map(Retained::as_ptr).collect();
+            let pointers = pointers.as_ptr().cast::<*const AnyObject>();
+            let list: Object = msg_send![class!(NSArray), arrayWithObjects: pointers, count: kinds.len()];
+            let _: () = msg_send![&*panel, setAllowedFileTypes: &*list];
+        } else {
+            let _: () = msg_send![&*panel, setCanChooseFiles: Bool::NO];
+            let _: () = msg_send![&*panel, setCanChooseDirectories: Bool::YES];
+            let _: () = msg_send![&*panel, setCanCreateDirectories: Bool::YES];
+        }
         let answer: isize = msg_send![&*panel, runModal];
         let url: Option<Object> = msg_send![&*panel, URL];
         let path: Option<Retained<NSString>> = match url.filter(|_| answer == 1) {
@@ -1174,7 +1181,16 @@ extern "C" fn open_panel(context: *mut c_void) {
 pub fn choose_file(
     title: &'static str, kinds: &'static [&'static str], done: Box<dyn FnOnce(Option<std::path::PathBuf>) + Send>,
 ) {
-    let ask = Box::into_raw(Box::new(Ask { title, kinds, done }));
+    open(Ask { title, kinds: Some(kinds), done });
+}
+
+/// The same for a folder.
+pub fn choose_folder(title: &'static str, done: Box<dyn FnOnce(Option<std::path::PathBuf>) + Send>) {
+    open(Ask { title, kinds: None, done });
+}
+
+fn open(ask: Ask) {
+    let ask = Box::into_raw(Box::new(ask));
     unsafe { dispatch_async_f(&raw const _dispatch_main_q, ask.cast(), open_panel) };
 }
 

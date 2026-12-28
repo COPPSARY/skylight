@@ -2,9 +2,12 @@
 //! itself. So their own window is never in them, and need not be hidden from screenshots.
 
 use super::Pane;
+use crate::lens::{under, Raw, Squares};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::{factory, w, Interface, Result};
 use windows::Foundation::Metadata::ApiInformation;
+use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::*;
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
@@ -22,10 +25,14 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 const KIND: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 /// Pictures grow in steps, not with every frame of an opening island.
 const STEP: i32 = 512;
+/// Behind the bar alone they need not even be that high.
+const LOW: i32 = 128;
+/// Rows that come over from the graphics card at a time.
+const ROWS: usize = 128;
 /// How often to look for the first picture of a window, a few ms apart.
 const TRIES: u32 = 20;
 /// Pictures of a window come no more often than this, where Windows can do that.
-const APART: Duration = Duration::from_millis(60);
+const APART: Duration = Duration::from_millis(16);
 /// Even if Windows says that nothing changed here, this often it is not believed.
 const DOUBT: Duration = Duration::from_secs(2);
 /// More windows than this are not looked at, should they change places meanwhile.
@@ -41,6 +48,9 @@ pub fn possible() -> bool {
     quiet.unwrap_or(false) && GraphicsCaptureSession::IsSupported().unwrap_or(false)
 }
 
+/// Called whenever a window that is looked at has changed, on a thread of Windows.
+pub type Bell = Arc<dyn Fn() + Send + Sync>;
+
 pub struct Below {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
@@ -54,6 +64,12 @@ pub struct Below {
     card: bool,
     /// Whose glass it is for. Only what is below that window counts.
     pane: Pane,
+    /// Every so many pixels become one, and only every so many rows are read.
+    less: usize,
+    step: usize,
+    bell: Bell,
+    /// Where pictures wait on their way from the graphics card, and how wide it is.
+    near: Option<(u32, ID3D11Texture2D)>,
 }
 
 /// Where a window is, and how solid it is as a whole.
@@ -80,16 +96,34 @@ struct Eye {
     tries: u32,
     /// Newest picture. Windows makes no others while this and the next wait.
     frame: Option<Direct3D11CaptureFrame>,
-    /// Part of it that was read last.
-    part: Option<(RECT, Vec<u8>)>,
-    /// Where pictures wait on their way from the graphics card.
-    near: Option<(u32, u32, ID3D11Texture2D)>,
+    /// Part of it that was read last, made small already.
+    part: Option<Part>,
+}
+
+/// How a part of a window is made small: where the window is in the area that is
+/// looked at, and how large that is.
+#[derive(Clone, Copy, PartialEq)]
+struct How {
+    less: usize,
+    step: usize,
+    at: (i32, i32),
+    whole: (usize, usize),
+    base: Option<[u8; 3]>,
+}
+
+struct Part {
+    want: RECT,
+    how: How,
+    pixels: Vec<u8>,
+    /// How many of them are in a row, and where the first one is.
+    wide: usize,
+    first: (usize, usize),
 }
 
 impl Below {
     /// The driver of a graphics card takes some 45 MB, so without `card` Windows
     /// brings the pictures over by itself.
-    pub fn new(card: bool, pane: Pane) -> Result<Self> {
+    pub fn new(card: bool, pane: Pane, (less, step): (usize, usize), bell: Bell) -> Result<Self> {
         let open = |kind| unsafe {
             let (mut device, mut context) = (None, None);
             D3D11CreateDevice(
@@ -105,12 +139,12 @@ impl Below {
         let kinds = if card { [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] } else { [D3D_DRIVER_TYPE_WARP, D3D_DRIVER_TYPE_HARDWARE] };
         let (device, context) = open(kinds[0]).or_else(|_| open(kinds[1]))?.ok_or(E_FAIL)?;
         let shared = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&device.cast::<IDXGIDevice>()?)? }.cast()?;
-        Ok(Self { device, context, shared, open: vec![], area: RECT::default(), empty: EMPTY, card, pane })
+        Ok(Self { device, context, shared, open: vec![], area: RECT::default(), empty: EMPTY, card, pane, less, step, bell, near: None })
     }
 
-    /// Opaque BGRA pixels of an area of the screen, without the island. None if
-    /// they are as before. An error if some of it cannot be seen without a card.
-    pub fn look(&mut self, area: RECT) -> Result<Option<Vec<u8>>> {
+    /// An area of the screen, made small, without the island. None if it is as
+    /// before. An error if some of it cannot be seen without a card.
+    pub fn look(&mut self, area: RECT) -> Result<Option<Raw>> {
         // Only as far down as the last time, as those further down were covered.
         let same = area == self.area && !self.open.is_empty()
             && windows(area, self.pane).map(Some).chain(std::iter::repeat(None)).zip(&self.open).all(|(now, was)| now == Some(was.0));
@@ -127,16 +161,17 @@ impl Below {
             return Ok(None);
         }
         self.area = area;
-        let (w, h) = (area.right - area.left, area.bottom - area.top);
-        let mut all = vec![0; (w * h * 4) as usize];
+        let real = ((area.right - area.left) as usize, (area.bottom - area.top) as usize);
+        let (w, h) = (real.0.div_ceil(self.less), real.1.div_ceil(self.less));
+        let mut all = vec![0; w * h * 4];
         let mut old = std::mem::take(&mut self.open);
         for now in windows(area, self.pane) {
             let place = now.at;
             let size = reach(area, place);
             let known = old.iter().position(|o| o.0.window == now.window).map(|i| old.swap_remove(i).1);
             let mut eye = match known {
-                Some(eye) if eye.as_ref().is_none_or(|e| e.holds(size)) => eye,
-                _ => Eye::open(&self.shared, now.window, size).ok(),
+                Some(eye) if eye.as_ref().is_none_or(|e| fits(e.size, size)) => eye,
+                _ => Eye::open(&self.shared, now.window, size, &self.bell).ok(),
             };
             if let Some(eye) = &mut eye {
                 eye.at = (place.left, place.top);
@@ -147,10 +182,9 @@ impl Below {
                     right: area.right.min(place.right) - place.left,
                     bottom: area.bottom.min(place.bottom) - place.top,
                 };
-                if let Some((from, pixels)) = eye.read(&self.device, &self.context, from)? {
-                    let at = (from.left + place.left - area.left, from.top + place.top - area.top);
-                    let wide = (from.right - from.left) as usize;
-                    under(&mut all, w as usize, pixels, wide, (at.0 as usize, at.1 as usize), (now.solid, now.base));
+                let how = How { less: self.less, step: self.step, at: (place.left - area.left, place.top - area.top), whole: real, base: now.base };
+                if let Some(part) = eye.read(&self.device, &self.context, from, how, &mut self.near)? {
+                    under(&mut all, w, &part.pixels, part.wide, part.first, (now.solid, None));
                 }
             }
             self.open.push((now, eye));
@@ -158,6 +192,11 @@ impl Below {
             if all.iter().skip(3).step_by(4).all(|a| *a == 255) {
                 break;
             }
+        }
+        // Only now are the pictures of those that are gone given back.
+        if !old.is_empty() || !same {
+            drop(old);
+            unsafe { self.context.Flush() };
         }
         // The desktop is below everything, so there are no gaps.
         if all.iter().skip(3).step_by(4).all(|a| *a == 255) {
@@ -168,39 +207,44 @@ impl Below {
                 return Err(E_FAIL.into());
             }
         }
-        Ok(Some(all))
+        all.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
+        Ok(Some(Raw { pixels: all, size: (w as u32, h as u32), real: (real.0 as u32, real.1 as u32) }))
     }
 }
 
 /// How far into a window the area goes, from its top left corner.
 fn reach(area: RECT, place: RECT) -> SizeInt32 {
     let up = |v: i32| (v.max(1) + STEP - 1) / STEP * STEP;
+    let tall = area.bottom.min(place.bottom) - place.top;
     SizeInt32 {
         Width: up(area.right.min(place.right) - place.left),
-        Height: up(area.bottom.min(place.bottom) - place.top),
+        Height: if tall <= LOW { LOW } else { up(tall) },
     }
 }
 
+/// Whether pictures of one size do for another. If not there are new ones: with
+/// more room, the old ones would get nothing until the window changes, and what is
+/// further down would show through. Far too large they only take memory.
+fn fits(has: SizeInt32, needs: SizeInt32) -> bool {
+    let all = |s: SizeInt32| s.Width as i64 * s.Height as i64;
+    needs.Width <= has.Width && needs.Height <= has.Height && all(has) < all(needs) * 4
+}
+
 impl Eye {
-    fn open(shared: &IDirect3DDevice, window: HWND, size: SizeInt32) -> Result<Self> {
+    fn open(shared: &IDirect3DDevice, window: HWND, size: SizeInt32, bell: &Bell) -> Result<Self> {
         let item: GraphicsCaptureItem =
             unsafe { factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?.CreateForWindow(window)? };
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(shared, KIND, 2, size)?;
         let session = pool.CreateCaptureSession(&item)?;
-        let me = Self { pool, session, size, at: (0, 0), read: Instant::now(), tries: TRIES, frame: None, part: None, near: None };
+        let bell = bell.clone();
+        pool.FrameArrived(&TypedEventHandler::new(move |_, _| { bell(); Ok(()) }))?;
+        let me = Self { pool, session, size, at: (0, 0), read: Instant::now(), tries: TRIES, frame: None, part: None };
         me.session.SetIsBorderRequired(false)?;
         me.session.SetIsCursorCaptureEnabled(false)?;
         // Newer versions of Windows only.
         let _ = me.session.SetMinUpdateInterval(APART.try_into().unwrap_or_default());
         me.session.StartCapture()?;
         Ok(me)
-    }
-
-    /// Whether it has room for this much of the window. If not it takes a new one:
-    /// with more room, this one would get no picture until the window changes, and
-    /// what is further down would show through.
-    fn holds(&self, size: SizeInt32) -> bool {
-        size.Width <= self.size.Width && size.Height <= self.size.Height
     }
 
     /// Takes the newest picture. True if it differs in the area.
@@ -232,9 +276,11 @@ impl Eye {
         })
     }
 
-    /// Pixels of a part of the window, and which part it was.
-    fn read(&mut self, device: &ID3D11Device, context: &ID3D11DeviceContext, want: RECT) -> Result<Option<(RECT, &[u8])>> {
-        if let (Some(frame), false) = (&self.frame, self.part.as_ref().is_some_and(|p| p.0 == want)) {
+    /// A part of the window.
+    fn read(
+        &mut self, device: &ID3D11Device, context: &ID3D11DeviceContext, want: RECT, how: How, near: &mut Option<(u32, ID3D11Texture2D)>,
+    ) -> Result<Option<&Part>> {
+        if let (Some(frame), false) = (&self.frame, self.part.as_ref().is_some_and(|p| (p.want, p.how) == (want, how))) {
             let real = frame.ContentSize()?;
             let part = RECT {
                 right: want.right.min(real.Width).min(self.size.Width),
@@ -247,9 +293,10 @@ impl Eye {
             }
             let picture: ID3D11Texture2D = unsafe { frame.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()? };
             self.read = Instant::now();
-            self.part = Some((part, copy(device, context, &picture, part, &mut self.near)?));
+            let small = copy(device, context, &picture, part, how, near)?;
+            self.part = Some(Part { want, how, wide: small.wide(), first: small.first(), pixels: small.done() });
         }
-        Ok(self.part.as_ref().map(|(part, pixels)| (*part, pixels.as_slice())))
+        Ok(self.part.as_ref())
     }
 }
 
@@ -260,15 +307,16 @@ impl Drop for Eye {
     }
 }
 
-/// Brings a part of a picture over from the graphics card.
+/// Brings a part of a picture over from the graphics card, a few rows at a time,
+/// and makes it small on the way.
 fn copy(
-    device: &ID3D11Device, context: &ID3D11DeviceContext, from: &ID3D11Texture2D, part: RECT,
-    near: &mut Option<(u32, u32, ID3D11Texture2D)>,
-) -> Result<Vec<u8>> {
+    device: &ID3D11Device, context: &ID3D11DeviceContext, from: &ID3D11Texture2D, part: RECT, how: How,
+    near: &mut Option<(u32, ID3D11Texture2D)>,
+) -> Result<Squares> {
     let (w, h) = ((part.right - part.left) as u32, (part.bottom - part.top) as u32);
     let what = D3D11_TEXTURE2D_DESC {
         Width: w,
-        Height: h,
+        Height: ROWS as u32,
         MipLevels: 1,
         ArraySize: 1,
         Format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -277,54 +325,37 @@ fn copy(
         CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
         ..Default::default()
     };
-    let area = D3D11_BOX {
-        left: part.left as u32, top: part.top as u32, front: 0,
-        right: part.right as u32, bottom: part.bottom as u32, back: 1,
-    };
-    let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+    let at = ((how.at.0 + part.left) as usize, (how.at.1 + part.top) as usize);
+    let mut small = Squares::new(how.less, at, (w as usize, h as usize), how.whole, how.base);
     unsafe {
-        if near.as_ref().is_none_or(|n| (n.0, n.1) != (w, h)) {
+        if near.as_ref().is_none_or(|n| n.0 < w) {
             let mut new = None;
             device.CreateTexture2D(&what, None, Some(&mut new))?;
-            *near = new.map(|new| (w, h, new));
+            *near = new.map(|new| (w, new));
         }
-        let near = &near.as_ref().ok_or(E_FAIL)?.2;
-        context.CopySubresourceRegion(near, 0, 0, 0, 0, from, 0, Some(&area));
-        let mut map = D3D11_MAPPED_SUBRESOURCE::default();
-        context.Map(near, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
-        for y in 0..h as usize {
-            let row = (map.pData as *const u8).add(y * map.RowPitch as usize);
-            pixels.extend_from_slice(std::slice::from_raw_parts(row, w as usize * 4));
-        }
-        context.Unmap(near, 0);
-    }
-    Ok(pixels)
-}
-
-/// Puts a picture below what is there already. Both are premultiplied. Where it
-/// is see-through, `base` shows if there is one, and not what is further down.
-fn under(all: &mut [u8], w: usize, part: &[u8], pw: usize, (x, y): (usize, usize), (solid, base): (u8, Option<[u8; 3]>)) {
-    for (n, row) in part.chunks_exact(pw * 4).enumerate() {
-        let from = ((y + n) * w + x) * 4;
-        let Some(to) = all.get_mut(from..from + pw * 4) else { return };
-        for (to, from) in to.as_chunks_mut::<4>().0.iter_mut().zip(row.as_chunks::<4>().0) {
-            let mut from = *from;
-            if let (Some(base), true) = (base, from[3] < 255) {
-                let left = 255 - from[3] as u32;
-                (0..3).for_each(|c| from[c] = (from[c] as u32 + base[c] as u32 * left / 255).min(255) as u8);
-                from[3] = 255;
+        let near = &near.as_ref().ok_or(E_FAIL)?.1;
+        for top in (0..h as usize).step_by(ROWS) {
+            let tall = ROWS.min(h as usize - top);
+            let area = D3D11_BOX {
+                left: part.left as u32, top: part.top as u32 + top as u32, front: 0,
+                right: part.right as u32, bottom: part.top as u32 + (top + tall) as u32, back: 1,
+            };
+            context.CopySubresourceRegion(near, 0, 0, 0, 0, from, 0, Some(&area));
+            let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+            context.Map(near, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+            for y in 0..tall {
+                if !small.skips(top + y, how.step) {
+                    let row = (map.pData as *const u8).add(y * map.RowPitch as usize);
+                    small.row(top + y, std::slice::from_raw_parts(row, w as usize * 4));
+                }
+                if small.ends(top + y) {
+                    small.close(top + y);
+                }
             }
-            // Nearly always, and much faster.
-            if to[3] == 0 && solid == 255 {
-                *to = from;
-                continue;
-            }
-            let room = (255 - to[3] as u32) * solid as u32;
-            if room > 0 {
-                (0..4).for_each(|c| to[c] = (to[c] as u32 + from[c] as u32 * room / (255 * 255)).min(255) as u8);
-            }
+            context.Unmap(near, 0);
         }
     }
+    Ok(small)
 }
 
 /// Windows below the island that reach into the area. The top one is first, and
@@ -389,31 +420,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn what_is_further_down_shows_only_through_gaps() {
-        // Three pixels: covered, half covered and free.
-        let mut all = [[9, 9, 9, 255], [100, 0, 0, 128], [0; 4]].concat();
-        under(&mut all, 3, &[200, 200, 200, 255].repeat(3), 3, (0, 0), (255, None));
-        assert_eq!(all, [[9, 9, 9, 255], [199, 99, 99, 255], [200, 200, 200, 255]].concat());
-        // A smaller one, in the second row of two.
-        let mut all = vec![0; 2 * 2 * 4];
-        under(&mut all, 2, &[1, 2, 3, 255], 1, (1, 1), (255, None));
-        assert_eq!(all, [[0; 4], [0; 4], [0; 4], [1, 2, 3, 255]].concat());
-        // A window that is see-through as a whole.
-        let mut all = vec![0; 4];
-        under(&mut all, 1, &[0, 0, 200, 255], 1, (0, 0), (51, None));
-        assert_eq!(all, [0, 0, 40, 51]);
-        // A hole in the picture of a window with a backdrop, and half of one.
-        let mut all = vec![0; 8];
-        under(&mut all, 2, &[0, 0, 0, 0, 100, 0, 0, 128], 2, (0, 0), (255, Some([32; 3])));
-        assert_eq!(all, [32, 32, 32, 255, 115, 15, 15, 255]);
+    fn pictures_are_no_larger_than_they_have_to_be() {
+        let on = |l, t, r, b| RECT { left: l, top: t, right: r, bottom: b };
+        let (window, bar, card) = (on(0, 0, 2560, 1600), on(665, 0, 1895, 103), on(665, 0, 1895, 700));
+        let (low, high) = (reach(bar, window), reach(card, window));
+        assert_eq!(((low.Width, low.Height), (high.Width, high.Height)), ((2048, 128), (2048, 1024)));
+        assert!(fits(low, low) && fits(high, high));
+        assert!(!fits(low, high), "too small for a card");
+        assert!(!fits(high, low), "far too large for the bar");
+        assert!(fits(high, reach(on(665, 0, 1895, 400), window)), "from card to card it stays");
     }
 
     #[test]
     fn pictures_grow_in_steps() {
         let area = RECT { left: 100, top: 0, right: 900, bottom: 80 };
         let size = |place| { let s = reach(area, place); (s.Width, s.Height) };
-        assert_eq!(size(RECT { left: 0, top: 0, right: 2560, bottom: 1600 }), (1024, 512));
-        assert_eq!(size(RECT { left: 50, top: 60, right: 200, bottom: 90 }), (512, 512));
+        assert_eq!(size(RECT { left: 0, top: 0, right: 2560, bottom: 1600 }), (1024, 128));
+        assert_eq!(size(RECT { left: 50, top: 60, right: 200, bottom: 90 }), (512, 128));
+        // The area reaches further down into one that starts above the screen.
+        assert_eq!(size(RECT { left: 0, top: -100, right: 2560, bottom: 1600 }), (1024, 512));
     }
 
     /// Needs a desktop, so only by hand.
@@ -421,11 +446,12 @@ mod tests {
     #[ignore]
     fn the_desktop_can_be_seen() {
         assert!(possible());
-        let mut below = Below::new(false, Pane::Island).unwrap();
+        let mut below = Below::new(false, Pane::Island, (1, 1), Arc::new(|| {})).unwrap();
         let area = RECT { left: 100, top: 0, right: 900, bottom: 80 };
         for area in [area, RECT { bottom: 700, ..area }] {
             let all = below.look(area).unwrap().unwrap();
-            assert!(all.iter().skip(3).step_by(4).all(|a| *a == 255));
+            assert_eq!(all.size, all.real);
+            assert_eq!(below.empty, EMPTY, "there are gaps");
         }
     }
 
@@ -452,13 +478,13 @@ mod tests {
                 unsafe { DispatchMessageW(&m) };
             }
         }
-        let mut below = Below::new(false, Pane::Island).unwrap();
+        let mut below = Below::new(false, Pane::Island, (1, 1), Arc::new(|| {})).unwrap();
         let mut white = |bottom| {
             let mut last = vec![];
             for _ in 0..20 {
                 std::thread::sleep(std::time::Duration::from_millis(30));
                 if let Some(new) = below.look(RECT { left: 620, top: 620, right: 1080, bottom }).unwrap() {
-                    last = new;
+                    last = new.pixels;
                 }
             }
             last.as_chunks::<4>().0.iter().filter(|p| p[0] > 200).count()

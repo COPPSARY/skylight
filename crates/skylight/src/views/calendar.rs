@@ -186,7 +186,7 @@ impl Calendar {
             held: None,
             rest: 0.0,
             form: Form::Hidden,
-            back: Bead::button(ui, &card.visual.cast()?)?,
+            back: Bead::button(ui, &card.visual.cast()?, false)?,
             back_at: None,
             card,
             bubble: ui.layer((PILL, PILL), |_| Ok(()))?,

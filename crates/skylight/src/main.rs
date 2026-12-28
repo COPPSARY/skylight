@@ -40,8 +40,6 @@ mod keys;
 #[cfg_attr(target_os = "macos", path = "mac/launch.rs")]
 #[cfg_attr(target_os = "linux", path = "linux/launch.rs")]
 mod launch;
-#[cfg(windows)]
-mod lens;
 mod render;
 mod settings;
 mod shape;
@@ -70,6 +68,9 @@ mod views;
 #[cfg_attr(target_os = "macos", path = "mac/window.rs")]
 #[cfg_attr(target_os = "linux", path = "linux/window.rs")]
 mod window;
+
+#[cfg(windows)]
+use skylight_lens as lens;
 
 fn main() -> windows::core::Result<()> {
     boot::main()

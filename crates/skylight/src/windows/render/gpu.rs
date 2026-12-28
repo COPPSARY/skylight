@@ -137,6 +137,19 @@ impl Gpu {
         }
     }
 
+    /// Shows a picture that changes all the time, in the surface that is there
+    /// already if it has the right size. A new one each time takes twice the memory
+    /// of the picture, over and over.
+    pub fn show(&self, on: &CompositionSurfaceBrush, pixels: &[u8], size: (u32, u32)) -> Result<()> {
+        if let Some(old) = on.Surface().ok().and_then(|s| s.cast::<CompositionDrawingSurface>().ok()) {
+            let is = old.SizeInt32()?;
+            if (is.Width, is.Height) == (size.0 as i32, size.1 as i32) && self.again(&old, pixels, size)? {
+                return Ok(());
+            }
+        }
+        on.SetSurface(&self.picture(pixels, size)?)
+    }
+
     /// Draws the image cut to a circle.
     pub fn circle(
         &self, dc: &ID2D1DeviceContext, pixels: &[u8], side: u32, (x, y): (f32, f32), radius: f32,

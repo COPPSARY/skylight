@@ -35,3 +35,12 @@ pub(super) fn ask(theme: bool) -> Result<PathBuf> {
     }));
     chosen.recv().ok().flatten().ok_or_else(|| Error::new("nothing chosen"))
 }
+
+/// The same for a folder.
+pub(super) fn ask_folder() -> Result<PathBuf> {
+    let (send, chosen) = channel();
+    host::choose_folder(tr("Choose a folder"), Box::new(move |folder| {
+        let _ = send.send(folder);
+    }));
+    chosen.recv().ok().flatten().ok_or_else(|| Error::new("nothing chosen"))
+}

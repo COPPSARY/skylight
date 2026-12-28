@@ -228,6 +228,10 @@ pub struct Config {
     pub shelf_copies: bool,
     /// Websites of links on it are asked for their icon.
     pub shelf_icons: bool,
+    /// A phone on the same network can be connected, to send files.
+    pub shelf_phone: bool,
+    /// Where those go. Empty for a folder in the downloads.
+    pub phone_folder: String,
     /// The launcher is one of the cards to swipe to. It can be opened without that.
     pub launcher_card: bool,
     /// Ids of the apps that are pinned there, in their order.
@@ -300,7 +304,7 @@ impl Default for Config {
             // A Mac keeps the island below the camera or the menu bar, where an
             // app window is nearly always under it.
             hide: if cfg!(target_os = "macos") { Hide::Off } else { Hide::Apps }, edge: true, alerts: true, motion: Motion::Windows, stretchy: true, single: true, power: true, devices: true, low: 20, memory: Memory::Open, pet: None, pet_names: vec![], visits: true, visit_minutes: 45, visit_done: false, visit_notice: false,
-            hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, replies: true, steps: true, step_files: true, private: false, updates: true, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, plugged: true, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, todo_card: false, calendar_card: true, todo_beside: true, clip_card: false, clip_save: false, shelf: true, shelf_copies: false, shelf_icons: true, launcher_card: true, launcher_pins: vec![], plugin_news: true, plugin_auto: false, bar_icon: String::new(), bar_ai: true, bar_date: false, bar_clock: false, bar_battery: false, bar_tasks: false, shortcuts: true,
+            hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, replies: true, steps: true, step_files: true, private: false, updates: true, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, plugged: true, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, todo_card: false, calendar_card: true, todo_beside: true, clip_card: false, clip_save: false, shelf: true, shelf_copies: false, shelf_icons: true, shelf_phone: false, phone_folder: String::new(), launcher_card: true, launcher_pins: vec![], plugin_news: true, plugin_auto: false, bar_icon: String::new(), bar_ai: true, bar_date: false, bar_clock: false, bar_battery: false, bar_tasks: false, shortcuts: true,
             keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P", "Ctrl+Alt+H", "Ctrl+Alt+K"].map(Into::into), lang: Lang::default(), font: None, favourite: None, notify: vec![], looks: vec![], discord_app: String::new(),
             github: false, github_checks: true, github_review_requests: true, github_reviews: true, github_merges: true }
     }
@@ -651,6 +655,8 @@ impl Config {
                 SHELF => c.shelf = on,
                 "shelf_copied_files" => c.shelf_copies = on,
                 "shelf_website_icons" => c.shelf_icons = on,
+                "shelf_from_phone" => c.shelf_phone = on,
+                "shelf_phone_folder" => c.phone_folder = value.into(),
                 "launcher_on_island" => c.launcher_card = on,
                 "launcher_pinned" => c.launcher_pins = value.split('|').map(|id| id.trim().to_string()).filter(|id| !id.is_empty()).collect(),
                 "plugin_updates" => c.plugin_news = on,
@@ -694,7 +700,7 @@ impl Config {
                 },
             }
         }
-        c.theme = c.theme.tidy();
+        c.theme = c.theme.tidy().renewed();
         c
     }
 
@@ -884,10 +890,13 @@ impl Config {
              clipboard_save_pinned = {}\n\
              # Open for files and links that are dragged, and keep what is dropped on the island,\n\
              # until it closes. Files that are copied can go there too. For links, their website is\n\
-             # asked for its icon.\n\
+             # asked for its icon. A phone on the same network can send files, once it is let in.\n\
+             # They go to this folder, or to one in your downloads.\n\
              {SHELF} = {}\n\
              shelf_copied_files = {}\n\
              shelf_website_icons = {}\n\
+             shelf_from_phone = {}\n\
+             shelf_phone_folder = {}\n\
              # The installed apps as a card to swipe to, and the ids of those pinned there.\n\
              launcher_on_island = {}\n\
              launcher_pinned = {}\n\
@@ -944,7 +953,7 @@ impl Config {
             yes(self.commands),
             yes(self.plugged),
             yes(self.usage),
-            yes(self.numbers), yes(self.calls), yes(self.offered), self.focus, self.rest, yes(self.quiet_break), yes(self.focus_card), yes(self.todo_card), yes(self.calendar_card), yes(self.todo_beside), yes(self.clip_card), yes(self.clip_save), yes(self.shelf), yes(self.shelf_copies), yes(self.shelf_icons), yes(self.launcher_card), self.launcher_pins.join(" | "), yes(self.plugin_news), yes(self.plugin_auto), self.bar_icon, yes(self.bar_ai), yes(self.bar_date), yes(self.bar_clock), yes(self.bar_battery), yes(self.bar_tasks), yes(self.shortcuts),
+            yes(self.numbers), yes(self.calls), yes(self.offered), self.focus, self.rest, yes(self.quiet_break), yes(self.focus_card), yes(self.todo_card), yes(self.calendar_card), yes(self.todo_beside), yes(self.clip_card), yes(self.clip_save), yes(self.shelf), yes(self.shelf_copies), yes(self.shelf_icons), yes(self.shelf_phone), self.phone_folder, yes(self.launcher_card), self.launcher_pins.join(" | "), yes(self.plugin_news), yes(self.plugin_auto), self.bar_icon, yes(self.bar_ai), yes(self.bar_date), yes(self.bar_clock), yes(self.bar_battery), yes(self.bar_tasks), yes(self.shortcuts),
             self.keys[0], self.keys[1], self.keys[2], self.keys[3], self.keys[4],
             self.lang.code(),
             self.font.as_deref().unwrap_or(""),
@@ -1381,7 +1390,7 @@ fn valid_value(key: &str, value: &str) -> bool {
         "top_edge", "alerts_while_hidden", "power_alerts", "bluetooth_alerts", "hide_when_idle", "wide", "lyrics", "lyrics_beside",
         "replies", "ai_steps", "ai_step_files", "private", "connect_ai_tool", "logged_ai_tool", "third_ai_tool", "third_ai_tool_commands", "fourth_ai_tool", "usage",
         "start_with_windows", "usage_percent", "calls", "voice_chat_offered", "pause_music_on_break", "focus_on_island",
-        "todo_on_island", "calendar_on_island", "todo_beside_calendar", "clipboard_on_island", "clipboard_save_pinned", SHELF, "shelf_copied_files", "shelf_website_icons", "launcher_on_island", "plugin_updates", "plugins_update_themselves", "bar_ai", "bar_date", "bar_clock", "bar_battery", "bar_tasks", "shortcuts", "look_for_updates", "pet_visits", "pet_after_ai", "pet_after_notifications",
+        "todo_on_island", "calendar_on_island", "todo_beside_calendar", "clipboard_on_island", "clipboard_save_pinned", SHELF, "shelf_copied_files", "shelf_website_icons", "shelf_from_phone", "launcher_on_island", "plugin_updates", "plugins_update_themselves", "bar_ai", "bar_date", "bar_clock", "bar_battery", "bar_tasks", "shortcuts", "look_for_updates", "pet_visits", "pet_after_ai", "pet_after_notifications",
         "todo_on_island", "bar_ai", "bar_date", "bar_clock", "bar_battery", "bar_tasks", "shortcuts",
         "github_alerts", "github_checks", "github_review_requests", "github_reviews", "github_merges",
     ];
@@ -1513,6 +1522,8 @@ mod tests {
             shelf: false,
             shelf_copies: true,
             shelf_icons: false,
+            shelf_phone: true,
+            phone_folder: "D:\\From = my phone".into(),
             launcher_card: false,
             launcher_pins: vec!["Maker.App_1ab2!App".into(), "{6D8}\\Some App\\a = b.exe".into()],
             plugin_news: false,
@@ -2514,7 +2525,10 @@ mod tests {
         // earlier partial file.
         send.send(Err(notify::Error::generic("os watcher hiccup"))).unwrap();
         thread::sleep(Duration::from_millis(20));
-        fs::write(&target, "wide = no\n").unwrap();
+        // In one step, as it may be read at any time.
+        let whole = base.join("whole.txt");
+        fs::write(&whole, "wide = no\n").unwrap();
+        fs::rename(&whole, &target).unwrap();
         let (text, _) = done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(text, "wide = no\n");
         assert_eq!(watcher.watch_calls.load(Ordering::SeqCst), 2);

@@ -313,9 +313,14 @@ impl App {
             more(tr("Notifications"), Page::System),
             more(tr("Calls"), Page::Talk),
             Row::new(tr("App launcher"), End::More, Pick::Launcher),
+        ];
+        if self.config.shelf && self.config.shelf_phone {
+            rows.push(Row::new(tr("Connect a phone"), End::More, Pick::DialPhone));
+        }
+        rows.extend([
             Row::new(tr("All settings"), End::More, Pick::Window),
             Row::new(tr("Quit"), End::Nothing, Pick::Quit),
-        ];
+        ]);
         rows.splice(0..0, self.update_row());
         rows
     }
@@ -698,6 +703,15 @@ impl App {
                 if c.shelf {
                     items.push(on(tr("Keep files that I copy too"), c.shelf_copies, Pick::ShelfCopies, tr("Whenever you copy or cut files in another app")));
                     items.push(on(tr("Show icons of websites"), c.shelf_icons, Pick::ShelfIcons, tr("Asks the website of a link for its icon. It is told nothing else")));
+                    items.push(on(tr("Connect a phone"), c.shelf_phone, Pick::ShelfPhone, tr("To send files here over your own network. It scans a code on the shelf")));
+                    if c.shelf_phone {
+                        let folder = crate::sources::phone::folder(&c.phone_folder);
+                        let note = trouble.unwrap_or_else(|| folder.display().to_string());
+                        items.push(Item::Row(Row::new(tr("Save its files to"), End::More, Pick::PhoneFolder).note(note)));
+                        if !c.phone_folder.is_empty() {
+                            items.push(Item::Row(Row::new(tr("Save them to your downloads again"), End::Nothing, Pick::PhoneHome)));
+                        }
+                    }
                 }
                 items.push(Item::Hint(tr("Files stay where they are, and are only ever copied. All of it is forgotten when Skylight closes").into()));
             }
@@ -1018,7 +1032,11 @@ impl App {
     pub(super) fn watch_settings(&mut self) {
         let area = self.settings.as_ref().filter(|_| self.config.settings_black < 100 && !behind::hides()).and_then(|s| s.frame.area());
         if area.is_some() || self.behind_settings.is_some() {
-            self.behind_settings.get_or_insert_with(|| behind::Behind::start(Pane::Settings)).watch(area);
+            let behind = self.behind_settings.get_or_insert_with(|| behind::Behind::start(Pane::Settings));
+            #[cfg(windows)]
+            behind.watch(area, crate::settings::haze(self.ui.scale));
+            #[cfg(not(windows))]
+            behind.watch(area);
         }
     }
 
@@ -1066,6 +1084,7 @@ impl App {
             Pick::Page(to) => page = to,
             Pick::Window => return self.open_settings(Page::Look),
             Pick::Launcher => return self.open_launcher(),
+            Pick::DialPhone => return self.dial_phone(),
             Pick::Close => return self.close_settings(),
             Pick::Chat => return self.open_settings(Page::Talk),
             Pick::Theme(i) => {
@@ -1470,6 +1489,9 @@ impl App {
             Pick::Shelf => c.shelf ^= true,
             Pick::ShelfCopies => c.shelf_copies ^= true,
             Pick::ShelfIcons => c.shelf_icons ^= true,
+            Pick::ShelfPhone => c.shelf_phone ^= true,
+            Pick::PhoneFolder => picture::choose_folder(),
+            Pick::PhoneHome => c.phone_folder.clear(),
             Pick::LauncherCard => c.launcher_card ^= true,
             Pick::BarClock => c.bar_clock ^= true,
             Pick::BarDate => c.bar_date ^= true,
@@ -1793,8 +1815,11 @@ impl App {
                 view.set_pins(&self.ui, &now.launcher_pins)?;
             }
         }
-        if (now.shelf, now.shelf_copies, now.shelf_icons) != (before.shelf, before.shelf_copies, before.shelf_icons) {
+        if (now.shelf, now.shelf_copies, now.shelf_icons, now.shelf_phone) != (before.shelf, before.shelf_copies, before.shelf_icons, before.shelf_phone) {
             self.keep_shelf()?;
+        }
+        if now.phone_folder != before.phone_folder {
+            crate::sources::phone::set_folder(crate::sources::phone::folder(&now.phone_folder));
         }
         if !now.clip_save && before.clip_save {
             self.save_clips(false);
@@ -2045,13 +2070,6 @@ impl App {
         (theme, fill)
     }
 
-    /// Returns `theme` with its outline/light line temporarily overridden by
-    /// the playing song's album cover when enabled and not editing a draft.
-    #[cfg(windows)]
-    pub(super) fn island_theme(&self, theme: Theme) -> Theme {
-        self.island_colours(theme).0
-    }
-
     /// Updates the island outline, light colour, and optional cover background tint in place.
     pub(super) fn apply_line(&mut self, animate: bool) -> Result<()> {
         let (theme, fill) = self.island_colours(self.shown_theme());
@@ -2062,34 +2080,33 @@ impl App {
         Ok(())
     }
 
-    /// Shows what was seen of the screen through the glass. Windows would blur
-    /// it again for every frame, so there it is done here, once.
+    /// Shows what was seen of the screen through the glass. On Windows it is
+    /// blurred already.
     pub(super) fn glaze(&mut self) -> Result<()> {
         let theme = self.shown_theme();
-        let Some(shot) = self.seen.as_ref().filter(|_| theme.back == Back::Glass) else { return Ok(()) };
-        let show = |pixels: &[u8]| self.screen.SetSurface(&self.ui.gpu.picture(pixels, shot.size)?);
+        let Some(shot) = self.seen.as_mut().filter(|_| theme.back == Back::Glass) else { return Ok(()) };
         #[cfg(not(windows))]
-        return show(&shot.pixels);
+        self.screen.SetSurface(&self.ui.gpu.picture(&shot.pixels, shot.size)?)?;
         #[cfg(windows)]
         {
-            let per = |real: u32, size: u32| real as f32 / size.max(1) as f32;
-            let per = (per(shot.real.0, shot.size.0), per(shot.real.1, shot.size.1));
-            let blur = theme.blur as f32 * self.ui.scale / per.0;
-            let soft = |much| lens::soften(&shot.pixels, shot.size, blur * much, theme.vivid as f32 / 100.0);
-            show(&soft(1.0))?;
-            self.pane = Some(lens::Pane { pixels: soft(lens::RIM), size: shot.size, per });
-            self.polish(true)
+            self.ui.gpu.show(&self.screen, &shot.pixels, shot.size)?;
+            // Only the first time, as it is not drawn from again.
+            if !shot.rim.is_empty() {
+                self.pane = Some(shot.pane());
+            }
+            self.polish(true)?;
         }
+        Ok(())
     }
 
     /// Draws the edges of the glass, if they changed or `fresh` says that what is
     /// behind them did.
     #[cfg(windows)]
     pub(super) fn polish(&mut self, fresh: bool) -> Result<()> {
-        let theme = self.island_theme(self.shown_theme());
+        let (theme, fill) = self.island_colours(self.shown_theme());
         let Some(pane) = self.pane.as_ref().filter(|_| theme.back == Back::Glass) else { return Ok(()) };
-        self.main.polish(&self.ui, pane, &theme, fresh)?;
-        self.bubble.polish(&self.ui, pane, &theme, fresh)
+        self.main.polish(&self.ui, pane, &theme, fill, fresh)?;
+        self.bubble.polish(&self.ui, pane, &theme, fill, fresh)
     }
 
     /// The theme's rounded font where the system has it, or else the chosen one.
@@ -2130,7 +2147,29 @@ impl App {
         let Some(behind) = &self.behind else { return };
         let seen = theme.back == Back::Glass && shows;
         // A little more than the island, for springs that overshoot.
-        behind.watch(seen.then(|| self.windows.on_screen(0.0, CANVAS.0, self.drawn.2 + 24.0)));
+        let area = seen.then(|| self.windows.on_screen(0.0, CANVAS.0, self.drawn.2 + 24.0));
+        #[cfg(not(windows))]
+        behind.watch(area);
+        #[cfg(windows)]
+        behind.watch(area, {
+            let blur = theme.blur as f32 * self.ui.scale;
+            lens::Haze { blur, rim: blur * lens::RIM, vivid: theme.vivid as f32 / 100.0, dim: 0.38 }
+        });
+    }
+
+    /// The user chose where the files of a phone go.
+    pub(super) fn folder_chosen(&mut self, folder: std::path::PathBuf) -> Result<()> {
+        // One that does not fit on a line of the settings file would be lost.
+        let trouble = match folder.to_str().filter(|f| !f.contains(char::is_control) && f.trim() == *f) {
+            Some(path) => {
+                self.config.phone_folder = path.into();
+                self.save_config();
+                crate::sources::phone::set_folder(folder);
+                None
+            }
+            None => Some(tr("This folder cannot be used").into()),
+        };
+        self.fill_settings(Some(Page::Shelf), trouble)
     }
 
     /// The user chose a picture for the icon on the bar.
