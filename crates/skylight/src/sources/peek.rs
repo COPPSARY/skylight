@@ -190,7 +190,7 @@ mod tests {
         std::fs::create_dir_all(root.join("z")).unwrap();
         std::fs::write(root.join("B.txt"), "words").unwrap();
         std::fs::write(root.join("a.txt"), "").unwrap();
-        assert_eq!(folder(&root), ("z\\\na.txt\nB.txt".into(), 3));
+        assert_eq!(folder(&root), (format!("z{}\na.txt\nB.txt", std::path::MAIN_SEPARATOR), 3));
         let (look, about) = file(&root.join("B.txt"), (10, 10));
         assert!(matches!(look, Look::Text(t) if t == "words") && about == "TXT \u{b7} 5 B");
         assert!(matches!(file(&root.join("none"), (10, 10)).0, Look::Nothing));
