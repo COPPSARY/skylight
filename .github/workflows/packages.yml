@@ -145,5 +145,5 @@ jobs:
         run: |
           Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
           $version = $env:TAG.TrimStart('v')
-          .\wingetcreate.exe submit --prtitle "COPPSARY.Skylight version $version" out\winget
+          .\wingetcreate.exe submit --prtitle "New version: COPPSARY.Skylight version $version" out\winget
           if ($LASTEXITCODE) { throw 'The pull request was not opened.' }
