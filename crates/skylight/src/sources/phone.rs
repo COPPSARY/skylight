@@ -405,7 +405,7 @@ impl Session {
         }
         let Some(welcome) = self.knows(head, &hash) else { return no(403) };
         match (head.method.as_str(), head.path.as_str()) {
-            ("GET", "/state") => (200, json!({ "in": welcome })),
+            ("GET", "/state") => (200, json!({ "in": welcome, "speed": lock(&self.inner).speed.filter(|_| welcome) })),
             ("POST", "/name") => said().map_or(no(400), |v| self.rename(&v)),
             _ if !welcome => no(403),
             ("POST", "/start") => said().map_or(no(400), |v| self.start(&v)),
@@ -669,6 +669,9 @@ fn page() -> String {
         "open": tr("Keep this page open and the screen on until it is done"),
         "done": tr("On your shelf"),
         "waiting": tr("Waiting"),
+        "seconds": tr("{} s left"),
+        "minutes": tr("{} min left"),
+        "speed": tr("Connection speed"),
         "again": tr("Trying again"),
         "pick": tr("Choose this file once more to go on"),
         "full": tr("There is no room for it on your computer"),
@@ -906,11 +909,11 @@ mod tests {
         // Someone else with a picture of the code.
         assert_eq!(here.hello("ff112233445566778899aabbccddeeff"), 403);
         // It waits, and cannot do a thing.
-        assert_eq!(here.ask("GET", "/state", b""), (200, json!({ "in": false })));
+        assert_eq!(here.ask("GET", "/state", b""), (200, json!({ "in": false, "speed": null })));
         assert_eq!(here.start("a.txt", 3).0, 403);
         assert!(!here.folder.exists());
         here.session.let_in();
-        assert_eq!(here.ask("GET", "/state", b""), (200, json!({ "in": true })));
+        assert_eq!(here.ask("GET", "/state", b""), (200, json!({ "in": true, "speed": null })));
         assert_eq!(here.start("a.txt", 3).0, 200);
         // Loaded anew, it is the same phone.
         assert_eq!(here.hello(DEVICE), 200);
@@ -943,6 +946,7 @@ mod tests {
         let last = here.news.try_iter().last();
         assert!(matches!(last, Some(News::Stage(Stage::In(_, None, Some(1..))))));
         assert_eq!(here.ask("PUT", "/speed", &bytes(TRIAL as usize + 1)).0, 400);
+        assert!(here.ask("GET", "/state", b"").1["speed"].as_u64().is_some());
         assert!(std::fs::read_dir(&here.folder).map_or(0, |d| d.count()) == 0);
     }
 

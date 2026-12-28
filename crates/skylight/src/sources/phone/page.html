@@ -44,6 +44,8 @@ p { margin: 0; }
 @keyframes come { from { transform: scale(.92); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { #sum { animation: none; } }
 #tip { text-align: center; margin: 12px 0 22px; }
+#pace { display: flex; justify-content: space-between; width: fit-content; gap: 10px; margin: -8px auto 18px; padding: 8px 16px; border-radius: 999px; background: var(--card); color: var(--soft); font-size: 14px; }
+#pace b { color: var(--ink); font-variant-numeric: tabular-nums; }
 ul { list-style: none; margin: 0; padding: 0; }
 li { background: var(--card); border-radius: 16px; padding: 14px 16px; margin-bottom: 10px; }
 .name { overflow-wrap: anywhere; font-weight: 550; }
@@ -75,6 +77,7 @@ a { display: block; text-align: center; color: var(--soft); font-size: 15px; mar
     <input id="pick" type="file" multiple>
     <label for="pick" id="send"></label>
     <p id="tip" class="soft"></p>
+    <p id="pace" hidden><span></span><b></b></p>
     <p id="sum" class="card" role="status" hidden></p>
     <ul id="list"></ul>
     <a id="sample" href="/sample" download></a>
@@ -226,7 +229,21 @@ function end(text) {
   show("end");
 }
 
+const size = n => {
+  const units = ["B", "KB", "MB", "GB"];
+  let i = 0;
+  while (n >= 1000 && i < 3) { n /= 1000; i++; }
+  return (i && n < 100 ? n.toFixed(1) : Math.round(n)) + " " + units[i];
+};
+
+const left = time => time < 60 ? WORDS.seconds.replace("{}", Math.max(1, Math.round(time))) : WORDS.minutes.replace("{}", Math.ceil(time / 60));
 const bits = speed => (speed * 8 / 1e6).toFixed(speed < 1.25e6 ? 1 : 0) + " Mbps";
+
+// How fast the connection is, in a small field of its own.
+function pace(speed) {
+  $("pace").hidden = !speed;
+  if (speed) $("pace").lastChild.textContent = bits(speed);
+}
 
 // The files, one after another.
 const queue = [];
@@ -253,7 +270,9 @@ function row(file) {
     while (seen.length > 2 && now - seen[0][0] > 2000) seen.shift();
     const time = (now - seen[0][0]) / 1000, speed = time > 0.3 ? (n - seen[0][1]) / time : 0;
     fill.style.width = (file.size ? n / file.size * 100 : 100) + "%";
-    say("", speed ? bits(speed) : said.textContent);
+    if (speed) pace(speed);
+    const parts = [`${file.size ? Math.floor(n / file.size * 100) : 100}%`, `${size(n)} / ${size(file.size)}`];
+    say("", parts.concat(speed ? left((file.size - n) / speed) : []).join(" \u00b7 "));
   };
   const good = () => say("done", WORDS.done);
   const item = { file, say, at, good, stuck: false };
@@ -380,6 +399,7 @@ async function main() {
   $("tip").textContent = WORDS.open;
   $("sample").textContent = WORDS.sample;
   $("called").firstChild.textContent = WORDS.called;
+  $("pace").firstChild.textContent = WORDS.speed;
   const code = location.hash.slice(1);
   if (!/^[0-9a-f]{32}$/.test(code)) return end(WORDS.over);
 
@@ -409,6 +429,8 @@ async function main() {
       show(said.in ? "in" : "wait");
       if (said.in && !tried && !sending) trial();
       tried = said.in;
+      // While something is sent, that tells it more often.
+      if (!sending) pace(said.speed);
       await sleep(said.in ? 3000 : 1000);
     } catch (e) {
       if (e instanceof Over) return end(WORDS.over);

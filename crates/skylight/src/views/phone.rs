@@ -76,6 +76,23 @@ fn pace(speed: u64) -> String {
     if bits < 9.95 { format!("{bits:.1} Mbps") } else { format!("{bits:.0} Mbps") }
 }
 
+/// How long the rest of a file takes, once that can be told.
+fn rest(m: &Moving) -> Option<String> {
+    let left = m.size.saturating_sub(m.done) / m.speed.filter(|s| *s > 0)?;
+    Some(if left < 60 { fill(tr("{} s left"), &[("", &left.max(1))]) } else { fill(tr("{} min left"), &[("", &left.div_ceil(60))]) })
+}
+
+/// A number of bytes, short enough to be read as it changes.
+fn size(bytes: u64) -> String {
+    let (mut n, mut unit) = (bytes as f64, 0);
+    while n >= 999.5 && unit < 3 {
+        n /= 1000.0;
+        unit += 1;
+    }
+    let unit_name = ["B", "KB", "MB", "GB"][unit];
+    if unit > 0 && n < 99.95 { format!("{n:.1} {unit_name}") } else { format!("{n:.0} {unit_name}") }
+}
+
 fn part(done: u64, size: u64) -> f32 {
     if size == 0 { 1.0 } else { (done as f64 / size as f64).clamp(0.0, 1.0) as f32 }
 }
@@ -207,9 +224,6 @@ impl Panel {
             let look = if large { style(16.0, 620.0, Align::Center) } else { style(13.5, 500.0, Align::Center) };
             c.text.wrap(c.dc, text, look, (PAD + 8.0, y, wide - 16.0, 80.0), &c.white(if large { 0.95 } else { 0.6 })?)
         };
-        let fast = |speed: u64, y: f32| {
-            c.text.draw(c.dc, &pace(speed), style(32.0, 700.0, Align::Center), (PAD, y, wide, 42.0), &c.white(1.0)?)
-        };
         match stage {
             Stage::Starting => {}
             Stage::Asking => line(tr("Windows asks you now"), 118.0, true)?,
@@ -229,29 +243,41 @@ impl Panel {
                 line(tr("Only allow it if your phone shows this number"), 154.0, false)?;
             }
             Stage::In(name, None, speed) => {
-                let high = if speed.is_some() { 62.0 } else { 84.0 };
-                line(&fill(tr("{} is connected"), &[("", name)]), high, true)?;
-                if let Some(speed) = speed {
-                    fast(*speed, 90.0)?;
-                }
-                line(tr("Choose files on your phone"), if speed.is_some() { 142.0 } else { 112.0 }, false)?;
+                self.draw_speed(ui, c, wide, *speed)?;
+                line(&fill(tr("{} is connected"), &[("", name)]), 84.0, true)?;
+                line(tr("Choose files on your phone"), 112.0, false)?;
             }
             Stage::In(_, Some(m), _) => {
+                self.draw_speed(ui, c, wide, Some(m.speed.unwrap_or(0)))?;
                 let name = c.text.fit(&m.name, style(16.0, 620.0, Align::Center), wide)?;
-                c.text.draw(c.dc, &m.name, name, (PAD, 66.0, wide, 24.0), &c.white(0.95)?)?;
+                c.text.draw(c.dc, &m.name, name, (PAD, 72.0, wide, 24.0), &c.white(0.95)?)?;
                 let done = part(m.done, m.size);
-                c.pill((PAD, 106.0, wide, 6.0), &c.white(0.16)?);
-                c.pill((PAD, 106.0, (wide * done).max(6.0), 6.0), &c.white(0.92)?);
+                c.pill((PAD, 112.0, wide, 6.0), &c.white(0.16)?);
+                c.pill((PAD, 112.0, (wide * done).max(6.0), 6.0), &c.white(0.92)?);
+                line(&format!("{}%  \u{b7}  {} / {}", (done * 100.0) as u32, size(m.done), size(m.size)), 130.0, false)?;
                 match m.speed {
-                    Some(0) => {}
-                    Some(speed) => fast(speed, 126.0)?,
-                    None => line(tr("Nothing comes right now. Is the phone awake?"), 134.0, false)?,
+                    Some(_) => line(&rest(m).unwrap_or_default(), 152.0, false)?,
+                    None => line(tr("Nothing comes right now. Is the phone awake?"), 152.0, false)?,
                 }
             }
             Stage::Trouble(why) => line(why, 108.0, true)?,
             Stage::Over => line(tr("The connection ended"), 108.0, true)?,
         }
         Ok(())
+    }
+
+    /// How fast the connection is, in a small field at the top right. It is always there.
+    fn draw_speed(&self, ui: &Ui, c: &Canvas, wide: f32, speed: Option<u64>) -> Result<()> {
+        // Not known before anything came.
+        let Some(speed) = speed.filter(|s| *s > 0 || self.progress().is_some()) else { return Ok(()) };
+        let (label, value) = (tr("Connection speed"), pace(speed));
+        let (dim, bold) = (style(11.5, 520.0, Align::Left), style(12.5, 680.0, Align::Right));
+        let (one, two) = (ui.text.width(label, dim)?.ceil() + 1.0, ui.text.width(&value, bold)?.ceil() + 1.0);
+        let all = one + two + 30.0;
+        let x = PAD + wide - all;
+        c.pill((x, 11.0, all, 26.0), &c.white(0.1)?);
+        c.text.draw(c.dc, label, dim, (x + 11.0, 11.0, one, 26.0), &c.white(0.6)?)?;
+        c.text.draw(c.dc, &value, bold, (x + 19.0 + one, 11.0, two, 26.0), &c.white(0.95)?)
     }
 
     /// Black on white in every theme, as a camera needs it.
@@ -354,6 +380,14 @@ mod tests {
                 assert_eq!(panel.target(W, k.area.0 + k.area.2 / 2.0, k.area.1 + 3.0).unwrap().key, k.id);
             }
         }
+    }
+
+    #[test]
+    fn sizes_and_times_are_short() {
+        assert_eq!([size(0), size(999), size(1500), size(5_000_000_000), size(123_456_789)], ["0 B", "999 B", "1.5 KB", "5.0 GB", "123 MB"]);
+        let left = |speed| rest(&Moving { name: "a".into(), done: 0, size: 100_000_000, speed });
+        assert_eq!([left(Some(25_000_000)), left(Some(1_000_000))].map(Option::unwrap), ["4 s left", "2 min left"]);
+        assert_eq!([left(Some(0)), left(None)], [None, None]);
     }
 
     #[test]
