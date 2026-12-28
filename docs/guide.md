@@ -166,6 +166,12 @@ before you decide, open the island and swipe to it.
 A short alert shows when you plug in or unplug, when the battery is low, when energy saver
 or the power mode changes, and when a Bluetooth device connects or leaves.
 
+### Lock keys
+
+Press Caps Lock, Num Lock or Scroll Lock and a small pill says whether it is on now. It is gone after a moment, and
+never takes the place of something that is open. Turn it off with **Lock keys**, under **System** in settings. On a Mac there is
+only Caps Lock, and it is off until you turn it on, as macOS shows that key where you type.
+
 ### Bluetooth devices
 
 The device itself comes in and moves: a case opens and both earbuds rise out of it, headphones turn
@@ -384,7 +390,7 @@ Click the gear beside the open island, or open Skylight again from your apps.
 |---|---|
 | **Appearance** | Themes, colours, glass, corners, outline, background picture |
 | **Island** | Island or notch, wide bar, auto hide, animations, swiping, memory use |
-| **Alerts** | Charging, low battery, Bluetooth, and which apps may show notifications |
+| **Alerts** | Charging, low battery, lock keys, Bluetooth, and which apps may show notifications |
 | **Music** | Synced lyrics, and where they open, pausing during focus breaks |
 | **AI tools** | Which tools are connected, usage, replies, [what they are doing](ai-tools.md#what-a-tool-is-doing) |
 | **Calls** | The microphone, and who is talking |
