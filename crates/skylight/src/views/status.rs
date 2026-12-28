@@ -1,5 +1,5 @@
-//! Charger, battery, power mode, Bluetooth devices and what the apps of
-//! plugins tell, each with a short animation. The compositor runs all of them.
+//! Charger, battery, power mode, lock keys, Bluetooth devices and what the apps
+//! of plugins tell, each with a short animation. The compositor runs all of them.
 
 use super::ai::{thumb, BODY};
 use super::device::{ring, Card};
@@ -37,6 +37,9 @@ const TALL: f32 = 78.0;
 const SLIM: (f32, f32) = (300.0, PILL + 4.0);
 /// With a second thing on it.
 const SLIM_MORE: f32 = 360.0;
+/// A lock key says the least, and is gone the soonest.
+const SLIM_LOCK: f32 = 190.0;
+const GLIMPSE: Duration = Duration::from_millis(1400);
 /// An alert of an app with more letters than this gets a card.
 const SHORT: usize = 34;
 /// The bar that shows a level other than the battery's.
@@ -52,6 +55,8 @@ const CELL: (f32, f32) = (21.0, 9.0);
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
     Power(Change),
+    /// Caps Lock or a key like it, and whether it is on.
+    Lock(&'static str, bool),
     Device(Device),
     /// The same with made-up levels, to show what it looks like.
     Example(Device),
@@ -205,6 +210,8 @@ impl Status {
                 };
                 look(tr("Power mode"), tr(name), &icons::GAUGE, tint)
             }
+            Self::Lock(key, true) => Look { slim: true, ..look(key, tr("On"), &icons::LOCK, crate::theme::ink()) },
+            Self::Lock(key, false) => Look { slim: true, ..look(key, tr("Off"), &icons::UNLOCK, GREY) },
             // Has a card of its own.
             Self::Device(d) | Self::Example(d) => look(&d.name, "", &icons::BLUETOOTH, BLUE),
             Self::App(a) => {
@@ -317,7 +324,8 @@ impl StatusView {
     pub fn stays(&self) -> Option<Duration> {
         // Long enough to read it. With the pointer on it, it stays anyway.
         let read = self.text().map(|t| Duration::from_millis(4000 + 55 * t.chars().count() as u64).min(Duration::from_secs(60)));
-        self.device.as_ref().map(Card::stays).or(read)
+        let glimpse = self.is_lock().then_some(GLIMPSE);
+        self.device.as_ref().map(Card::stays).or(read).or(glimpse)
     }
 
     /// A device that came while another one was shown.
@@ -335,6 +343,10 @@ impl StatusView {
 
     pub fn is_github(&self) -> bool {
         matches!(self.data, Status::GitHub(_))
+    }
+
+    pub fn is_lock(&self) -> bool {
+        matches!(self.data, Status::Lock(..))
     }
 
     /// Shows something new. True when it needs an alert of its own, false when
@@ -393,6 +405,12 @@ impl StatusView {
                 return Ok(true);
             }
         }
+        if self.open && self.is_lock() && matches!(data, Status::Lock(..)) {
+            // Switched back at once, or another of them.
+            self.data = data;
+            self.draw(ui)?;
+            return Ok(true);
+        }
         self.data = data;
         self.read = 0.0;
         self.seat(ui)?;
@@ -435,6 +453,9 @@ impl StatusView {
                     c.pill((x, y, BAR.0, BAR.1), &c.white(0.2)?);
                     c.pill((x, y, (BAR.0 * bar as f32 / 100.0).max(BAR.1), BAR.1), &c.white(1.0)?);
                     room = x - 10.0;
+                }
+                if self.is_lock() {
+                    return c.text.draw(c.dc, note, style(14.0, 500.0, Align::Right), (PAD, middle - 12.0, right - PAD, 24.0), &c.white(0.55)?);
                 }
                 let x = area.0 + c.text.width(&look.title, name)? + 10.0;
                 if note.is_empty() || x >= room {
@@ -574,6 +595,9 @@ impl Activity for StatusView {
         if let Some(card) = &self.device {
             return (card.wide(), super::device::TALL);
         }
+        if self.is_lock() {
+            return (SLIM_LOCK, SLIM.1);
+        }
         match self.data.look().slim {
             true if self.more.is_empty() => SLIM,
             true => (SLIM_MORE, SLIM.1),
@@ -643,7 +667,7 @@ impl Activity for StatusView {
                 }
                 return;
             }
-            Status::GitHub(_) => return,
+            Status::GitHub(_) | Status::Lock(..) => return,
         });
     }
 }

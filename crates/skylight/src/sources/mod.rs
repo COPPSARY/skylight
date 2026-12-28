@@ -17,6 +17,7 @@ pub mod fastpair;
 pub mod favicon;
 pub mod github;
 pub mod levels;
+pub mod locks;
 pub mod lyrics;
 pub mod media;
 pub mod memory;

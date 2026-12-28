@@ -611,6 +611,8 @@ impl App {
                 if c.power {
                     items.push(slide(tr("Low battery at"), "%", (5, 50), c.low, Slide::Low));
                 }
+                let keys = if cfg!(target_os = "macos") { "Caps Lock" } else { tr("Caps Lock, Num Lock and Scroll Lock") };
+                items.push(on(tr("Lock keys"), c.locks, Pick::Locks, keys));
                 items.push(on(tr("Bluetooth devices"), c.devices, Pick::Devices, tr("Headphones, earbuds, keyboards and more")));
                 if c.devices {
                     for (i, d) in bluetooth::worn().into_iter().take(4).enumerate() {
@@ -1448,6 +1450,7 @@ impl App {
             Pick::VisitNotice => c.visit_notice ^= true,
             Pick::Power => c.power ^= true,
             Pick::Devices => c.devices ^= true,
+            Pick::Locks => c.locks ^= true,
             Pick::GitHub => c.github ^= true,
             Pick::GitHubChecks => c.github_checks ^= true,
             Pick::GitHubReviewRequests => c.github_review_requests ^= true,

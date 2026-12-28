@@ -195,6 +195,7 @@ pub enum Pick {
     VisitNotice,
     Power,
     Devices,
+    Locks,
     Page(Page),
     Focus,
     Todo,

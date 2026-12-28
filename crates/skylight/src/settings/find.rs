@@ -18,6 +18,7 @@ const WORDS: &[(&str, &str)] = &[
     ("Stretch when pulled", "rubber bounce elastic"),
     ("Memory use", "ram"),
     ("Bluetooth devices", "airpods earphones headset mouse controller gamepad speaker connect"),
+    ("Lock keys", "capslock numlock scrolllock keyboard capitals"),
     ("Low battery at", "power charge percent"),
     ("Charging and power mode", "battery plug energy"),
     ("GitHub pull requests", "pr merge review checks ci"),
