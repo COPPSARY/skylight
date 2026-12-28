@@ -43,6 +43,14 @@ const HIDING: [Hide; 3] = [Hide::Off, Hide::Apps, Hide::Always];
 const MEMORY: [Shown; 3] = [Shown::Off, Shown::Open, Shown::Bar];
 const SPONSOR: &str = "https://github.com/sponsors/COPPSARY";
 
+/// Whether the to-do and the calendar share a card. Only a choice with both on.
+fn cards(c: &Config) -> Option<Item> {
+    (c.todo_card && c.calendar_card).then(|| Item::Choice {
+        label: tr("To-do and calendar"), note: tr("Side by side on one card, or each on its own").into(),
+        options: vec![tr("One card"), tr("Two cards")], at: Some(!c.todo_beside as usize), what: Which::Cards,
+    })
+}
+
 fn switch(label: &str, on: bool, pick: Pick) -> Row {
     Row::new(label, End::Switch(on), pick)
 }
@@ -656,12 +664,19 @@ impl App {
             Page::Todo => {
                 let add = if c.notch { tr("Add to notch") } else { tr("Add to island") };
                 let card = switch(add, c.todo_card, Pick::Todo);
-                items.push(Item::Row(card.note(tr("Swipe sideways on the open card to find it, then type a task").into())));
+                let note = if c.calendar_card && c.todo_beside {
+                    tr("It shows beside the month, on the Calendar card")
+                } else {
+                    tr("Swipe sideways on the open card to find it, then type a task")
+                };
+                items.push(Item::Row(card.note(note.into())));
+                items.extend(cards(c));
             }
             Page::Calendar => {
                 let add = if c.notch { tr("Add to notch") } else { tr("Add to island") };
                 let card = switch(add, c.calendar_card, Pick::Calendar);
                 items.push(Item::Row(card.note(tr("Swipe sideways on the open card to find it, or click the date on the bar").into())));
+                items.extend(cards(c));
             }
             Page::Clips => {
                 let add = if c.notch { tr("Add to notch") } else { tr("Add to island") };
@@ -1372,6 +1387,7 @@ impl App {
             Pick::Choose(Which::SplitLength, i) => c.split_long = i == 1,
             Pick::Choose(Which::Animations, i) => c.motion = MOTIONS[i],
             Pick::Choose(Which::Swipe, i) => c.single = i == 0,
+            Pick::Choose(Which::Cards, i) => c.todo_beside = i == 0,
             Pick::Choose(Which::Hide, i) => c.hide = HIDING[i],
             Pick::Choose(Which::Shape(n), i) => {
                 if let Some(d) = bluetooth::worn().get(n as usize) {
@@ -1755,10 +1771,11 @@ impl App {
             self.state.set_ready(Kind::Focus, now.focus_card);
             self.focus_changed();
         }
-        if now.todo_card != before.todo_card {
-            self.state.set_ready(Kind::Todo, now.todo_card);
-            // Closes it, should it be open.
+        if (now.todo_card, now.calendar_card, now.todo_beside) != (before.todo_card, before.calendar_card, before.todo_beside) {
+            self.sort_cards()?;
+            // Closes one that is open and no longer there.
             self.state.set_live(Kind::Todo, false);
+            self.state.set_live(Kind::Calendar, false);
             if let Some(view) = self.views.reminder.as_mut().filter(|_| !now.todo_card) {
                 view.clear();
                 self.state.set_live(Kind::Reminder, false);
@@ -1772,10 +1789,6 @@ impl App {
             if let Some(view) = &mut self.views.launcher {
                 view.set_pins(&self.ui, &now.launcher_pins)?;
             }
-        }
-        if now.calendar_card != before.calendar_card {
-            self.state.set_ready(Kind::Calendar, now.calendar_card);
-            self.state.set_live(Kind::Calendar, false);
         }
         if (now.shelf, now.shelf_copies, now.shelf_icons) != (before.shelf, before.shelf_copies, before.shelf_icons) {
             self.keep_shelf()?;
@@ -2094,7 +2107,7 @@ impl App {
         self.extras.stale();
         self.extras_right.stale();
         // The divider of a split card is drawn when its height changes.
-        self.ruled = 0.0;
+        self.ruled = (0.0, 0.0);
         self.shown = None;
         self.refresh()
     }

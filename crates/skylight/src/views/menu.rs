@@ -111,6 +111,8 @@ pub enum Which {
     Language,
     NotchLayout,
     SplitLength,
+    /// The to-do and the calendar, on one card or two.
+    Cards,
     /// Shape and colour of what is worn, by its place in the list.
     Shape(u8),
     Tone(u8),

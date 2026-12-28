@@ -19,9 +19,12 @@ const ROWS: usize = 4;
 const FOOT: f32 = HEAD + ROW * ROWS as f32 + 8.0;
 const BUTTON: f32 = 34.0;
 pub const TALL: f32 = FOOT + BUTTON + 16.0;
-/// Between the two arrows of a line.
+/// Between the two arrows of a line, on a usual card and on a narrow one.
 const VALUE: f32 = 200.0;
+const VALUE_NARROW: f32 = 170.0;
 const NEAR: f32 = 16.0;
+/// Where the time of a task for a later day begins.
+const MORNING: i64 = 9 * 60;
 /// An arrow moves the minutes on to the next five, scrolling by one.
 const FIVE: i64 = 5;
 
@@ -62,7 +65,8 @@ pub fn month_day(at: Stamp) -> String {
     fill(tr("{month} {day}"), &[("month", &tr(MONTHS[month as usize - 1])), ("day", &day)])
 }
 
-fn day_name(at: Stamp, now: Stamp) -> String {
+/// Such as "Tomorrow" or "Fri December 31".
+pub fn day_name(at: Stamp, now: Stamp) -> String {
     match at.day() - now.day() {
         0 => tr("Today").into(),
         1 => tr("Tomorrow").into(),
@@ -76,7 +80,7 @@ fn day_name(at: Stamp, now: Stamp) -> String {
 /// Middle of the arrows of a line, back and on.
 fn arrows(width: f32) -> [f32; 2] {
     let on = width - PAD - 10.0;
-    [on - VALUE, on]
+    [on - if width < 400.0 { VALUE_NARROW } else { VALUE }, on]
 }
 
 fn middle(line: usize) -> f32 {
@@ -100,6 +104,14 @@ impl Edit {
             _ => next,
         };
         Self { id, text: text.into(), at, repeat, had, over: Cell::new(0) }
+    }
+
+    /// For a task with a later day but no time: begins on that day.
+    pub fn start_on(mut self, day: Option<i64>, now: Stamp) -> Self {
+        if let Some(day) = day.filter(|day| *day > now.day()) {
+            self.at = Stamp(MORNING).on_day(day);
+        }
+        self
     }
 
     /// The time to save, if there is one: something done once cannot be over.
@@ -179,7 +191,7 @@ impl Edit {
             c.text.draw(c.dc, name, style(13.5, 500.0, Align::Left), (PAD, y - 10.0, back - NEAR - PAD, 20.0), &c.white(0.6)?)?;
             icon(c, &icons::BACK, (back, y), 16.0, 0.6)?;
             icon(c, &icons::MORE, (on, y), 16.0, 0.6)?;
-            let area = (back + NEAR, y - 10.0, VALUE - NEAR * 2.0, 20.0);
+            let area = (back + NEAR, y - 10.0, on - back - NEAR * 2.0, 20.0);
             let look = c.text.fit(&value, style(14.0, 600.0, Align::Center), area.2)?;
             c.text.draw(c.dc, &value, look, area, &c.white(0.95)?)?;
         }

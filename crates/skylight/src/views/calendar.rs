@@ -1,5 +1,5 @@
 //! A month at a glance, to see which day a date is. It needs no account and no
-//! network.
+//! network. With the to-do beside it, a day can be picked to see its tasks.
 
 use super::clock::{day, first_day};
 use super::due::{self, Repeat};
@@ -15,6 +15,9 @@ use crate::ui::{Layer, Ui};
 use windows::core::{Interface, Result};
 
 const PAD: f32 = 22.0;
+const MONTH_PAD: f32 = 16.0;
+/// Half the room around the dot there that goes back to this month.
+const DOT_NEAR: f32 = 10.0;
 /// Middle of the title and the arrows.
 const TOP: f32 = 24.0;
 /// Where the names of the days are, and the days below them.
@@ -102,6 +105,14 @@ impl Month {
     }
 }
 
+/// The day of a month that is at this place on a card this wide.
+fn cell_at(shown: Month, first: usize, width: f32, x: f32, y: f32) -> Option<(Month, i32)> {
+    let column = ((x - MONTH_PAD) / ((width - MONTH_PAD * 2.0) / 7.0)).floor();
+    let row = ((y - HEAD) / ROW).floor();
+    let on = (0.0..7.0).contains(&column) && (0.0..WEEKS as f32).contains(&row);
+    on.then(|| shown.cells(first).nth(row as usize * 7 + column as usize)).flatten()
+}
+
 /// The month and the day of a date such as 2026-12-31.
 fn read(date: &str) -> Option<(Month, i32)> {
     let mut parts = date.split('-');
@@ -120,9 +131,14 @@ pub fn turn(rest: &mut f32, by: f32) -> i32 {
     months as i32
 }
 
-/// Where the arrows are on a card this wide, back and on.
-fn arrows(width: f32) -> [f32; 2] {
-    [width - PAD - 44.0, width - PAD - 10.0]
+/// Where the arrows are on a card this wide, back and on. Beside the to-do
+/// they are further apart, with room for a dot between them.
+fn arrows(width: f32, picks: bool) -> [f32; 2] {
+    if picks {
+        [width - MONTH_PAD - 52.0, width - MONTH_PAD - 8.0]
+    } else {
+        [width - PAD - 44.0, width - PAD - 10.0]
+    }
 }
 
 pub struct Calendar {
@@ -135,6 +151,12 @@ pub struct Calendar {
     first: usize,
     /// Days with a reminder, and how each comes back.
     marks: Vec<(i64, Repeat)>,
+    /// With the to-do beside it, a day can be picked.
+    picks: bool,
+    /// The day that was picked, when it is not today.
+    picked: Option<i64>,
+    /// While a day is held down, the one under the finger, if any.
+    held: Option<Option<(Month, i32)>>,
     /// Scrolled, but short of a month.
     rest: f32,
     form: Form,
@@ -159,6 +181,9 @@ impl Calendar {
             shown: today.0,
             first: 0,
             marks: vec![],
+            picks: false,
+            picked: None,
+            held: None,
             rest: 0.0,
             form: Form::Hidden,
             back: Bead::button(ui, &card.visual.cast()?)?,
@@ -183,7 +208,19 @@ impl Calendar {
             self.shown = today.0;
         }
         self.today = today;
+        (self.picked, self.held) = (None, None);
         self.draw(ui)
+    }
+
+    /// Whether days can be picked.
+    pub fn pick_days(&mut self, ui: &Ui, on: bool) -> Result<()> {
+        (self.picks, self.picked, self.held) = (on, None, None);
+        self.draw(ui)
+    }
+
+    /// The day that was picked, unless that is today.
+    pub fn picked(&self) -> Option<i64> {
+        self.picked
     }
 
     /// The days that get a dot.
@@ -203,17 +240,41 @@ impl Calendar {
         self.draw(ui)
     }
 
+    /// Picks a day, and goes to its month.
+    fn pick(&mut self, ui: &Ui, (month, day): (Month, i32)) -> Result<()> {
+        self.shown = month;
+        self.picked = Some(month.day(day)).filter(|on| *on != self.today.0.day(self.today.1));
+        self.draw(ui)
+    }
+
+    /// Room at the sides. There is less of it beside the to-do.
+    fn pad(&self) -> f32 {
+        if self.picks { MONTH_PAD } else { PAD }
+    }
+
     fn draw(&mut self, ui: &Ui) -> Result<()> {
         if self.form != Form::Expanded {
             return Ok(());
         }
         let (width, shown, today, first) = (self.wide_card, self.shown, self.today, self.first);
         self.card.resize(ui, (width, TALL))?;
-        let arrows = arrows(width);
+        let (pad, picks) = (self.pad(), self.picks);
+        let arrows = arrows(width, picks);
         let marks = &self.marks;
+        // While one is held down, only the mark follows.
+        let marked = self.held.map_or(self.picked, |at| at.map(|(month, day)| month.day(day)));
         self.back_at = None;
+        let tint = parts::theme_tint().unwrap_or(crate::theme::accent(RED));
+        let mut dot = None;
         if shown == today.0 {
             self.back.hide()?;
+        } else if picks {
+            // There is no room for a word. A dot of today's colour goes back,
+            // as in the date picker of a Mac.
+            self.back.hide()?;
+            let middle = (arrows[0] + arrows[1]) / 2.0;
+            self.back_at = Some((middle - DOT_NEAR, TOP - 12.0, DOT_NEAR * 2.0, 24.0));
+            dot = Some(middle);
         } else {
             let wide = ui.text.width(tr("Today"), BACK)?.ceil() + 24.0;
             let area = (arrows[0] - NEAR - 6.0 - wide, TOP - 12.0, wide, 24.0);
@@ -222,29 +283,37 @@ impl Calendar {
             })?;
             self.back_at = Some(area);
         }
-        let title_wide = self.back_at.map_or(arrows[0] - NEAR, |a| a.0) - PAD - 8.0;
+        let title_wide = match self.back_at {
+            Some(back) if !picks => back.0 - pad - 8.0,
+            _ => arrows[0] - NEAR - pad,
+        };
         self.card.redraw(ui, |c| {
-            parts::title(c, &shown.title(), (PAD, TOP - 10.0, title_wide, 20.0))?;
+            parts::title_fit(c, &shown.title(), (pad, TOP - 10.0, title_wide, 20.0))?;
             icon(c, &icons::BACK, (arrows[0], TOP), 18.0, 0.7)?;
             icon(c, &icons::MORE, (arrows[1], TOP), 18.0, 0.7)?;
-            let cell = (width - PAD * 2.0) / 7.0;
+            if let Some(x) = dot {
+                c.disc((x, TOP), 4.0, &c.color(tint, 1.0)?);
+            }
+            let cell = (width - pad * 2.0) / 7.0;
             for i in 0..7 {
                 let at = (first + i) % 7;
                 let name = i18n::current().weekday(at).unwrap_or(DAYS[at]);
                 let look = c.text.fit(name, style(11.5, 600.0, Align::Center), cell - 4.0)?;
-                c.text.draw(c.dc, name, look, (PAD + cell * i as f32, NAMES.0, cell, NAMES.1), &c.white(0.5)?)?;
+                c.text.draw(c.dc, name, look, (pad + cell * i as f32, NAMES.0, cell, NAMES.1), &c.white(0.5)?)?;
             }
             for (i, (month, day)) in shown.cells(first).enumerate() {
-                let x = PAD + cell * (i % 7) as f32;
+                let x = pad + cell * (i % 7) as f32;
                 let y = HEAD + ROW * (i / 7) as f32;
                 let mut heavy = 520.0;
                 let mut ink = c.white(if month == shown { 0.95 } else { 0.28 })?;
                 if (month, day) == today {
-                    let tint = parts::theme_tint().unwrap_or(crate::theme::accent(RED));
                     c.disc((x + cell / 2.0, y + ROW / 2.0), MARK, &c.color(tint, 1.0)?);
                     // Some themes have a pale one.
                     let pale = 0.3 * tint.0 + 0.6 * tint.1 + 0.1 * tint.2 > 0.65;
                     ink = c.color(if pale { (0.1, 0.1, 0.12) } else { (1.0, 1.0, 1.0) }, 1.0)?;
+                    heavy = 700.0;
+                } else if marked == Some(month.day(day)) {
+                    c.disc((x + cell / 2.0, y + ROW / 2.0), MARK, &c.white(0.18)?);
                     heavy = 700.0;
                 }
                 c.text.draw(c.dc, &day.to_string(), style(13.5, heavy, Align::Center), (x, y, cell, ROW), &ink)?;
@@ -261,13 +330,23 @@ impl Calendar {
     fn pressed(&mut self, ui: &Ui, x: f32, y: f32) -> Result<bool> {
         let on_back = |(l, t, w, h): (f32, f32, f32, f32)| (l..l + w).contains(&x) && (t..t + h).contains(&y);
         if self.back_at.is_some_and(on_back) {
-            self.show(ui, self.today.0)?;
+            // The word swells on its own, the dot does not.
+            if self.picks {
+                self.bead.press(ui, (self.from + x, TOP), DOT_NEAR)?;
+            }
+            (self.shown, self.picked) = (self.today.0, None);
+            self.draw(ui)?;
+            return Ok(true);
+        }
+        if let Some(at) = cell_at(self.shown, self.first, self.wide_card, x, y).filter(|_| self.picks) {
+            self.held = Some(Some(at));
+            self.draw(ui)?;
             return Ok(true);
         }
         if (y - TOP).abs() > NEAR {
             return Ok(false);
         }
-        for (at, by) in arrows(self.wide_card).into_iter().zip([-1, 1]) {
+        for (at, by) in arrows(self.wide_card, self.picks).into_iter().zip([-1, 1]) {
             if (x - at).abs() <= NEAR {
                 self.bead.press(ui, (self.from + at, TOP), NEAR)?;
                 self.show(ui, self.shown.on(by))?;
@@ -294,6 +373,11 @@ impl Activity for Calendar {
             self.shown = self.today.0;
             self.first = first_day();
             self.rest = 0.0;
+            self.picked = None;
+        }
+        // A drag goes on while the card is only laid out again.
+        if form != Form::Expanded {
+            self.held = None;
         }
         self.form = form;
         self.draw(ui)?;
@@ -319,7 +403,23 @@ impl Activity for Calendar {
 
     fn pointer(&mut self, ui: &Ui, what: Pointer, x: f32, y: f32) -> Result<bool> {
         // Everywhere but on a button it can be dragged.
-        if what == Pointer::Down { self.pressed(ui, x, y) } else { Ok(false) }
+        if what == Pointer::Down {
+            return self.pressed(ui, x, y);
+        }
+        let Some(held) = self.held else { return Ok(false) };
+        let at = cell_at(self.shown, self.first, self.wide_card, x, y);
+        if what == Pointer::Up {
+            // Let go beside the days, nothing changes.
+            self.held = None;
+            match at {
+                Some(at) => self.pick(ui, at)?,
+                None => self.draw(ui)?,
+            }
+        } else if at != held {
+            self.held = Some(at);
+            self.draw(ui)?;
+        }
+        Ok(true)
     }
 
     fn scroll(&mut self, ui: &Ui, by: f32) -> Result<bool> {
@@ -339,6 +439,9 @@ impl Activity for Calendar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Half of the card that has the to-do beside it.
+    const MONTH_WIDTH: f32 = 310.0;
 
     #[test]
     fn months_have_the_right_days() {
@@ -384,6 +487,24 @@ mod tests {
                     assert_eq!(pair[1], next);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_press_finds_the_day_under_it() {
+        let december = Month::new(2026, 12);
+        let cell = (MONTH_WIDTH - MONTH_PAD * 2.0) / 7.0;
+        let at = |column: usize, row: usize| {
+            cell_at(december, 0, MONTH_WIDTH, MONTH_PAD + cell * (column as f32 + 0.5), HEAD + ROW * (row as f32 + 0.5))
+        };
+        // December 2026 begins on a Tuesday, after two days of November.
+        assert_eq!(at(0, 0), Some((Month::new(2026, 11), 29)));
+        assert_eq!(at(2, 0), Some((december, 1)));
+        assert_eq!(at(1, 4), Some((december, 28)));
+        assert_eq!(at(6, 5), Some((Month::new(2027, 1), 9)));
+        let (left, right) = (MONTH_PAD - 1.0, MONTH_WIDTH - MONTH_PAD + 1.0);
+        for (x, y) in [(left, HEAD + 1.0), (right, HEAD + 1.0), (PAD, HEAD - 1.0), (PAD, HEAD + ROW * WEEKS as f32 + 1.0)] {
+            assert_eq!(cell_at(december, 0, MONTH_WIDTH, x, y), None, "{x} {y}");
         }
     }
 

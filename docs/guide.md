@@ -231,7 +231,8 @@ timer** in the right-click menu. Settings can change both lengths, and pause you
 
 A list of what needs doing today. It is off at first: turn on **Show to-do list** in the right-click
 menu, or **Add to island** (or **Add to notch**) under To-do in settings. Then open the island and
-swipe to it.
+swipe to the calendar, where the list is beside the [month](#calendar). With the calendar card off,
+the list has a card of its own.
 
 Click the field, type a task and press Enter. Esc leaves the field. Click the circle when a task is
 done: it is crossed out and then removed. The cross removes it at once. **Undo** brings back the last task
@@ -254,8 +255,16 @@ There are no reminders while the to-do list or Skylight is off.
 ## Calendar
 
 The month, to see which day a date is. Open the island and swipe to it, or click the date on the bar, which
-is under **Bar** in settings. The arrows, or scrolling over the days, go to other months, and **Today** goes back. Days with a reminder have a dot.
+is under **Bar** in settings. The arrows, or scrolling over the days, go to other months, and **Today** goes back. Days with a task have a dot.
 Scrolling over the title closes the island as usual.
+
+With the [to-do list](#to-do) on, it is on the same card, the month on one half and the tasks on the other. Under To-do
+or Calendar in settings, **To-do and calendar** gives each its own card instead. On one card, click a day to see the
+tasks that give it a dot, or drag to another and let go. A task you type then is for that day. It has no time and no
+reminder until you give it one with its bell. A day that is over takes no new ones, and a task that comes back is ticked
+on today's list, not on another day. Click today for today's list again. A task for a later day is not on that list
+until its day comes, and one you have not ticked stays on it afterwards. Here a dot of today's colour between the arrows
+goes back to this month.
 
 The week begins on the day your system is set to. On Linux that is the one of your locale (`LC_TIME`). The names are in
 the language of Skylight. It needs no account and no internet.

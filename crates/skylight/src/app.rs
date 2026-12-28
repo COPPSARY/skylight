@@ -101,6 +101,9 @@ type Laid = (View, (f32, f32), Ends, Option<Camera>, bool, Option<Opened>);
 type Ends = (Option<f32>, Option<f32>);
 /// Least width of one side of the card that opens from a split bar.
 const SIDE: f32 = 310.0;
+/// The month and the to-do, side by side: as wide as the card with music and
+/// the AI tools.
+const AGENDA_WIDTH: f32 = SIDE * 2.0;
 /// Length of each side of the short split bar, with one thing on it, and with
 /// two.
 const WING_ALONE: f32 = 44.0;
@@ -199,6 +202,8 @@ pub struct App {
     /// The keyboard is ours, and the window that had it before.
     keys: Option<os::Before>,
     pressed: bool,
+    /// The one of the month and the to-do that was pressed.
+    grip: Option<Kind>,
     /// Something is on its way into another app, so the pointer is not ours.
     dragging: bool,
     /// Something is dragged, and the island is open for it.
@@ -288,7 +293,7 @@ pub struct App {
     battery: Option<(u8, bool)>,
     /// Line between the two sides of a card, and how long it was drawn.
     seam: Layer,
-    ruled: f32,
+    ruled: (f32, f32),
     geared: bool,
     /// The pointer is on it.
     lit: bool,
@@ -447,9 +452,8 @@ pub fn run() -> Result<()> {
         a.views.focus = Focus::new(&a.ui, &a.main, &a.bubble, a.config.focus, a.config.rest).ok();
         a.state.set_ready(Kind::Focus, a.config.focus_card);
         a.views.todo = Todo::new(&a.ui, &a.main, &a.bubble).ok();
-        a.state.set_ready(Kind::Todo, a.config.todo_card);
         a.views.calendar = Calendar::new(&a.ui, &a.main, &a.bubble).ok();
-        a.state.set_ready(Kind::Calendar, a.config.calendar_card);
+        a.sort_cards()?;
         a.state.set_ready(Kind::Launcher, a.config.launcher_card);
         // Also tells what was due while the computer was off.
         a.plan()?;
@@ -540,6 +544,8 @@ struct Opened {
     width: f32,
     /// Music on the left of the camera and the AI tools on the right.
     pair: bool,
+    /// The month on the left and the to-do on the right.
+    month: bool,
     /// The full lyrics are open beside the player. On a card with both, they
     /// take the AI tools' side.
     sung: bool,
@@ -552,18 +558,24 @@ fn opened((left, right): (f32, f32), both: bool) -> Opened {
     let middle = CANVAS.0 / 2.0;
     if both {
         let (left, right) = (left.max(SIDE), right.max(SIDE));
-        return Opened { from: middle - left, width: left + right, pair: true, sung: false };
+        return Opened { from: middle - left, width: left + right, pair: true, month: false, sung: false };
     }
     // One card alone opens under its own side of the bar.
     let width = (left + right).max(EXPANDED_WIDTH);
-    Opened { from: middle + (right - left - width) / 2.0, width, pair: false, sung: false }
+    Opened { from: middle + (right - left - width) / 2.0, width, pair: false, month: false, sung: false }
 }
 
 /// The card with the player on the left and the lyrics on the right.
 /// It is never narrower than the closed bar, `rested`.
 fn song(rested: f32) -> Opened {
     let width = SONG_WIDTH.max(rested);
-    Opened { from: left(width), width, pair: false, sung: true }
+    Opened { from: left(width), width, pair: false, month: false, sung: true }
+}
+
+/// The card of the calendar with the to-do beside it, at least `full` wide.
+fn agenda(full: f32) -> Opened {
+    let width = AGENDA_WIDTH.max(full);
+    Opened { from: left(width), width, pair: false, month: true, sung: false }
 }
 
 fn cover(old: Area, new: Area) -> Area {
@@ -647,6 +659,7 @@ impl App {
             hover: false,
             keys: None,
             pressed: false,
+            grip: None,
             dragging: false,
             hauling: false,
             stocked: None,
@@ -690,7 +703,7 @@ impl App {
             taken: vec![],
             gear,
             seam,
-            ruled: 0.0,
+            ruled: (0.0, 0.0),
             geared: false,
             lit: false,
             config_watch: None,
@@ -791,8 +804,42 @@ impl App {
             let right = self.size(view).0 - self.den(view) - self.extras_right.width();
             self.extras.under(x).or_else(|| self.extras_right.under(x - right))
         };
+        // The tasks are on the card of the calendar then.
+        let kind = kind.map(|k| if k == Kind::Todo && self.joined() { Kind::Calendar } else { k });
         // The date can be there without its card.
         kind.filter(|k| *k != Kind::Calendar || self.config.calendar_card)
+    }
+
+    /// With both switched on, the to-do is on the card of the calendar.
+    fn joined(&self) -> bool {
+        self.config.todo_card && self.config.calendar_card && self.config.todo_beside && self.views.todo.is_some() && self.views.calendar.is_some()
+    }
+
+    /// Which of the two can be opened, and whether they are one.
+    fn sort_cards(&mut self) -> Result<()> {
+        let joined = self.joined();
+        self.state.set_ready(Kind::Todo, self.config.todo_card && !joined);
+        self.state.set_ready(Kind::Calendar, self.config.calendar_card);
+        if let Some(view) = &mut self.views.todo {
+            view.join(&self.ui, joined)?;
+        }
+        if let Some(view) = &mut self.views.calendar {
+            view.pick_days(&self.ui, joined)?;
+        }
+        Ok(())
+    }
+
+    /// The to-do beside the month shows the day picked there.
+    fn follow_day(&mut self) -> Result<()> {
+        if !self.joined() {
+            return Ok(());
+        }
+        let day = self.views.calendar.as_ref().and_then(Calendar::picked);
+        if let Some(view) = &mut self.views.todo {
+            view.look_at(&self.ui, day)?;
+        }
+        // A task may have been finished with on the way.
+        self.plan()
     }
 
     /// Widths of the music and AI parts of the wide bar.
@@ -877,23 +924,28 @@ impl App {
             music.lead(&self.ui)?;
         }
         let sings = kind == Kind::Music && self.views.music.as_ref().is_some_and(Music::sings);
+        // Opening is never narrower than the closed bar, so what is in the card
+        // spreads to that. A split bar is not placed this way.
+        let full = if self.split() { EXPANDED_WIDTH } else { EXPANDED_WIDTH.max(self.rested) };
+        let month = kind == Kind::Calendar && self.joined();
         let card = camera.map(|c| {
             let reach = self.reach(c.width);
             let both = self.state.sides() == (true, true);
             // A question or a piece of news has both sides to itself.
             let sung = self.state.paired && self.views.music.as_ref().is_some_and(Music::sings);
             Opened { pair: self.state.paired, sung, ..opened(reach, both) }
-        }).or((beside && sings).then(|| song(self.rested)));
+        }).or((beside && sings).then(|| song(self.rested))).or(month.then(|| agenda(full)));
         let column = |from, width| Column { from, width };
         let half = SONG_WIDTH.max(self.rested) / 2.0;
-        // Opening is never narrower than the closed bar, so what is in the card
-        // spreads to that. A split bar is not placed this way.
-        let full = if self.split() { EXPANDED_WIDTH } else { EXPANDED_WIDTH.max(self.rested) };
         let at = match card {
             Some(o) if o.pair => {
                 let middle = CANVAS.0 / 2.0;
                 let right = column(middle, o.from + o.width - middle);
                 [(Kind::Music, Some(column(o.from, middle - o.from))), (Kind::Ai, Some(right))]
+            }
+            Some(o) if o.month => {
+                let half = o.width / 2.0;
+                [(Kind::Calendar, Some(column(o.from, half))), (Kind::Todo, Some(column(o.from + half, half)))]
             }
             Some(o) if o.sung => [(kind, Some(column(o.from, half))), (kind, None)],
             _ => {
@@ -920,10 +972,21 @@ impl App {
         Some(if card.sung || card.from + x < CANVAS.0 / 2.0 { Kind::Music } else { Kind::Ai })
     }
 
+    /// Of an open card that shows two views, the one at `x`.
+    fn part(&self, x: f32) -> Option<Kind> {
+        if let Some(o) = self.opened.filter(|o| o.month) {
+            return Some(if x < o.width / 2.0 { Kind::Calendar } else { Kind::Todo });
+        }
+        self.side(x)
+    }
+
     /// Where the view of `kind` starts within the open card.
     fn inset(&self, kind: Kind) -> f32 {
-        let right = self.opened.filter(|o| o.pair && kind == Kind::Ai);
-        right.map_or(0.0, |o| CANVAS.0 / 2.0 - o.from)
+        match self.opened {
+            Some(o) if o.pair && kind == Kind::Ai => CANVAS.0 / 2.0 - o.from,
+            Some(o) if o.month && kind == Kind::Todo => o.width / 2.0,
+            _ => 0.0,
+        }
     }
 
     fn size(&mut self, view: View) -> (f32, f32) {
@@ -969,6 +1032,11 @@ impl App {
                 if own + music + ai > 0.0 { (own + music + ai, PILL) } else { IDLE }
             }
             View::Expanded(kind) => {
+                if let Some(card) = self.opened.filter(|o| o.month) {
+                    // As tall as the taller of the two.
+                    let mut tall = |kind| self.views.get(kind).map_or(0.0, |a| a.size(Form::Expanded).1);
+                    return (card.width, tall(Kind::Calendar).max(tall(Kind::Todo)));
+                }
                 let (w, h) = self.views.get(kind).map_or(IDLE, |a| a.size(Form::Expanded));
                 (self.opened.filter(|o| o.sung && !o.pair).map_or(w, |o| o.width), h)
             }
@@ -1068,6 +1136,7 @@ impl App {
                         (View::Bar { ai: true, .. }, Kind::Ai) => ai_part,
                         (_, Kind::Ai) if card.is_some_and(|o| o.sung) => Form::Hidden,
                         (_, Kind::Music | Kind::Ai) if card.is_some_and(|o| o.pair) => Form::Expanded,
+                        (_, Kind::Todo) if card.is_some_and(|o| o.month) => Form::Expanded,
                         _ => shown.filter(|s| s.0 == kind).map_or(Form::Hidden, |s| s.1),
                     };
                     a.arrange(&self.ui, form)?;
@@ -1083,13 +1152,14 @@ impl App {
             self.windows.place()?;
         }
 
-        let halves = card.is_some_and(|o| o.pair || o.sung);
+        let halves = card.is_some_and(|o| o.pair || o.sung || o.month);
         if halves {
             let tall = (size.1 - below - SEAM_GAP * 2.0).max(1.0);
-            if tall != self.ruled {
-                self.ruled = tall;
+            let seam = card.filter(|o| o.month).map_or(CANVAS.0 / 2.0, |o| o.from + o.width / 2.0);
+            if (tall, seam) != self.ruled {
+                self.ruled = (tall, seam);
                 self.seam.resize(&self.ui, (1.0, tall))?;
-                self.seam.visual.SetOffset(self.ui.v3((CANVAS.0 / 2.0 - 0.5, SEAM_GAP)))?;
+                self.seam.visual.SetOffset(self.ui.v3((seam - 0.5, SEAM_GAP)))?;
                 self.seam.redraw(&self.ui, |c| c.line((0.5, 0.0), (0.5, tall), 1.0, &c.white(0.12)?))?;
             }
         }
@@ -1626,6 +1696,8 @@ impl App {
                     view.paste(&self.ui, &text)?;
                 }
             }
+            // One added to another day has a time.
+            self.plan()?;
             // A task more makes the card taller.
             return self.refresh();
         }
@@ -2568,7 +2640,15 @@ impl App {
 
     /// Offers a pointer event to the open view.
     fn offer(&mut self, what: Pointer, x: f32, y: f32) -> Result<bool> {
-        let View::Expanded(kind) = self.state.view() else { return Ok(false) };
+        let View::Expanded(mut kind) = self.state.view() else { return Ok(false) };
+        // Of the month and the to-do, what was pressed keeps the pointer.
+        if self.opened.is_some_and(|o| o.month) {
+            if what == Pointer::Down {
+                self.grip = None;
+            }
+            kind = self.grip.or(self.part(x)).unwrap_or(kind);
+            self.grip = (what != Pointer::Up).then_some(kind);
+        }
         let from = self.inset(kind);
         let (x, y) = (x - from, y - self.below());
         let view = self.views.get(kind);
@@ -2583,6 +2663,9 @@ impl App {
         }
         if what == Pointer::Down && kind == Kind::Todo {
             self.plan()?;
+        }
+        if kind == Kind::Calendar && what != Pointer::Move {
+            self.follow_day()?;
         }
         if kind == Kind::Clips {
             self.clip_wanted();
@@ -3113,7 +3196,7 @@ impl App {
                 // With two sides, the one under the pointer scrolls.
                 let top = self.below() + if self.state.peeking() { self.windows.top() } else { 0.0 };
                 let at = self.cursor().map(|(x, y)| (x + self.area.0 - self.start_x, y - top));
-                let kind = at.and_then(|(x, _)| self.side(x)).unwrap_or(kind);
+                let kind = at.and_then(|(x, _)| self.part(x)).unwrap_or(kind);
                 let from = self.inset(kind);
                 let view = self.views.get(kind).filter(|a| at.is_none_or(|(x, y)| a.scrolls_at(x - from, y)));
                 if view.map_or(Ok(false), |a| a.scroll(&self.ui, -delta * 0.4))? {
