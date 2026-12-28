@@ -11,8 +11,10 @@ const HEAD: usize = 8 * 1024;
 const LINES: usize = 64;
 /// Most bytes of a request that is read at once.
 pub const SMALL: u64 = 16 * 1024;
-/// How long the start of a request may take in all, and how long nothing may come.
-const HURRY: Duration = Duration::from_secs(10);
+/// How long the start of a request may take in all, and then what is read at
+/// once. Whoever sends slower than that only keeps others out. And how long
+/// nothing may come.
+const HURRY: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
 const QUIET: Duration = Duration::from_secs(20);
 
 /// The start of a request.
@@ -86,6 +88,17 @@ pub struct Body<'a> {
     first: Vec<u8>,
     used: usize,
     left: u64,
+    /// When all of it has to be there, if it has to be.
+    end: Option<Instant>,
+}
+
+/// Lets the next read take no longer than until then.
+fn until(stream: &TcpStream, end: Instant) -> std::io::Result<()> {
+    let left = end.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(ErrorKind::TimedOut.into());
+    }
+    stream.set_read_timeout(Some(left))
 }
 
 impl Read for Body<'_> {
@@ -94,6 +107,9 @@ impl Read for Body<'_> {
         let Some(to) = to.get_mut(..room).filter(|t| !t.is_empty()) else { return Ok(0) };
         let first = self.first.get(self.used..).unwrap_or_default();
         let n = if first.is_empty() {
+            if let Some(end) = self.end {
+                until(self.stream, end)?;
+            }
             self.stream.read(to)?
         } else {
             let mut first = first;
@@ -107,11 +123,12 @@ impl Read for Body<'_> {
 }
 
 impl Body<'_> {
-    /// All of it, if it is small and complete.
+    /// All of it, if it is small, complete, and there in time.
     pub fn all(&mut self) -> Option<Vec<u8>> {
         if self.left > SMALL {
             return None;
         }
+        self.end = Some(Instant::now() + HURRY);
         let (mut all, long) = (vec![], self.left);
         self.read_to_end(&mut all).ok()?;
         (all.len() as u64 == long).then_some(all)
@@ -120,21 +137,20 @@ impl Body<'_> {
 
 /// Waits for a request.
 pub fn read(stream: &TcpStream) -> Option<(Head, Body<'_>)> {
-    stream.set_read_timeout(Some(HURRY)).ok()?;
     stream.set_write_timeout(Some(QUIET)).ok()?;
-    let (mut got, mut part, from) = (vec![], [0; 2048], Instant::now());
+    let (mut got, mut part, end) = (vec![], [0; 2048], Instant::now() + HURRY);
     let mut stream_in = stream;
     loop {
         match parse(&got) {
-            Ok(Some((head, end))) => {
+            Ok(Some((head, long))) => {
                 stream.set_read_timeout(Some(QUIET)).ok()?;
                 if head.waits && head.long > 0 {
                     stream_in.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").ok()?;
                 }
-                let (first, left) = (got.split_off(end), head.long);
-                return Some((head, Body { stream, first, used: 0, left }));
+                let (first, left) = (got.split_off(long), head.long);
+                return Some((head, Body { stream, first, used: 0, left, end: None }));
             }
-            Ok(None) if from.elapsed() < HURRY => {}
+            Ok(None) => until(stream, end).ok()?,
             _ => return None,
         }
         match stream_in.read(&mut part) {

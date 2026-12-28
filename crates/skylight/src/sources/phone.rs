@@ -16,11 +16,13 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 mod http;
+#[cfg(not(windows))]
+mod unix;
 #[cfg_attr(windows, path = "../windows/sources/phone.rs")]
 #[cfg_attr(target_os = "macos", path = "../mac/sources/phone.rs")]
 #[cfg_attr(target_os = "linux", path = "../linux/sources/phone.rs")]
@@ -31,6 +33,8 @@ const PORT: u16 = 47810;
 const PORTS: u16 = 10;
 /// Phones open several connections at once, but never this many.
 const GUESTS: usize = 16;
+/// And from one address, so that no other device can keep the phone out.
+const EACH: usize = 8;
 /// The most that comes in one piece, and what of it is in memory at a time.
 const PIECE: u64 = 64 << 20;
 const BUFFER: usize = 64 * 1024;
@@ -48,6 +52,10 @@ const QUICK: Duration = Duration::from_millis(4);
 const DONE: Duration = Duration::from_secs(5);
 /// Nothing came for this long: the phone sleeps, or the network is gone.
 const STILL: Duration = Duration::from_millis(2500);
+/// A file of which nothing came for so long is not waited for.
+const GIVEN_UP: Duration = Duration::from_secs(20);
+/// How long phones still hear that it is over, once it is.
+const BYE: Duration = Duration::from_millis(if cfg!(test) { 800 } else { 4000 });
 /// How much a phone sends to try how fast the connection is, and from where on it
 /// counts, as every connection starts slowly.
 const TRIAL: u64 = 4 << 20;
@@ -195,6 +203,8 @@ struct Upload {
     /// Whoever writes has the last one of these. An older connection, which may
     /// not have noticed that it is dead, has to stop.
     turn: u64,
+    /// When something of it came last.
+    last: Instant,
     file: File,
 }
 
@@ -208,8 +218,9 @@ struct Inner {
     /// When something last happened, and when the card last heard of it.
     last: Instant,
     told: Option<Instant>,
-    /// How many files came since the user last heard of it.
-    fresh: usize,
+    /// Which files came since the user last heard of it. The phone may send one
+    /// again.
+    fresh: HashSet<PathBuf>,
     pace: Pace,
     /// Bytes a second, as they came last.
     speed: Option<u64>,
@@ -223,7 +234,8 @@ struct Session {
     folder: Mutex<PathBuf>,
     tell: Box<dyn Fn(News) + Send + Sync>,
     on: AtomicBool,
-    busy: AtomicUsize,
+    /// Where those come from that are answered now.
+    busy: Mutex<Vec<IpAddr>>,
     inner: Mutex<Inner>,
 }
 
@@ -276,8 +288,8 @@ fn short(name: &str) -> String {
 
 impl Session {
     fn new(key: [u8; 16], folder: PathBuf, tell: Box<dyn Fn(News) + Send + Sync>) -> Arc<Self> {
-        let inner = Inner { guest: None, files: vec![], there: HashMap::new(), next: 0, last: Instant::now(), told: None, fresh: 0, pace: Pace::default(), speed: None, moving: None };
-        Arc::new(Self { key, folder: Mutex::new(folder), tell, on: AtomicBool::new(true), busy: AtomicUsize::new(0), inner: Mutex::new(inner) })
+        let inner = Inner { guest: None, files: vec![], there: HashMap::new(), next: 0, last: Instant::now(), told: None, fresh: HashSet::new(), pace: Pace::default(), speed: None, moving: None };
+        Arc::new(Self { key, folder: Mutex::new(folder), tell, on: AtomicBool::new(true), busy: Mutex::default(), inner: Mutex::new(inner) })
     }
 
     fn on(&self) -> bool {
@@ -304,14 +316,12 @@ impl Session {
         let mut came = None::<Instant>;
         while self.on() {
             match listener.accept() {
-                Ok((stream, _)) => {
+                Ok((stream, from)) => {
                     came = Some(Instant::now());
-                    if stream.set_nonblocking(false).is_ok() {
-                        self.welcome(stream);
-                    }
+                    self.welcome(stream, from.ip());
                 }
                 Err(_) => {
-                    let busy = self.busy.load(Ordering::Relaxed) > 0 || came.is_some_and(|c| c.elapsed() < LOOK * 2);
+                    let busy = !lock(&self.busy).is_empty() || came.is_some_and(|c| c.elapsed() < LOOK * 2);
                     std::thread::sleep(if busy { QUICK } else { LOOK });
                 }
             }
@@ -322,10 +332,19 @@ impl Session {
             self.still();
             // The page says when it is done, unless it was closed right then.
             if idle > DONE {
-                self.all();
+                self.all(GIVEN_UP);
             }
             if idle > if welcome { IDLE } else { ALONE } {
                 self.end(Stage::Over);
+            }
+        }
+        // The page asks every few seconds. Without an answer it could not tell this
+        // from a network that is gone.
+        let end = Instant::now() + BYE;
+        while Instant::now() < end {
+            match listener.accept() {
+                Ok((stream, from)) => self.welcome(stream, from.ip()),
+                Err(_) => std::thread::sleep(LOOK),
             }
         }
     }
@@ -343,11 +362,12 @@ impl Session {
         self.stage(stage);
     }
 
-    /// Tells once that all files are there, unless one is still on its way.
-    fn all(&self) {
+    /// Tells once that all files are there, unless one is still on its way. One of
+    /// which nothing came for `wait` was given up, as when the page was closed.
+    fn all(&self, wait: Duration) {
         let mut inner = lock(&self.inner);
-        if inner.fresh > 0 && inner.files.is_empty() {
-            let many = std::mem::take(&mut inner.fresh);
+        if !inner.fresh.is_empty() && inner.files.iter().all(|f| lock(f).last.elapsed() > wait) {
+            let many = std::mem::take(&mut inner.fresh).len();
             let name = inner.guest.as_ref().map(|g| g.name.clone()).unwrap_or_default();
             drop(inner);
             (self.tell)(News::All(name, many));
@@ -359,18 +379,31 @@ impl Session {
         self.on.store(false, Ordering::Relaxed);
     }
 
-    fn welcome(self: &Arc<Self>, stream: TcpStream) {
-        if self.busy.fetch_add(1, Ordering::Relaxed) >= GUESTS {
-            self.busy.fetch_sub(1, Ordering::Relaxed);
+    fn welcome(self: &Arc<Self>, stream: TcpStream, from: IpAddr) {
+        if stream.set_nonblocking(false).is_err() {
             return;
+        }
+        {
+            let mut busy = lock(&self.busy);
+            if busy.len() >= GUESTS || busy.iter().filter(|b| **b == from).count() >= EACH {
+                return;
+            }
+            busy.push(from);
         }
         let me = self.clone();
         let begun = std::thread::Builder::new().name("phone-file".into()).spawn(move || {
             me.serve(&stream);
-            me.busy.fetch_sub(1, Ordering::Relaxed);
+            me.left(from);
         });
         if begun.is_err() {
-            self.busy.fetch_sub(1, Ordering::Relaxed);
+            self.left(from);
+        }
+    }
+
+    fn left(&self, from: IpAddr) {
+        let mut busy = lock(&self.busy);
+        if let Some(at) = busy.iter().position(|b| *b == from) {
+            busy.swap_remove(at);
         }
     }
 
@@ -378,11 +411,6 @@ impl Session {
         let Some((head, mut body)) = http::read(stream) else { return };
         match (head.method.as_str(), head.path.as_str()) {
             ("GET", "/") => http::answer(stream, 200, "text/html; charset=utf-8", GUARD, page().as_bytes()),
-            // To see whether the phone can save files that come this way.
-            ("GET", "/sample") => {
-                let more = "Content-Disposition: attachment; filename=\"skylight-test.txt\"\r\n";
-                http::answer(stream, 200, "application/octet-stream", more, b"This came from Skylight.\n");
-            }
             _ => {
                 let (status, said) = self.reply(&head, &mut body);
                 http::answer(stream, status, "application/json", "", said.to_string().as_bytes());
@@ -395,6 +423,10 @@ impl Session {
         let small = if part { None } else { body.all() };
         if !part && small.is_none() {
             return no(400);
+        }
+        // So the page says that it is over.
+        if !self.on() {
+            return no(403);
         }
         let text = small.unwrap_or_default();
         let said = || serde_json::from_slice::<Value>(&text).ok().filter(Value::is_object);
@@ -412,7 +444,7 @@ impl Session {
             ("POST", "/done") => self.done(head),
             ("GET", "/have") => self.upload(head).map_or(no(404), |f| (200, json!({ "have": lock(&f).have }))),
             ("POST", "/all") => {
-                self.all();
+                self.all(STILL);
                 (200, json!({}))
             }
             ("PUT", "/part") => self.part(head, body),
@@ -536,13 +568,19 @@ impl Session {
         let folder = lock(&self.folder).clone();
         let path = folder.join(format!("{name}.{mark}.part"));
         let mut inner = lock(&self.inner);
-        if inner.there.get(&path).is_some_and(|p| p.exists()) {
+        if let Some(to) = inner.there.get(&path).filter(|p| p.exists()).cloned() {
+            // It may have been taken off the shelf since.
+            inner.fresh.insert(to.clone());
+            inner.last = Instant::now();
+            drop(inner);
+            (self.tell)(News::Arrived(to));
             return (200, json!({ "id": 0, "have": size, "there": true }));
         }
         for file in &inner.files {
             let mut file = lock(file);
             if file.path == path {
                 file.turn += 1;
+                file.last = Instant::now();
                 return (200, json!({ "id": file.id, "have": file.have }));
             }
         }
@@ -562,7 +600,7 @@ impl Session {
         }
         inner.next += 1;
         let id = inner.next;
-        inner.files.push(Arc::new(Mutex::new(Upload { id, name, size, path, have, turn: 0, file })));
+        inner.files.push(Arc::new(Mutex::new(Upload { id, name, size, path, have, turn: 0, last: Instant::now(), file })));
         inner.last = Instant::now();
         (200, json!({ "id": id, "have": have }))
     }
@@ -602,6 +640,7 @@ impl Session {
                 return no(507);
             }
             file.have += n as u64;
+            file.last = Instant::now();
             let moving = Moving { name: file.name.clone(), done: file.have, size: file.size, speed: None };
             drop(file);
             self.moved(Some(moving), n as u64);
@@ -635,7 +674,7 @@ impl Session {
         {
             let mut inner = lock(&self.inner);
             inner.there.insert(path, to.clone());
-            inner.fresh += 1;
+            inner.fresh.insert(to.clone());
         }
         self.moved(None, 0);
         (self.tell)(News::Arrived(to));
@@ -678,7 +717,6 @@ fn page() -> String {
         "folder": tr("The folder for it cannot be opened. Choose another one in the settings of Skylight"),
         "over": tr("The connection ended. Scan the code on your computer again"),
         "lost": tr("Your computer does not answer. Is the phone on the same Wi-Fi?"),
-        "sample": tr("Try to save a test file"),
         "called": tr("Name of this phone"),
         "ask": tr("What is this phone called?"),
         "why": tr("Your computer shows this name, so you know who sends. The phone remembers it"),
@@ -1127,8 +1165,59 @@ mod tests {
         let id = here.start("a", 9).1["id"].as_u64().unwrap();
         here.session.on.store(false, Ordering::Relaxed);
         std::thread::sleep(LOOK * 3);
+        // It hears that, and then nobody is there any more.
+        assert_eq!(here.ask("GET", "/state", b"").0, 403);
+        assert_eq!(here.ask("PUT", &format!("/part?id={id}&at=0"), b"abc").0, 403);
+        assert_eq!(here.hello(DEVICE), 403);
+        std::thread::sleep(BYE + LOOK * 3);
         assert!(TcpStream::connect_timeout(&here.at, Duration::from_millis(300)).is_err());
-        let _ = id;
+        assert_eq!(std::fs::metadata(here.folder.read_dir().unwrap().next().unwrap().unwrap().path()).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_file_that_was_given_up_keeps_nothing_quiet() {
+        let here = Here::new("left").enter();
+        here.start("left.txt", 1000);
+        std::thread::sleep(STILL + LOOK);
+        let id = here.start("a.txt", 0).1["id"].clone();
+        assert_eq!(here.ask("POST", &format!("/done?id={id}"), b"").0, 200);
+        assert_eq!(here.ask("POST", "/all", b"").0, 200);
+        assert_eq!(here.news.try_iter().filter(|n| matches!(n, News::All(_, 1))).count(), 1);
+    }
+
+    #[test]
+    fn a_file_that_is_sent_again_is_there_again() {
+        let here = Here::new("again").enter();
+        let id = here.start("a.txt", 0).1["id"].clone();
+        assert_eq!(here.ask("POST", &format!("/done?id={id}"), b"").0, 200);
+        let to = here.folder.join("a.txt");
+        assert_eq!(here.arrived(), std::slice::from_ref(&to));
+        assert_eq!(here.start("a.txt", 0).1["there"], true);
+        assert_eq!(here.arrived(), std::slice::from_ref(&to));
+        // It is one file, however often it came.
+        here.ask("POST", "/all", b"");
+        assert_eq!(here.news.try_iter().filter(|n| matches!(n, News::All(_, 1))).count(), 1);
+    }
+
+    #[test]
+    fn nobody_keeps_the_phone_out_by_being_slow() {
+        let here = Here::new("slow");
+        let slow = || {
+            let mut stream = TcpStream::connect(here.at).unwrap();
+            stream.write_all(b"POST /start HTTP/1.1\r\nContent-Length: 1000\r\n\r\n").unwrap();
+            stream
+        };
+        let mut all: Vec<_> = (0..GUESTS).map(|_| slow()).collect();
+        std::thread::sleep(LOOK * 3);
+        // Never more than some from one address.
+        assert_eq!(lock(&here.session.busy).len(), EACH);
+        // A little now and then does not give them more time.
+        for _ in 0..12 {
+            all.iter_mut().for_each(|s| _ = s.write_all(b"x"));
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        assert!(lock(&here.session.busy).is_empty());
+        assert_eq!(here.hello(DEVICE), 200);
     }
 
     /// To try the page in a browser, and large files. It lets anybody in who has

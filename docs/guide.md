@@ -327,6 +327,25 @@ Links have the icon of their website, which is asked for it. Turn that off with 
 settings. To have files on it that you copy with Ctrl+C, turn on **Keep files that I copy too** there. The first switch turns
 all of it off.
 
+### Files from a phone
+
+Send photos and files from a phone to the shelf over your Wi-Fi, without an app or an account.
+
+1. Turn on **Connect a phone** under **Cards**, **Shelf** in settings.
+2. Click the phone on the shelf. Windows asks an administrator once to let phones reach Skylight.
+3. Scan the code with the camera of the phone, and open the link. Both have to be on the same Wi-Fi.
+4. Both show the same four digits. Click **Allow** on the island.
+5. Choose files on the phone. Keep its page open and the screen on until they are there.
+
+A file goes on where it stopped if the connection was gone for a moment. If the page was closed, open it again and choose the same
+file once more. The files are saved in `Skylight` in your downloads, or in the folder that you choose under **Save its files to**.
+Click **Stop** on the shelf when you are done.
+
+They are not encrypted on their way, so only use it on a Wi-Fi that you trust.
+[More about privacy](../README.md#privacy)
+
+### Where it does not open
+
 It does not open under a fullscreen app, and on Windows, what you drag from a program that runs as administrator is not noticed.
 [Linux](linux.md#what-is-different) and [macOS](macos.md#what-is-different) differ in a few details.
 
