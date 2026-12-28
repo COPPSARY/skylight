@@ -2,6 +2,7 @@
 
 use super::Version;
 use crate::autostart;
+use std::ffi::OsString;
 use std::fs;
 use std::io::{Error, Read, Result};
 use std::path::{Path, PathBuf};
@@ -20,13 +21,19 @@ pub fn installed() -> bool {
 /// The user's local application folder. Never a relative path: an empty
 /// `LOCALAPPDATA` would otherwise put the setup in the current folder.
 fn local_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+    local_dir_from(std::env::var_os("LOCALAPPDATA"), std::env::var_os("USERPROFILE"))
+}
+
+/// Same folder, from the values a process was given. Tests pass those values
+/// in, so they do not change the environment other tests are reading.
+fn local_dir_from(local_app_data: Option<OsString>, user_profile: Option<OsString>) -> PathBuf {
+    if let Some(dir) = local_app_data.filter(|v| !v.is_empty()) {
         let path = PathBuf::from(dir);
         if path.is_absolute() {
             return path;
         }
     }
-    if let Some(profile) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+    if let Some(profile) = user_profile.filter(|v| !v.is_empty()) {
         let path = PathBuf::from(profile).join("AppData").join("Local");
         if path.is_absolute() {
             return path;
@@ -133,36 +140,23 @@ mod tests {
 
     #[test]
     fn the_update_folder_stays_absolute_without_local_app_data() {
-        let saved_local = std::env::var_os("LOCALAPPDATA");
-        let saved_profile = std::env::var_os("USERPROFILE");
-        unsafe {
-            std::env::set_var("LOCALAPPDATA", "");
+        let local = OsString::from(r"C:\Users\a\AppData\Local");
+        let profile = OsString::from(r"C:\Users\a");
+        let beside = PathBuf::from(r"C:\Users\a\AppData\Local");
+        let temp = std::env::temp_dir();
+        assert_eq!(local_dir_from(Some(local), Some(profile.clone())), beside);
+        for local in [None, Some(OsString::new()), Some(OsString::from("AppData\\Local"))] {
+            let dir = local_dir_from(local, Some(profile.clone()));
+            assert_eq!(dir, beside);
+            assert!(dir.is_absolute(), "{dir:?}");
         }
-        let empty = folder();
-        unsafe {
-            std::env::remove_var("LOCALAPPDATA");
-        }
-        let unset = folder();
-        unsafe {
-            std::env::remove_var("LOCALAPPDATA");
-            std::env::remove_var("USERPROFILE");
-        }
-        let nowhere = folder();
-        unsafe {
-            match saved_local {
-                Some(value) => std::env::set_var("LOCALAPPDATA", value),
-                None => std::env::remove_var("LOCALAPPDATA"),
-            }
-            match saved_profile {
-                Some(value) => std::env::set_var("USERPROFILE", value),
-                None => std::env::remove_var("USERPROFILE"),
+        for profile in [None, Some(OsString::new()), Some(OsString::from("Users\\a"))] {
+            for local in [None, Some(OsString::new()), Some(OsString::from("relative"))] {
+                let dir = local_dir_from(local, profile.clone());
+                assert_eq!(dir, temp);
+                assert!(dir.is_absolute(), "{dir:?}");
+                assert!(dir.join("Skylight-update").ends_with("Skylight-update"));
             }
         }
-        assert!(empty.is_absolute(), "{empty:?}");
-        assert!(unset.is_absolute(), "{unset:?}");
-        assert!(nowhere.is_absolute(), "{nowhere:?}");
-        assert!(empty.ends_with("Skylight-update"));
-        assert!(unset.ends_with("Skylight-update"));
-        assert!(nowhere.ends_with("Skylight-update"));
     }
 }

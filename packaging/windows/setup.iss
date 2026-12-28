@@ -167,21 +167,21 @@ begin
   if not DirExists(ExpandConstant('{localappdata}\DynamicIslet')) then
     Exit;
   if not CreateDir(Stage) then
-    RaiseException('The old Dynamic Islet install could not be removed.');
+    RaiseException('Skylight was installed, but the old Dynamic Islet copy could not be removed.');
   ExtractTemporaryFile('old-name.ps1');
   ExtractTemporaryFile('path.ps1');
   if not FileCopy(ExpandConstant('{tmp}\old-name.ps1'), Stage + '\old-name.ps1', False) or
      not FileCopy(ExpandConstant('{tmp}\path.ps1'), Stage + '\path.ps1', False) then
   begin
     ClearStage(Stage);
-    RaiseException('The old Dynamic Islet install could not be removed.');
+    RaiseException('Skylight was installed, but the old Dynamic Islet copy could not be removed.');
   end;
   Hook := ExpandConstant('{app}\skylight-hook.exe');
   if not Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + Stage + '\old-name.ps1" -Hook "' + Hook + '"',
     Stage, SW_SHOWNORMAL, ewWaitUntilTerminated, Code) or (Code <> 0) then
   begin
     ClearStage(Stage);
-    RaiseException('The old Dynamic Islet install could not be removed.');
+    RaiseException('Skylight was installed, but the old Dynamic Islet copy could not be removed.');
   end;
   ClearStage(Stage);
 end;
