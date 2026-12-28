@@ -322,11 +322,18 @@ unsafe extern "system" fn adjust_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> 
             return LRESULT(if free == Some(true) { HTCAPTION } else { HTCLIENT } as isize);
         }
         #[cfg(windows)]
-        WM_MOVE | WM_SIZE => {
+        WM_WINDOWPOSCHANGED => {
             unsafe { crate::settings::follow(h) };
-            with(|a| { a.watch_settings(); Ok(()) })
+            // It makes the two below from this.
+            return unsafe { DefWindowProcW(h, m, w, l) };
         }
+        #[cfg(windows)]
+        WM_MOVE | WM_SIZE => with(|a| { a.watch_settings(); Ok(()) }),
         WM_ACTIVATE if w.0 & 0xffff != 0 => {
+            // Others may have come between it and its shadow, as when all windows
+            // are brought back at once.
+            #[cfg(windows)]
+            unsafe { crate::settings::follow(h) };
             let _ = with(|a| { a.glance(); a.returned() });
             return unsafe { DefWindowProcW(h, m, w, l) };
         }
