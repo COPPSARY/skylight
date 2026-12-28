@@ -40,6 +40,8 @@ struct Plan {
     lines: Vec<Area>,
     long: Option<Area>,
     buttons: Vec<Area>,
+    progress: Option<Area>,
+    badge: Option<Area>,
     tall: f32,
 }
 
@@ -52,12 +54,19 @@ fn plan(card: &Card, width: f32, long: f32) -> Plan {
         (TEXT, y - tall, wide, tall)
     };
     let name = row(17.0);
+    let badge = (!card.badge.is_empty()).then(|| (TEXT + wide - 90.0, name.1, 90.0, 17.0));
     let title = row(24.0);
     let text = (!card.text.is_empty()).then(|| row(21.0));
     let lines = card.lines.iter().map(|_| row(19.0)).collect();
     let long = (!card.long.is_empty()).then(|| {
         row(5.0);
         row(long.min(READ))
+    });
+    let progress = (card.progress >= 0.0).then(|| {
+        y += 6.0;
+        let a = (TEXT, y, wide, 8.0);
+        y += 14.0;
+        a
     });
     let mut buttons = vec![];
     if !card.actions.is_empty() {
@@ -71,7 +80,7 @@ fn plan(card: &Card, width: f32, long: f32) -> Plan {
         }
         y += BUTTON;
     }
-    Plan { name, title, text, lines, long, buttons, tall: y + FOOT }
+    Plan { name, title, text, lines, long, buttons, progress, badge, tall: y + FOOT }
 }
 
 fn inside(a: Area, x: f32, y: f32) -> bool {
@@ -323,7 +332,15 @@ impl Plugins {
                     Some(logo) => parts::logo(ui, c, logo, at, 22.0)?,
                     None => tinted(c, glyph, at, 20.0, tint, 1.0)?,
                 }
-                let area = (PILL + 4.0, 0.0, COMPACT - PILL - 20.0, PILL);
+                let right = if !card.badge.is_empty() {
+                    let bw = c.text.width(&card.badge, style(12.0, 700.0, Align::Right))? + 6.0;
+                    let bx = COMPACT - 10.0 - bw;
+                    c.text.draw(c.dc, &card.badge, style(12.0, 700.0, Align::Right), (bx, 0.0, bw, PILL), &c.color(tint, 0.95)?)?;
+                    bx - 8.0
+                } else {
+                    COMPACT - 20.0
+                };
+                let area = (PILL + 4.0, 0.0, (right - (PILL + 4.0)).max(20.0), PILL);
                 c.text.draw(c.dc, &card.bar, style(14.0, 600.0, Align::Left), area, &c.white(0.95)?)
             }),
             Form::Expanded => {
@@ -368,6 +385,11 @@ impl Plugins {
                     let name = format!("{} \u{b7} {}", tr("Plugin"), card.name);
                     c.text.draw(c.dc, &name, style(12.0, 560.0, Align::Left), p.name, &c.white(0.5)?)?;
                     c.text.draw(c.dc, &card.title, style(16.0, 620.0, Align::Left), p.title, &c.white(1.0)?)?;
+                    if let Some(area) = p.badge {
+                        if !card.badge.is_empty() {
+                            c.text.draw(c.dc, &card.badge, style(12.5, 700.0, Align::Right), area, &c.color(tint, 0.95)?)?;
+                        }
+                    }
                     if let Some(area) = p.text {
                         c.text.draw(c.dc, &card.text, style(14.0, 500.0, Align::Left), area, &c.color(ink, 1.0)?)?;
                     }
@@ -378,6 +400,12 @@ impl Plugins {
                         c.text.page(c.dc, &card.long, BODY, area, self.deck.read, &c.white(0.85)?)?;
                         // Left of the dots.
                         thumb(c, area.1, area.3, self.deck.long, self.deck.read, size.0 - 6.0)?;
+                    }
+                    if let Some(area) = p.progress {
+                        c.pill((area.0, area.1, area.2, 6.0), &c.white(0.10)?);
+                        c.pill((area.0, area.1, (area.2 * card.progress).max(6.0), 6.0), &c.color(tint, 0.9)?);
+                        let pct = format!("{}%", (card.progress * 100.0).round() as i32);
+                        c.text.draw(c.dc, &pct, style(11.0, 700.0, Align::Right), (area.0 + area.2 - 40.0, area.1 - 15.0, 40.0, 14.0), &c.white(0.72)?)?;
                     }
                     // Dots down the right side tell of the others.
                     if (2..=8).contains(&all.len()) {
@@ -444,10 +472,27 @@ impl Activity for Plugins {
             Pointer::Move => false,
             Pointer::Up => match self.deck.release(self.wide_card, x, y) {
                 Some((id, action)) => {
+                    if let Some(card) = self.deck.card() {
+                        if let Some(a) = card.actions.iter().find(|a| a.id == action) {
+                            if !a.url.is_empty() {
+                                crate::launch::web(&a.url);
+                                return Ok(true);
+                            }
+                        }
+                    }
                     plugins::click(&id, &action);
                     true
                 }
-                None => false,
+                None => {
+                    // card-level URL click (when no action button was hit)
+                    if let Some(card) = self.deck.card() {
+                        if !card.url.is_empty() {
+                            crate::launch::web(&card.url);
+                            return Ok(true);
+                        }
+                    }
+                    false
+                }
             },
         })
     }
@@ -486,7 +531,7 @@ mod tests {
     use super::*;
 
     fn card(title: &str, buttons: &[&str]) -> Card {
-        let actions = buttons.iter().map(|b| Action { id: b.to_string(), label: b.to_string() }).collect();
+        let actions = buttons.iter().map(|b| Action { id: b.to_string(), label: b.to_string(), url: String::new() }).collect();
         Card { title: title.into(), actions, ..Default::default() }
     }
 

@@ -51,10 +51,12 @@ pub type Logo = Arc<(Vec<u8>, u32)>;
 pub struct Action {
     pub id: String,
     pub label: String,
+    /// If set, clicking opens this URL instead of running the command.
+    pub url: String,
 }
 
 /// What a plugin wants to show.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Card {
     pub name: String,
     pub title: String,
@@ -75,6 +77,35 @@ pub struct Card {
     pub hidden: bool,
     /// More options for its settings, by the id of the setting.
     pub options: BTreeMap<String, Vec<Choice>>,
+    /// Open when the card is clicked.
+    pub url: String,
+    /// Small value shown on the card (e.g. "72%").
+    pub badge: String,
+    /// 0.0-1.0 progress, negative means none.
+    pub progress: f32,
+}
+
+impl Default for Card {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            title: String::new(),
+            text: String::new(),
+            long: String::new(),
+            bar: String::new(),
+            lines: Vec::new(),
+            actions: Vec::new(),
+            tint: None,
+            icon: String::new(),
+            logo: None,
+            live: false,
+            hidden: false,
+            options: BTreeMap::new(),
+            url: String::new(),
+            badge: String::new(),
+            progress: -1.0,
+        }
+    }
 }
 
 /// What came of a run.
@@ -353,7 +384,8 @@ fn card(name: &str, text: &str) -> Option<Card> {
         actions: list("actions").iter().filter_map(|a| {
             let id = a["id"].as_str().filter(|id| !id.is_empty() && !id.contains('\0'))?;
             let label = a["label"].as_str().map(|l| plain(l, 24)).filter(|l| !l.is_empty());
-            Some(Action { id: id.into(), label: label.unwrap_or(plain(id, 24)) })
+            let url = a["url"].as_str().map(|u| plain(u, 500)).unwrap_or_default();
+            Some(Action { id: id.into(), label: label.unwrap_or(plain(id, 24)), url })
         }).take(ACTIONS).collect(),
         tint: v["color"].as_str().and_then(crate::theme::unhex),
         icon: get("icon", 20),
@@ -361,6 +393,9 @@ fn card(name: &str, text: &str) -> Option<Card> {
         live: v["live"] == true,
         hidden: v["hidden"] == true,
         options: v["options"].as_object().into_iter().flatten().map(|(id, all)| (id.clone(), knobs::options(all))).collect(),
+        url: get("url", 500),
+        badge: get("badge", 40),
+        progress: v["progress"].as_f64().map(|p| (p as f32).clamp(0.0, 1.0)).unwrap_or(-1.0),
     })
 }
 
@@ -421,10 +456,20 @@ fn output(plugin: &Plugin, action: Option<&str>, stop: &Stop, limit: Duration) -
     } else {
         command.env("SKYLIGHT_SETTINGS", Value::Object(knobs::values(&plugin.id, &plugin.settings)).to_string());
     }
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     sys::prepare(&mut command);
     let start = Instant::now();
     let mut child = stop.start(&mut command).map_err(|e| Trouble::Start(e.to_string()))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let input = json!({
+            "id": plugin.id,
+            "name": plugin.name,
+            "dir": plugin.folder.to_string_lossy(),
+            "action": action.unwrap_or(""),
+        });
+        use std::io::Write;
+        let _ = stdin.write_all(input.to_string().as_bytes());
+    }
     let text = Arc::new(Mutex::new(vec![]));
     let (open, closed) = channel::<()>();
     if let Some(mut pipe) = child.stdout.take() {
