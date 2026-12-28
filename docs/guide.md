@@ -305,11 +305,11 @@ go to where you need them, and drag them out again.
 |---|---|
 | Drag files, a link or a picture onto the island | Put them on the shelf |
 | Drag one out | Put it in another app. On a folder, a file is copied and a link becomes a shortcut |
-| Click some of them | Choose them, to drag or copy only those |
-| Drag **Drag all** | Take out all, or those you chose |
-| Click **Copy** | Copy them, to paste with Ctrl+V (Command+V on a Mac) |
+| Click some of them | Choose them |
+| Drag one that you chose | Take out all those you chose |
 | Click one twice | Open it. A text is copied |
 | Point at one, and click its eye | Look closer: a picture, the start of a text, what is in a folder, or where a link leads |
+| Click **Copy** in the closer look | Copy it, to paste with Ctrl+V (Command+V on a Mac) |
 | Point at one, and click its pin | Keep it when the rest is cleared |
 | Point at one, and click its cross | Take it off |
 | Click **Clear all**, twice | Take off all that are not pinned |
