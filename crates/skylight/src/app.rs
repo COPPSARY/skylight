@@ -2279,6 +2279,17 @@ impl App {
             return Ok(());
         }
         self.stop(Timer::Open);
+        // On a file of the shelf it is about that one.
+        if self.state.view() == View::Expanded(Kind::Shelf) && !self.pressed {
+            let top = self.below() + if self.state.peeking() { self.windows.top() } else { 0.0 };
+            let at = self.cursor().map(|(x, y)| (x + self.area.0 - self.start_x - self.inset(Kind::Shelf), y - top));
+            if let (Some((x, y)), Some(view)) = (at, &mut self.views.shelf) {
+                if view.look_there(&self.ui, x, y)? {
+                    self.look_away()?;
+                    return self.shelf_changed();
+                }
+            }
+        }
         if self.state.view() == View::Expanded(Kind::Menu) {
             self.state.close();
             return self.refresh();

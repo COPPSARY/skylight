@@ -1,8 +1,8 @@
 //! A closer look at one thing from the shelf, in place of all of them.
 
-use super::keys::Key;
+use super::keys::{self, Key};
 use super::parts::icon;
-use super::shelf::{draw_link, holds, Area, BUTTON, FOOT, HEAD, PAD};
+use super::shelf::{draw_link, holds, Area, BLUE, FOOT, HEAD, PAD, RED};
 use super::{key, Target};
 use crate::i18n::tr;
 use crate::render::icons;
@@ -13,13 +13,14 @@ use crate::ui::{Canvas, Ui};
 use windows::core::Result;
 
 /// Height of what is looked at, and the room around it.
-const BODY: f32 = 216.0;
+const BODY: f32 = 196.0;
 const ROOM: f32 = 10.0;
 const GAP: f32 = 10.0;
+/// Height of the buttons below it, and the room between two.
+const HIGH: f32 = 58.0;
+const APART: f32 = 8.0;
 /// Height of the whole card.
-pub const TALL: f32 = HEAD + BODY + GAP + BUTTON + FOOT;
-/// Width of the smaller buttons.
-const SIDE: f32 = 84.0;
+pub const TALL: f32 = HEAD + BODY + GAP + HIGH + FOOT;
 /// An icon is not shown larger than this.
 const ICON: f32 = 96.0;
 const WORDS: Style = style(12.5, 450.0, Align::Left);
@@ -38,6 +39,8 @@ pub enum Spot {
     Drag,
     Open,
     Copy,
+    Pin,
+    Remove,
 }
 
 pub struct Peek {
@@ -70,14 +73,12 @@ fn spots(width: f32, many: bool, opens: bool) -> Vec<(Spot, Area)> {
         all.extend([(Spot::Before, (x + 2.0, top, 36.0, 36.0)), (Spot::Next, (x + w - 38.0, top, 36.0, 36.0))]);
     }
     let low = y + h + GAP;
-    let mut right = x + w;
-    for spot in [Spot::Copy, Spot::Open] {
-        if spot == Spot::Copy || opens {
-            all.push((spot, (right - SIDE, low, SIDE, BUTTON)));
-            right -= SIDE + 8.0;
-        }
-    }
-    all.extend([(Spot::Drag, (x, low, right - x, BUTTON)), (Spot::Body, (x, y, w, h))]);
+    // What takes it off is at the end, away from what is used most.
+    let row = [Spot::Drag, Spot::Open, Spot::Copy, Spot::Pin, Spot::Remove].into_iter().filter(|s| opens || *s != Spot::Open);
+    let n = if opens { 5.0 } else { 4.0 };
+    let wide = (w - APART * (n - 1.0)) / n;
+    all.extend(row.enumerate().map(|(i, spot)| (spot, (x + (wide + APART) * i as f32, low, wide, HIGH))));
+    all.push((Spot::Body, (x, y, w, h)));
     all
 }
 
@@ -137,15 +138,24 @@ impl Peek {
                 Spot::Back | Spot::Body => return None,
                 Spot::Before => (Some(&icons::BACK), ""),
                 Spot::Next => (Some(&icons::MORE), ""),
-                Spot::Drag => (None, tr("Drag it out")),
-                Spot::Open => (None, tr("Open")),
-                Spot::Copy => (None, if self.copied { tr("Copied") } else { tr("Copy") }),
+                Spot::Drag => (Some(&icons::POINTER), tr("Drag")),
+                Spot::Open => (Some(&icons::GO), tr("Open")),
+                Spot::Copy if self.copied => (Some(&icons::CHECK), tr("Copied")),
+                Spot::Copy => (Some(&icons::COPY), tr("Copy")),
+                Spot::Pin if item.pinned => (Some(&icons::PIN), tr("Pinned")),
+                Spot::Pin => (Some(&icons::PIN_LINE), tr("Pin")),
+                Spot::Remove => (Some(&icons::TRASH), tr("Remove")),
             };
             // Smaller than the room to press them.
-            let less = if icon.is_some() { 4.0 } else { 0.0 };
+            let less = if said.is_empty() { 4.0 } else { 0.0 };
             let area = (area.0 + less, area.1 + less, area.2 - less * 2.0, area.3 - less * 2.0);
             let alpha = if spot == Spot::Drag && item.missing { 0.35 } else { 1.0 };
-            Some(Key { icon, first: spot == Spot::Drag, alpha, ..Key::word(key((spot, self.id)), area, said) })
+            let tint = match spot {
+                Spot::Remove => Some(RED),
+                Spot::Pin if item.pinned => Some(BLUE),
+                _ => None,
+            };
+            Some(Key { icon, tint, first: spot == Spot::Drag, alpha, ..Key::word(key((spot, self.id)), area, said) })
         };
         spots(width, many, opens(&item.what)).into_iter().filter_map(make).collect()
     }
@@ -154,7 +164,8 @@ impl Peek {
     pub fn target(&self, item: &Item, width: f32, many: bool, x: f32, y: f32) -> Option<Target> {
         let (spot, area) = self.at(width, many, &item.what, x, y).filter(|s| s.0 != Spot::Body)?;
         let area = self.keys(item, width, many).iter().find(|k| k.id == key((spot, self.id))).map_or(area, |k| k.area);
-        Some(Target { own: spot == Spot::Drag, ..Target::new(area, (spot, self.id)) })
+        let round = if area.3 == HIGH { keys::ROUND } else { f32::MAX };
+        Some(Target { round, own: spot == Spot::Drag, ..Target::new(area, (spot, self.id)) })
     }
 
     fn draw_body(&self, ui: &Ui, c: &Canvas, item: &Item, (x, y, w, h): Area) -> Result<()> {
@@ -209,7 +220,7 @@ mod tests {
         assert!(TALL < crate::window::CANVAS.1 - 40.0);
         for (many, opens) in [(true, true), (false, true), (true, false)] {
             let all = spots(W, many, opens);
-            assert_eq!(all.len(), 4 + usize::from(many) * 2 + usize::from(opens));
+            assert_eq!(all.len(), 6 + usize::from(many) * 2 + usize::from(opens));
             for (i, (spot, a)) in all.iter().enumerate() {
                 assert!(a.0 >= 0.0 && a.0 + a.2 <= W && a.1 + a.3 <= TALL, "{spot:?}");
                 for (other, b) in &all[i + 1..] {

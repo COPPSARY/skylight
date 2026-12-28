@@ -70,7 +70,7 @@ impl App {
     }
 
     /// The card may be taller or shorter now, and the bar has another number.
-    fn shelf_changed(&mut self) -> Result<()> {
+    pub(super) fn shelf_changed(&mut self) -> Result<()> {
         self.follow_shelf();
         self.shown = None;
         self.refresh()

@@ -1,12 +1,12 @@
 //! Files, links and texts put down for a moment. Dropped here, they can be
 //! dragged out again one by one or together, copied, pinned or taken off.
 
+use super::closer::{self, Closer};
 use super::keys::{self, Key, Keys};
 use super::parts::{color, icon, tinted, title, title_style};
 use super::peek::{self, Peek, Spot};
 use super::phone::{self, Panel, Press};
 use super::roll::Roll;
-use super::tools::{self, Tool, Tools};
 use super::touch::Bead;
 use super::{key, left, Activity, Column, Form, Pointer, Target, EXPANDED_WIDTH as W, PILL};
 use crate::i18n::{fill, tr};
@@ -69,7 +69,7 @@ const TILE_ROUND: f32 = 14.0;
 const LETTERS: std::ops::RangeInclusive<usize> = 8..=20;
 /// Of a pin, as on the clipboard card.
 pub const BLUE: (f32, f32, f32) = (0.39, 0.7, 1.0);
-const RED: (f32, f32, f32) = (1.0, 0.27, 0.23);
+pub const RED: (f32, f32, f32) = (1.0, 0.27, 0.23);
 pub const WHITE: (f32, f32, f32) = (1.0, 1.0, 1.0);
 pub type Area = (f32, f32, f32, f32);
 
@@ -97,8 +97,8 @@ enum Haul {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum On {
     Tile(u64),
-    /// One of the small buttons on it.
-    Tool(u64, Tool),
+    /// The button on it.
+    Closer(u64),
     /// The one that is looked at.
     Peek,
 }
@@ -110,12 +110,14 @@ pub struct Shelf {
     haul: Haul,
     /// Holds the tiles, each of which moves on its own, and scrolls them.
     roll: Roll,
-    /// The small buttons on the tile below the pointer.
-    tools: Tools,
+    /// The button on the tile below the pointer.
+    closer: Closer,
     /// The buttons of what is shown in place of the tiles, and the one that
     /// connects a phone, with its width in the heading.
     keys: Keys,
     dialed: f32,
+    /// Width of the one that puts back what was taken off, or 0.
+    undo: f32,
     /// Where the card starts on the canvas.
     at: f32,
     form: Form,
@@ -364,7 +366,7 @@ impl Shelf {
         let (zone, lit) = (Part::new(ui, &on)?, Part::new(ui, &on)?);
         let mut roll = Roll::new(ui, &on)?;
         roll.lay(ui, (0.0, HEAD, W, VIEW), 0.0, 0.0)?;
-        let tools = Tools::new(ui, &card.visual.cast()?)?;
+        let closer = Closer::new(ui, &card.visual.cast()?)?;
         let (head, intro) = (Part::new(ui, &on)?, Part::new(ui, &on)?);
         let me = Self {
             wide: W,
@@ -372,9 +374,10 @@ impl Shelf {
             chosen: vec![],
             haul: Haul::None,
             roll,
-            tools,
+            closer,
             keys: Keys::default(),
             dialed: 0.0,
+            undo: 0.0,
             at: left(W),
             form: Form::Hidden,
             eraser: Eraser::new(ui, &card.visual.cast()?)?,
@@ -403,7 +406,7 @@ impl Shelf {
             phone: Panel::default(),
             phones: false,
         };
-        me.tools.bead.based(me.at);
+        me.closer.bead.based(me.at);
         me.card.visual.SetOffset(ui.v3((left(W), 0.0)))?;
         me.pill.visual.SetOffset(ui.v3((left(COMPACT), 0.0)))?;
         for layer in [&me.card, &me.pill] {
@@ -419,7 +422,7 @@ impl Shelf {
 
     /// Height of the open card.
     fn high(&self) -> f32 {
-        let all = if self.items().is_empty() && self.phones { EMPTY_TOO } else { tall(self.items().len()) };
+        let all = if self.items().is_empty() && (self.phones || self.list.off() > 0) { EMPTY_TOO } else { tall(self.items().len()) };
         match self.haul {
             _ if self.peek.is_some() => peek::TALL,
             Haul::None if self.phone.shown => phone::TALL,
@@ -446,6 +449,10 @@ impl Shelf {
     /// News of the phone. True if the user has to see it.
     pub fn phoned(&mut self, ui: &Ui, stage: Stage) -> Result<bool> {
         let knocks = self.phone.set(stage);
+        // Opened again, there is what came.
+        if self.form != Form::Expanded && self.phone.joined() && self.phone.progress().is_none() && !self.items().is_empty() {
+            self.phone.shown = false;
+        }
         if knocks {
             self.peek = None;
         }
@@ -457,6 +464,28 @@ impl Shelf {
         &self.phone
     }
 
+    /// The button that puts back what was taken off, in the same places.
+    fn back(&self) -> Option<Key> {
+        if self.list.off() == 0 || !self.plain() {
+            return None;
+        }
+        let area = if self.items().is_empty() {
+            let (x, wide) = self.halves(0);
+            (x, EMPTY - 6.0, wide, BUTTON)
+        } else {
+            (self.end() - self.undo, CLEAR.0, self.undo, CLEAR.1)
+        };
+        Some(Key { icon: Some(&icons::UNDO), ..Key::word(key("undo"), area, tr("Undo")) })
+    }
+
+    /// Where a large button of an empty shelf starts, and how wide it is.
+    fn halves(&self, at: usize) -> (f32, f32) {
+        let all = self.wide - PAD * 2.0;
+        let both = self.phones && self.list.off() > 0;
+        let wide = if both { (all - BESIDE) / 2.0 } else { all };
+        (PAD + if both { (wide + BESIDE) * at as f32 } else { 0.0 }, wide)
+    }
+
     /// The button that connects a phone: in the heading, or large on an empty shelf.
     fn dial(&self) -> Option<Key> {
         if !self.phones || !self.plain() {
@@ -465,7 +494,8 @@ impl Shelf {
         let (says, tint) = (self.phone.says(), self.phone.runs().then_some(BLUE));
         let made = if self.items().is_empty() {
             let says = if self.phone.joined() { says } else { tr("Connect a phone").into() };
-            Key { said: says, ..Key::word(key(Press::Start), (PAD, EMPTY - 6.0, self.wide - PAD * 2.0, BUTTON), "") }
+            let (x, wide) = self.halves(1);
+            Key { said: says, ..Key::word(key(Press::Start), (x, EMPTY - 6.0, wide, BUTTON), "") }
         } else {
             Key { said: says, ..Key::word(key(Press::Start), (self.wide - PAD - self.dialed, CLEAR.0, self.dialed, CLEAR.1), "") }
         };
@@ -526,6 +556,17 @@ impl Shelf {
             Spot::Before | Spot::Next => {
                 let to = (at + if spot == Spot::Next { 1 } else { n - 1 }) % n;
                 self.look_at(ui, self.items()[to].id)?;
+            }
+            Spot::Pin => {
+                let id = item.id;
+                self.change(ui, |list| list.pin(id))?;
+            }
+            Spot::Remove => {
+                let id = item.id;
+                self.change(ui, |list| list.take_off(|i| i.id == id))?;
+                if ui.motion {
+                    self.card.pulse(ui)?;
+                }
             }
             Spot::Body | Spot::Drag => self.held = Some((On::Peek, (x, y))),
             Spot::Open => self.want = there.then_some(Want::Open(what)),
@@ -632,22 +673,30 @@ impl Shelf {
         ((top / TILE).max(0.0) as usize * COLS).min(n)..((end / TILE).ceil() as usize * COLS).min(n)
     }
 
-    /// The small button of a tile at this place.
-    fn tool(&self, x: f32, y: f32) -> Option<(u64, Tool, Area)> {
+    /// The button on a tile at this place.
+    fn closer(&self, x: f32, y: f32) -> Option<(u64, Area)> {
         let (id, area) = self.at(x, y)?;
-        tools::areas(middle(area)).into_iter().find(|(_, a)| holds(*a, x, y)).map(|(tool, a)| (id, tool, a))
+        Some((id, closer::area(middle(area)))).filter(|(_, a)| holds(*a, x, y))
     }
 
-    /// Puts the small buttons on the tile below the pointer, or nowhere.
-    fn lay_tools(&mut self, ui: &Ui) -> Result<()> {
+    /// Looks closer at the one at this place, if there is one.
+    pub fn look_there(&mut self, ui: &Ui, x: f32, y: f32) -> Result<bool> {
+        let Some((id, _)) = self.at(x, y).filter(|_| self.form == Form::Expanded) else { return Ok(false) };
+        self.held = None;
+        self.look_at(ui, id)?;
+        Ok(true)
+    }
+
+    /// Puts the button on the tile below the pointer, or nowhere.
+    fn lay_closer(&mut self, ui: &Ui) -> Result<()> {
         let down = self.roll.goal();
         let on = self.under.filter(|_| self.plain()).and_then(|id| {
             let at = self.items().iter().position(|i| i.id == id)?;
             let (item, (x, y)) = (&self.items()[at], middle(tile(at, self.wide)));
-            Some((id, (x, y - down), item.pinned, item.thumb.is_some()))
+            Some((id, (x, y - down), item.thumb.is_some()))
         });
-        self.tools.show(ui, on)?;
-        // It stays lit while the pointer is on one of them, which has a light of its own.
+        self.closer.show(ui, on)?;
+        // It stays lit while the pointer is on that, which has a light of its own.
         let area = on.and_then(|(id, ..)| self.items().iter().position(|i| i.id == id)).map(|at| {
             let (x, y, w, h) = plate(tile(at, self.wide), down);
             ((self.at + x, y, w, h), TILE_ROUND)
@@ -686,7 +735,10 @@ impl Shelf {
     fn draw_card(&mut self, ui: &Ui) -> Result<()> {
         let (n, width) = (self.items().len(), self.wide);
         self.dialed = if self.phones { keys::wide(ui, &self.phone.says(), CLEAR.1)? } else { 0.0 };
-        let clears = self.plain() && self.items().iter().any(|i| !i.pinned);
+        let undoes = self.plain() && self.list.off() > 0;
+        self.undo = if undoes { keys::wide(ui, tr("Undo"), CLEAR.1)? } else { 0.0 };
+        // One of the two is in the same place.
+        let clears = self.plain() && !undoes && self.items().iter().any(|i| !i.pinned);
         self.clear = self.eraser.set(ui, self.end(), clears, self.sure)?;
         let named = ui.text.width(tr("Shelf"), title_style())?;
         self.card.resize(ui, (width, self.high()))?;
@@ -702,13 +754,13 @@ impl Shelf {
         let keys = match self.peek.as_ref().and_then(|p| Some((p, self.list.get(p.id)?))) {
             Some((peek, item)) => peek.keys(item, width, n > 1),
             None if self.haul == Haul::None && self.phone.shown => self.phone.keys(width),
-            None => self.dial().into_iter().collect(),
+            None => self.dial().into_iter().chain(self.back()).collect(),
         };
         self.keys.lay(ui, &self.card.visual.cast()?, self.at, &keys)?;
         // While something falls into its place it is seen above the list as well.
         let loose = if self.landing.is_some() { HEAD } else { 0.0 };
         self.roll.lay(ui, (0.0, HEAD, width, VIEW), long(n), loose)?;
-        self.lay_tools(ui)?;
+        self.lay_closer(ui)?;
         self.lay_parts(ui, named)?;
         self.lay_tiles(ui)?;
         self.still = false;
@@ -904,12 +956,16 @@ impl Shelf {
             self.connect(ui)?;
             return Ok(true);
         }
+        if self.back().is_some_and(|k| holds(k.area, x, y)) {
+            self.change(ui, List::put_back)?;
+            return Ok(true);
+        }
         let sure = std::mem::take(&mut self.sure);
         let clear = (self.end() - self.clear, CLEAR.0, self.clear, CLEAR.1);
         if self.clear > 0.0 && holds(clear, x, y) {
             // The first press only asks.
             if sure {
-                self.change(ui, |list| list.remove(|i| !i.pinned))?;
+                self.change(ui, |list| list.take_off(|i| !i.pinned))?;
             } else {
                 self.sure = true;
                 self.draw(ui)?;
@@ -928,22 +984,10 @@ impl Shelf {
             }
             return Ok(some);
         };
-        // Also from one of its buttons it can be dragged.
-        let on = self.tool(x, y).map_or(On::Tile(id), |(id, tool, _)| On::Tool(id, tool));
+        // Also from the button it can be dragged.
+        let on = if self.closer(x, y).is_some() { On::Closer(id) } else { On::Tile(id) };
         self.held = Some((on, (x, y)));
         Ok(true)
-    }
-
-    fn use_tool(&mut self, ui: &Ui, id: u64, tool: Tool) -> Result<()> {
-        self.tapped = None;
-        match tool {
-            Tool::Pin => self.change(ui, |list| list.pin(id)),
-            Tool::Look => self.look_at(ui, id),
-            Tool::Off => {
-                self.under = None;
-                self.change(ui, |list| list.remove(|i| i.id == id))
-            }
-        }
     }
 
     /// This one alone, unless it is gone.
@@ -955,8 +999,8 @@ impl Shelf {
     fn drag(&mut self, on: On) {
         let some = match on {
             // One that is not chosen goes alone.
-            On::Tile(id) | On::Tool(id, _) if !self.chosen.contains(&id) => self.one(id),
-            On::Tile(_) | On::Tool(..) => self.picked(),
+            On::Tile(id) | On::Closer(id) if !self.chosen.contains(&id) => self.one(id),
+            On::Tile(_) | On::Closer(_) => self.picked(),
             On::Peek => self.peek.as_ref().map(|p| self.one(p.id)).unwrap_or_default(),
         };
         self.tapped = None;
@@ -1079,7 +1123,7 @@ impl Activity for Shelf {
         // The ink may be another one.
         self.eraser.written = Default::default();
         self.keys.repaint();
-        self.tools.repaint();
+        self.closer.repaint();
         self.roll.repaint();
         self.tiles.iter_mut().for_each(|t| t.face = None);
         self.draw(ui)
@@ -1097,6 +1141,7 @@ impl Activity for Shelf {
             // Opened again, it starts anew.
             self.chosen.clear();
             self.peek = None;
+            self.list.forget();
             (self.held, self.under, self.tapped, self.copied, self.sure) = (None, None, None, false, false);
             self.roll.jump(ui, 0.0)?;
         }
@@ -1111,7 +1156,7 @@ impl Activity for Shelf {
             return Ok(());
         }
         (self.wide, self.at) = (col.width, col.from);
-        self.tools.bead.based(col.from);
+        self.closer.bead.based(col.from);
         self.card.resize(ui, (col.width, self.high()))?;
         if let Some(peek) = &mut self.peek {
             peek.measure(ui, col.width)?;
@@ -1145,8 +1190,11 @@ impl Activity for Shelf {
         if self.clear > 0.0 && holds(clear, x, y) {
             return Some(Target::new(clear, ("clear", self.sure)));
         }
-        if let Some((id, tool, area)) = self.tool(x, y) {
-            return Some(Target { own: true, ..Target::new(area, (id, tool)) });
+        if let Some(back) = self.back().filter(|k| holds(k.area, x, y)) {
+            return Some(Target { key: back.id, ..Target::new(back.area, ()) });
+        }
+        if let Some((id, area)) = self.closer(x, y) {
+            return Some(Target { own: true, ..Target::new(area, (id, "closer")) });
         }
         let (id, area) = self.at(x, y)?;
         Some(Target { round: TILE_ROUND, own: true, ..Target::new(plate(area, 0.0), id) })
@@ -1157,8 +1205,8 @@ impl Activity for Shelf {
     }
 
     fn bead_for(&self, target: &Target) -> Option<&Bead> {
-        let tool = self.items().iter().any(|i| [Tool::Pin, Tool::Look, Tool::Off].iter().any(|t| key((i.id, t)) == target.key));
-        if tool { Some(&self.tools.bead) } else { self.keys.get(target.key).or(Some(&self.bead)) }
+        let closer = self.items().iter().any(|i| key((i.id, "closer")) == target.key);
+        if closer { Some(&self.closer.bead) } else { self.keys.get(target.key).or(Some(&self.bead)) }
     }
 
     fn pointer(&mut self, ui: &Ui, what: Pointer, x: f32, y: f32) -> Result<bool> {
@@ -1173,16 +1221,16 @@ impl Activity for Shelf {
                     return Ok(true);
                 }
                 self.under = self.at(x, y).map(|t| t.0);
-                self.lay_tools(ui)?;
+                self.lay_closer(ui)?;
                 Ok(false)
             }
             Pointer::Up => {
                 let Some((on, _)) = self.held.take() else { return Ok(false) };
                 match on {
                     On::Tile(id) => self.tap(ui, id)?,
-                    // Not when it was let go on another one.
-                    On::Tool(id, tool) if self.tool(x, y).is_some_and(|t| (t.0, t.1) == (id, tool)) => self.use_tool(ui, id, tool)?,
-                    On::Tool(..) | On::Peek => {}
+                    // Not when it was let go beside it.
+                    On::Closer(id) if self.closer(x, y).is_some_and(|c| c.0 == id) => self.look_at(ui, id)?,
+                    On::Closer(_) | On::Peek => {}
                 }
                 Ok(true)
             }
@@ -1205,7 +1253,7 @@ impl Activity for Shelf {
         }
         // Another one is below the pointer once it rests.
         (self.under, self.held) = (None, None);
-        self.lay_tools(ui)?;
+        self.lay_closer(ui)?;
         self.rolls = true;
         let done = self.lay_tiles(ui);
         self.rolls = false;
@@ -1236,11 +1284,9 @@ mod tests {
             let last = tile(COLS * ROWS - 1, width);
             assert!(last.0 + last.2 <= width - PAD + 0.1);
             assert!(last.1 + last.3 <= tall(COLS * ROWS));
-            // The small buttons stay on their tile.
-            let area = tile(0, width);
-            for (_, a) in tools::areas(middle(area)) {
-                assert!(a.0 >= area.0 && a.0 + a.2 <= area.0 + area.2 && a.1 >= area.1 && a.1 + a.3 <= area.1 + area.3);
-            }
+            // The button stays on its tile, with room to press beside it.
+            let (area, a) = (tile(0, width), closer::area(middle(tile(0, width))));
+            assert!(a.0 >= area.0 + 12.0 && a.0 + a.2 <= area.0 + area.2 - 12.0 && a.1 >= area.1 && a.1 + a.3 <= area.1 + area.3 - 12.0);
         }
     }
 
@@ -1285,12 +1331,6 @@ mod tests {
         (x + w / 2.0, y + 75.0)
     }
 
-    /// The middle of a small button on it.
-    #[cfg(target_os = "linux")]
-    fn tool(at: usize, which: Tool) -> (f32, f32) {
-        let (x, y, w, h) = tools::areas(middle(tile(at, W))).into_iter().find(|t| t.0 == which).unwrap().1;
-        (x + w / 2.0, y + h / 2.0)
-    }
 
     #[cfg(target_os = "linux")]
     #[test]
@@ -1345,7 +1385,7 @@ mod tests {
     #[test]
     fn a_closer_look_leads_to_the_others_and_back() {
         let (ui, _main, mut card) = open(&["a", "b"]);
-        let eye = tool(0, Tool::Look);
+        let eye = middle(tile(0, W));
         press(&mut card, &ui, eye, eye);
         assert_eq!((card.high(), card.take()), (peek::TALL, None));
         let id = card.peek.as_ref().unwrap().id;
@@ -1393,16 +1433,19 @@ mod tests {
     #[test]
     fn clearing_takes_two_presses_and_leaves_what_is_pinned() {
         let (ui, _main, mut card) = open(&["a", "b", "c"]);
-        let (pin, off) = (tool(1, Tool::Pin), tool(2, Tool::Off));
-        press(&mut card, &ui, pin, pin);
-        // Let go on another one, nothing happens.
-        press(&mut card, &ui, off, (off.0 - 5.0, off.1 + 20.0));
-        assert_eq!(card.items().len(), 3);
-        press(&mut card, &ui, off, off);
-        assert_eq!(card.items().len(), 2);
-        // Dragged from one, the file goes.
-        press(&mut card, &ui, pin, (300.0, 390.0));
+        let closer = middle(tile(1, W));
+        // Let go beside it, nothing happens, and dragged from it the file goes.
+        press(&mut card, &ui, closer, (closer.0 - 5.0, closer.1 + 20.0));
+        assert!(card.peek.is_none());
+        press(&mut card, &ui, closer, (300.0, 390.0));
         assert_eq!(card.take(), Some(Want::Drag(vec![path("b")])));
+        // Taken off by mistake, it comes back.
+        let ids: Vec<u64> = card.items().iter().map(|i| i.id).collect();
+        card.change(&ui, |list| list.take_off(|i| i.id == ids[2])).unwrap();
+        let undo = card.back().unwrap().area;
+        press(&mut card, &ui, (undo.0 + 9.0, undo.1 + 9.0), (undo.0 + 9.0, undo.1 + 9.0));
+        assert_eq!((card.items().len(), card.back().is_none()), (3, true));
+        card.change(&ui, |list| { list.pin(ids[1]); list.remove(|i| i.id == ids[2]) }).unwrap();
         let clear = (W - PAD - 10.0, CLEAR.0 + 8.0);
         press(&mut card, &ui, clear, clear);
         assert_eq!(card.items().len(), 2);

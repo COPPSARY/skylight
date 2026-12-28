@@ -308,11 +308,12 @@ go to where you need them, and drag them out again.
 | Click some of them | Choose them |
 | Drag one that you chose | Take out all those you chose |
 | Click one twice | Open it. A text is copied |
-| Point at one, and click its eye | Look closer: a picture, the start of a text, what is in a folder, or where a link leads |
-| Click **Copy** in the closer look | Copy it, to paste with Ctrl+V (Command+V on a Mac) |
-| Point at one, and click its pin | Keep it when the rest is cleared |
-| Point at one, and click its cross | Take it off |
+| Right-click one, or click its eye | See it large: a picture, the start of a text, what is in a folder, or where a link leads |
+| Click **Copy** there | Copy it, to paste with Ctrl+V (Command+V on a Mac) |
+| Click **Pin** there | Keep it when the rest is cleared |
+| Click **Remove** there | Take it off |
 | Click **Clear all**, twice | Take off all that are not pinned |
+| Click **Undo** | Put back what you took off last, until the card closes |
 
 A text that you selected goes on it too, once the island is there to drop it on. It does not open for one by itself.
 

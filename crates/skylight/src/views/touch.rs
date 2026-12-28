@@ -163,6 +163,11 @@ impl Bead {
         put.Children()?.Remove(&self.root)
     }
 
+    /// How round it is at most.
+    pub fn rounded(&self, round: f32) {
+        self.round.set(round);
+    }
+
     /// Where its parent starts on the canvas.
     pub fn based(&self, from: f32) {
         self.from.set(from);

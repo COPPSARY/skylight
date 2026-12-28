@@ -84,7 +84,9 @@ a { display: block; text-align: center; color: var(--soft); font-size: 15px; mar
 <script>
 "use strict";
 const WORDS = {/*words*/};
-const PIECE = 8 * 1024 * 1024;
+const PIECE = 32 * 1024 * 1024;
+// How often the computer is asked how much of a piece is there.
+const LOOK = 400;
 const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(go => setTimeout(go, ms));
 
@@ -165,24 +167,53 @@ async function ask(key, method, target, body = "") {
   return check(answer.status, await answer.json().catch(() => ({})));
 }
 
+// How much of a file is there, or 0 if it cannot be told now.
+const there = (key, id) => ask(key, "GET", `/have?id=${id}`).then(said => said.have || 0, () => 0);
+
 // With this one the browser tells how far it is, which `fetch` does not.
-function put(key, target, piece, moved) {
+// Safari on a phone may not notice the answer to a large piece for a long time, though
+// all of it arrived. So the computer is asked as well, and whoever knows first counts.
+function put(key, id, from, piece, moved) {
+  const target = `/part?id=${id}&at=${from}`;
   return new Promise((good, bad) => {
     const ask = new XMLHttpRequest();
     ask.open("PUT", target);
     ask.setRequestHeader("X-Skylight", signed(key, "PUT", target, piece.size, "-"));
     ask.setRequestHeader("Content-Type", "application/octet-stream");
     // Nothing moved for a while: the connection is dead, though nobody said so.
-    let quiet;
+    let quiet, over = false;
     const alive = () => { clearTimeout(quiet); quiet = setTimeout(() => ask.abort(), 20000); };
-    ask.upload.onprogress = e => { alive(); moved(e.loaded); };
+    // What the browser took is not there yet, so only the computer is believed.
+    ask.upload.onprogress = alive;
     ask.onloadend = () => {
       clearTimeout(quiet);
+      if (over) return;
+      over = true;
       try { good(check(ask.status, JSON.parse(ask.responseText || "{}"))); } catch (e) { bad(e); }
     };
     alive();
     ask.send(piece);
+    (async () => {
+      for (let had = from; !over; ) {
+        await sleep(LOOK);
+        const have = over ? 0 : await there(key, id);
+        if (over) return;
+        if (have > had) { had = have; alive(); moved(have - from); }
+        if (have < from + piece.size) continue;
+        over = true;
+        clearTimeout(quiet);
+        ask.abort();
+        good({ have });
+      }
+    })();
   });
+}
+
+// Something that is not kept, so that the computer can tell how fast the connection is.
+function trial() {
+  const piece = new Uint8Array(4 << 20);
+  const headers = { "X-Skylight": signed(key, "PUT", "/speed", piece.length, "-") };
+  fetch("/speed", { method: "PUT", body: piece, headers }).catch(() => {});
 }
 
 function show(which) {
@@ -195,12 +226,7 @@ function end(text) {
   show("end");
 }
 
-const size = n => {
-  const units = ["B", "KB", "MB", "GB"];
-  let i = 0;
-  while (n >= 1000 && i < 3) { n /= 1000; i++; }
-  return (i && n < 100 ? n.toFixed(1) : Math.round(n)) + " " + units[i];
-};
+const bits = speed => (speed * 8 / 1e6).toFixed(speed < 1.25e6 ? 1 : 0) + " Mbps";
 
 // The files, one after another.
 const queue = [];
@@ -218,11 +244,19 @@ function row(file) {
   line.append(name, bar, said);
   $("list").prepend(line);
   const say = (kind, text) => { line.className = item.kind = kind; said.textContent = text; };
+  // The speed over the last two seconds or so, from what the computer has.
+  let seen = [];
   const at = n => {
+    const now = performance.now();
+    if (seen.length && n < seen[seen.length - 1][1]) seen = [];
+    seen.push([now, n]);
+    while (seen.length > 2 && now - seen[0][0] > 2000) seen.shift();
+    const time = (now - seen[0][0]) / 1000, speed = time > 0.3 ? (n - seen[0][1]) / time : 0;
     fill.style.width = (file.size ? n / file.size * 100 : 100) + "%";
-    say("", `${size(n)} / ${size(file.size)}`);
+    say("", speed ? bits(speed) : said.textContent);
   };
-  const item = { file, say, at, stuck: false };
+  const good = () => say("done", WORDS.done);
+  const item = { file, say, at, good, stuck: false };
   return item;
 }
 
@@ -236,15 +270,15 @@ async function send(item) {
       const about = JSON.stringify({ name: file.name, size: file.size, date: file.lastModified });
       let { id, have, there } = await ask(key, "POST", "/start", about);
       // It came, but this page did not hear of it.
-      if (there) return item.say("done", WORDS.done);
+      if (there) return item.good();
       while (have < file.size) {
         if (have > best) { best = have; tries = 0; }
         item.at(have);
         const from = have;
-        ({ have } = await put(key, `/part?id=${id}&at=${from}`, file.slice(from, from + PIECE), n => item.at(Math.min(from + n, file.size))));
+        ({ have } = await put(key, id, from, file.slice(from, from + PIECE), n => item.at(Math.min(from + n, file.size))));
       }
       await ask(key, "POST", `/done?id=${id}`);
-      return item.say("done", WORDS.done);
+      return item.good();
     } catch (e) {
       if (e instanceof Over) throw e;
       if (e instanceof Full) return item.say("bad", WORDS.full);
@@ -267,7 +301,7 @@ async function send(item) {
 let here = 0;
 
 function sum() {
-  const missing = queue.some(q => q.begun && !q.good);
+  const missing = queue.some(q => q.begun && !q.there);
   $("sum").className = missing ? "card bad" : "card";
   $("sum").textContent = missing ? WORDS.some : here === 1 ? WORDS.one : WORDS.all.replace("{}", here);
   $("sum").hidden = false;
@@ -283,8 +317,8 @@ async function work() {
     for (let item; (item = queue.find(q => !q.begun)); ) {
       item.begun = true;
       await send(item);
-      item.good = item.kind === "done";
-      if (item.good) here++;
+      item.there = item.kind === "done";
+      if (item.there) here++;
     }
     await ask(key, "POST", "/all").catch(e => { if (e instanceof Over) throw e; });
     sum();
@@ -365,7 +399,7 @@ async function main() {
   if (!name && back !== code) name = await first();
   try { sessionStorage.setItem("in", code); } catch {}
 
-  let known = false, lost = 0;
+  let known = false, lost = 0, tried = false;
   while (true) {
     try {
       const said = known ? await ask(key, "GET", "/state") : await ask(unhex(code), "POST", "/hello", JSON.stringify({ device, name }));
@@ -373,6 +407,8 @@ async function main() {
       known = true;
       lost = 0;
       show(said.in ? "in" : "wait");
+      if (said.in && !tried && !sending) trial();
+      tried = said.in;
       await sleep(said.in ? 3000 : 1000);
     } catch (e) {
       if (e instanceof Over) return end(WORDS.over);

@@ -8,7 +8,7 @@ use super::{key, Target};
 use crate::i18n::{fill, tr};
 use crate::render::icons;
 use crate::render::text::{style, Align};
-use crate::sources::phone::Stage;
+use crate::sources::phone::{Moving, Stage};
 use crate::ui::{Canvas, Ui};
 use qrcodegen::{QrCode, QrCodeEcc};
 use windows::core::Result;
@@ -70,15 +70,10 @@ fn spots(width: f32, stage: &Stage) -> Vec<(Press, &'static str, Area)> {
     all
 }
 
-/// A number of bytes, short enough to be read as it changes.
-fn size(bytes: u64) -> String {
-    let (mut n, mut unit) = (bytes as f64, 0);
-    while n >= 999.5 && unit < 3 {
-        n /= 1000.0;
-        unit += 1;
-    }
-    let unit_name = ["B", "KB", "MB", "GB"][unit];
-    if unit > 0 && n < 99.95 { format!("{n:.1} {unit_name}") } else { format!("{n:.0} {unit_name}") }
+/// How fast it comes, in the unit that networks are sold in.
+fn pace(speed: u64) -> String {
+    let bits = speed as f64 * 8.0 / 1e6;
+    if bits < 9.95 { format!("{bits:.1} Mbps") } else { format!("{bits:.0} Mbps") }
 }
 
 fn part(done: u64, size: u64) -> f32 {
@@ -113,10 +108,10 @@ impl Panel {
     /// What its button on the shelf says.
     pub fn says(&self) -> String {
         match &self.stage {
-            Some(Stage::In(_, Some(m))) => format!("{}%", (part(m.done, m.size) * 100.0) as u32),
+            Some(Stage::In(_, Some(m), _)) => format!("{}%", (part(m.done, m.size) * 100.0) as u32),
             // Next to the name of the shelf there is not much room.
-            Some(Stage::In(name, None)) if name.chars().count() > 15 => format!("{}\u{2026}", name.chars().take(14).collect::<String>().trim_end()),
-            Some(Stage::In(name, None)) => name.clone(),
+            Some(Stage::In(name, None, _)) if name.chars().count() > 15 => format!("{}\u{2026}", name.chars().take(14).collect::<String>().trim_end()),
+            Some(Stage::In(name, None, _)) => name.clone(),
             _ => tr("Phone").into(),
         }
     }
@@ -129,7 +124,7 @@ impl Panel {
     /// How far the file is that comes in.
     pub fn progress(&self) -> Option<f32> {
         match &self.stage {
-            Some(Stage::In(_, Some(m))) => Some(part(m.done, m.size)),
+            Some(Stage::In(_, Some(m), _)) => Some(part(m.done, m.size)),
             _ => None,
         }
     }
@@ -212,6 +207,9 @@ impl Panel {
             let look = if large { style(16.0, 620.0, Align::Center) } else { style(13.5, 500.0, Align::Center) };
             c.text.wrap(c.dc, text, look, (PAD + 8.0, y, wide - 16.0, 80.0), &c.white(if large { 0.95 } else { 0.6 })?)
         };
+        let fast = |speed: u64, y: f32| {
+            c.text.draw(c.dc, &pace(speed), style(32.0, 700.0, Align::Center), (PAD, y, wide, 42.0), &c.white(1.0)?)
+        };
         match stage {
             Stage::Starting => {}
             Stage::Asking => line(tr("Windows asks you now"), 118.0, true)?,
@@ -222,7 +220,7 @@ impl Panel {
             Stage::Code(_) => {
                 self.draw_code(ui, c, (PAD, HEAD))?;
                 let (x, w) = (PAD + CODE + GAP, wide - CODE - GAP);
-                let said = tr("Scan this with the camera of your phone. It has to be on the same Wi-Fi");
+                let said = tr("Scan this with the camera of your phone. Both have to be on the same Wi-Fi, and one that you trust");
                 c.text.wrap(c.dc, said, style(13.5, 520.0, Align::Left), (x, HEAD, w, CODE - BUTTON * 2.0 - BETWEEN * 2.0), &c.white(0.75)?)?;
             }
             Stage::Knock(name, digits) => {
@@ -230,17 +228,25 @@ impl Panel {
                 c.text.draw(c.dc, digits, style(46.0, 700.0, Align::Center), (PAD, 84.0, wide, 60.0), &c.white(1.0)?)?;
                 line(tr("Only allow it if your phone shows this number"), 154.0, false)?;
             }
-            Stage::In(name, None) => {
-                line(&fill(tr("{} is connected"), &[("", name)]), 84.0, true)?;
-                line(tr("Choose files on it. They are not encrypted on their way, so do this on a network you trust"), 112.0, false)?;
+            Stage::In(name, None, speed) => {
+                let high = if speed.is_some() { 62.0 } else { 84.0 };
+                line(&fill(tr("{} is connected"), &[("", name)]), high, true)?;
+                if let Some(speed) = speed {
+                    fast(*speed, 90.0)?;
+                }
+                line(tr("Choose files on your phone"), if speed.is_some() { 142.0 } else { 112.0 }, false)?;
             }
-            Stage::In(_, Some(m)) => {
+            Stage::In(_, Some(m), _) => {
                 let name = c.text.fit(&m.name, style(16.0, 620.0, Align::Center), wide)?;
-                c.text.draw(c.dc, &m.name, name, (PAD, 78.0, wide, 24.0), &c.white(0.95)?)?;
+                c.text.draw(c.dc, &m.name, name, (PAD, 66.0, wide, 24.0), &c.white(0.95)?)?;
                 let done = part(m.done, m.size);
-                c.pill((PAD, 118.0, wide, 6.0), &c.white(0.16)?);
-                c.pill((PAD, 118.0, (wide * done).max(6.0), 6.0), &c.white(0.92)?);
-                line(&format!("{}%  \u{b7}  {} / {}", (done * 100.0) as u32, size(m.done), size(m.size)), 136.0, false)?;
+                c.pill((PAD, 106.0, wide, 6.0), &c.white(0.16)?);
+                c.pill((PAD, 106.0, (wide * done).max(6.0), 6.0), &c.white(0.92)?);
+                match m.speed {
+                    Some(0) => {}
+                    Some(speed) => fast(speed, 126.0)?,
+                    None => line(tr("Nothing comes right now. Is the phone awake?"), 134.0, false)?,
+                }
             }
             Stage::Trouble(why) => line(why, 108.0, true)?,
             Stage::Over => line(tr("The connection ended"), 108.0, true)?,
@@ -279,14 +285,13 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sources::phone::Moving;
     use crate::views::EXPANDED_WIDTH as W;
 
     fn stages() -> Vec<Stage> {
-        let moving = Moving { name: "a".into(), done: 1, size: 2 };
+        let moving = Moving { name: "a".into(), done: 1, size: 2, speed: None };
         vec![
             Stage::Starting, Stage::Closed(true), Stage::Asking, Stage::Code("a".into()), Stage::Knock("a".into(), "1234".into()),
-            Stage::In("a".into(), None), Stage::In("a".into(), Some(moving)), Stage::Trouble("a"), Stage::Over,
+            Stage::In("a".into(), None, Some(9)), Stage::In("a".into(), Some(moving), None), Stage::Trouble("a"), Stage::Over,
         ]
     }
 
@@ -321,7 +326,7 @@ mod tests {
         assert!(!panel.set(Stage::Code("a".into())) && panel.waits() && panel.runs());
         assert!(panel.set(Stage::Knock("a".into(), "1".into())));
         assert_eq!(panel.press(Press::LetIn), Some(Press::LetIn));
-        panel.set(Stage::In("a".into(), Some(Moving { name: "a".into(), done: 1, size: 4 })));
+        panel.set(Stage::In("a".into(), Some(Moving { name: "a".into(), done: 1, size: 4, speed: None }), None));
         // It goes on while the shelf is looked at.
         assert_eq!((panel.press(Press::Back), panel.shown, panel.runs(), panel.progress()), (None, false, true, Some(0.25)));
         assert!(!panel.open() && panel.shown);
@@ -352,8 +357,8 @@ mod tests {
     }
 
     #[test]
-    fn sizes_are_short() {
-        assert_eq!([size(0), size(999), size(1500), size(5_000_000_000), size(123_456_789)], ["0 B", "999 B", "1.5 KB", "5.0 GB", "123 MB"]);
+    fn the_speed_is_in_the_unit_of_networks() {
+        assert_eq!([pace(500_000), pace(1_249_000), pace(25_000_000)], ["4.0 Mbps", "10 Mbps", "200 Mbps"]);
         assert_eq!((part(0, 0), part(1, 4), part(9, 4)), (1.0, 0.25, 1.0));
     }
 }

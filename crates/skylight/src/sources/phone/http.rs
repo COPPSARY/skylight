@@ -3,7 +3,7 @@
 //! would end.
 
 use std::io::{ErrorKind, Read, Write};
-use std::net::{Shutdown, TcpStream};
+use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
 /// Most bytes and lines before the body of a request.
@@ -163,9 +163,9 @@ pub fn answer(mut stream: &TcpStream, status: u16, kind: &str, more: &str, body:
         body.len(),
     );
     let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(body));
-    let _ = stream.shutdown(Shutdown::Write);
-    // Closed with something unread, the browser may never see the answer.
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
+    // It knows how long the answer is, and hangs up by itself. Closed before that, or
+    // with something unread, it may never see the answer.
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
     let (mut rest, from) = ([0; 4096], Instant::now());
     while from.elapsed() < Duration::from_secs(1) && stream.read(&mut rest).is_ok_and(|n| n > 0) {}
 }

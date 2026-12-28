@@ -46,6 +46,12 @@ const LOOK: Duration = Duration::from_millis(120);
 const QUICK: Duration = Duration::from_millis(4);
 /// With nothing more after so long, all is there.
 const DONE: Duration = Duration::from_secs(5);
+/// Nothing came for this long: the phone sleeps, or the network is gone.
+const STILL: Duration = Duration::from_millis(2500);
+/// How much a phone sends to try how fast the connection is, and from where on it
+/// counts, as every connection starts slowly.
+const TRIAL: u64 = 4 << 20;
+const WARM: u64 = 1 << 20;
 /// How often the card hears of a file on its way.
 const TELL: Duration = Duration::from_millis(250);
 /// Longest name of a file, in bytes, with room for what is added to it.
@@ -63,6 +69,8 @@ pub struct Moving {
     pub name: String,
     pub done: u64,
     pub size: u64,
+    /// Bytes a second, 0 while that is not known yet, or none if nothing comes.
+    pub speed: Option<u64>,
 }
 
 /// What the card shows.
@@ -78,8 +86,8 @@ pub enum Stage {
     Code(String),
     /// A phone wants in: its name, and the number it shows as well.
     Knock(String, String),
-    /// It was let in, and what it sends.
-    In(String, Option<Moving>),
+    /// It was let in, what it sends, and how many bytes a second came last.
+    In(String, Option<Moving>, Option<u64>),
     Trouble(&'static str),
     /// It ended by itself.
     Over,
@@ -147,6 +155,37 @@ struct Guest {
     once: Once,
 }
 
+/// How fast it goes, evened out over about two seconds.
+#[derive(Default)]
+struct Pace {
+    since: Option<Instant>,
+    bytes: u64,
+    speed: f64,
+}
+
+impl Pace {
+    fn add(&mut self, bytes: u64) {
+        self.bytes += bytes;
+    }
+
+    fn tell(&mut self, now: Instant) -> u64 {
+        let Some(since) = self.since.replace(now) else {
+            self.bytes = 0;
+            return 0;
+        };
+        let time = now.saturating_duration_since(since).as_secs_f64();
+        if time > STILL.as_secs_f64() {
+            // It starts anew after a rest.
+            (self.bytes, self.speed) = (0, 0.0);
+        } else if time > 0.0 {
+            let speed = std::mem::take(&mut self.bytes) as f64 / time;
+            let part = if self.speed > 0.0 { 1.0 - (-time / 0.7).exp() } else { 1.0 };
+            self.speed += (speed - self.speed) * part;
+        }
+        self.speed as u64
+    }
+}
+
 struct Upload {
     id: u64,
     name: String,
@@ -171,6 +210,11 @@ struct Inner {
     told: Option<Instant>,
     /// How many files came since the user last heard of it.
     fresh: usize,
+    pace: Pace,
+    /// Bytes a second, as they came last.
+    speed: Option<u64>,
+    /// The file that comes in now, as the card knows it.
+    moving: Option<Moving>,
 }
 
 struct Session {
@@ -232,7 +276,7 @@ fn short(name: &str) -> String {
 
 impl Session {
     fn new(key: [u8; 16], folder: PathBuf, tell: Box<dyn Fn(News) + Send + Sync>) -> Arc<Self> {
-        let inner = Inner { guest: None, files: vec![], there: HashMap::new(), next: 0, last: Instant::now(), told: None, fresh: 0 };
+        let inner = Inner { guest: None, files: vec![], there: HashMap::new(), next: 0, last: Instant::now(), told: None, fresh: 0, pace: Pace::default(), speed: None, moving: None };
         Arc::new(Self { key, folder: Mutex::new(folder), tell, on: AtomicBool::new(true), busy: AtomicUsize::new(0), inner: Mutex::new(inner) })
     }
 
@@ -245,6 +289,11 @@ impl Session {
         if self.on() {
             (self.tell)(News::Stage(stage));
         }
+    }
+
+    /// How it is with the phone that was let in.
+    fn inside(inner: &Inner) -> Stage {
+        Stage::In(inner.guest.as_ref().map(|g| g.name.clone()).unwrap_or_default(), inner.moving.clone(), inner.speed)
     }
 
     /// Answers phones until it is over.
@@ -270,6 +319,7 @@ impl Session {
                 let inner = lock(&self.inner);
                 (inner.last.elapsed(), inner.guest.as_ref().is_some_and(|g| g.welcome))
             };
+            self.still();
             // The page says when it is done, unless it was closed right then.
             if idle > DONE {
                 self.all();
@@ -278,6 +328,19 @@ impl Session {
                 self.end(Stage::Over);
             }
         }
+    }
+
+    /// Says so when a file stands still, instead of a speed that is not true any more.
+    fn still(&self) {
+        let mut inner = lock(&self.inner);
+        if inner.last.elapsed() < STILL || inner.files.is_empty() {
+            return;
+        }
+        let Some(moving) = inner.moving.as_mut().filter(|m| m.speed.is_some()) else { return };
+        moving.speed = None;
+        let stage = Self::inside(&inner);
+        drop(inner);
+        self.stage(stage);
     }
 
     /// Tells once that all files are there, unless one is still on its way.
@@ -328,7 +391,7 @@ impl Session {
     }
 
     fn reply(&self, head: &http::Head, body: &mut http::Body) -> Reply {
-        let part = head.path == "/part";
+        let part = matches!(head.path.as_str(), "/part" | "/speed");
         let small = if part { None } else { body.all() };
         if !part && small.is_none() {
             return no(400);
@@ -347,11 +410,13 @@ impl Session {
             _ if !welcome => no(403),
             ("POST", "/start") => said().map_or(no(400), |v| self.start(&v)),
             ("POST", "/done") => self.done(head),
+            ("GET", "/have") => self.upload(head).map_or(no(404), |f| (200, json!({ "have": lock(&f).have }))),
             ("POST", "/all") => {
                 self.all();
                 (200, json!({}))
             }
             ("PUT", "/part") => self.part(head, body),
+            ("PUT", "/speed") => self.speed(head, body),
             _ => no(404),
         }
     }
@@ -388,8 +453,9 @@ impl Session {
         let Some(name) = said["name"].as_str().and_then(clean) else { return no(400) };
         let mut inner = lock(&self.inner);
         let Some(guest) = inner.guest.as_mut() else { return no(403) };
-        let stage = if guest.welcome { Stage::In(name.clone(), None) } else { Stage::Knock(name.clone(), digits(&guest.key)) };
         let new = std::mem::replace(&mut guest.name, name.clone()) != name;
+        let knock = (!guest.welcome).then(|| Stage::Knock(name.clone(), digits(&guest.key)));
+        let stage = knock.unwrap_or_else(|| Self::inside(&inner));
         drop(inner);
         if new {
             self.stage(stage);
@@ -411,22 +477,54 @@ impl Session {
         inner.last = Instant::now();
         let Some(guest) = &mut inner.guest else { return };
         guest.welcome = true;
-        let name = guest.name.clone();
+        let stage = Self::inside(&inner);
         drop(inner);
-        self.stage(Stage::In(name, None));
+        self.stage(stage);
+    }
+
+    /// The phone sends something that is not kept, to see how fast that goes.
+    fn speed(&self, head: &http::Head, body: &mut http::Body) -> Reply {
+        if head.long > TRIAL {
+            return no(400);
+        }
+        let (mut buffer, mut had, mut warm) = (vec![0; BUFFER], 0, None);
+        while let Some(n) = body.read(&mut buffer).ok().filter(|n| *n > 0) {
+            had += n as u64;
+            if had >= WARM && warm.is_none() {
+                warm = Some((Instant::now(), had));
+            }
+        }
+        let mut inner = lock(&self.inner);
+        inner.last = Instant::now();
+        if let Some((since, from)) = warm.filter(|w| had == head.long && had > w.1) {
+            inner.speed = Some(((had - from) as f64 / since.elapsed().as_secs_f64().max(0.001)) as u64);
+        }
+        let stage = Self::inside(&inner);
+        drop(inner);
+        self.stage(stage);
+        (200, json!({}))
     }
 
     /// Tells the card how far a file is, though not each time.
-    fn moved(&self, moving: Option<Moving>) {
+    fn moved(&self, mut moving: Option<Moving>, bytes: u64) {
         let mut inner = lock(&self.inner);
         inner.last = Instant::now();
+        inner.pace.add(bytes);
         if moving.is_some() && inner.told.is_some_and(|t| t.elapsed() < TELL) {
             return;
         }
         inner.told = moving.is_some().then(Instant::now);
-        let name = inner.guest.as_ref().map(|g| g.name.clone()).unwrap_or_default();
+        if let Some(moving) = &mut moving {
+            let speed = inner.pace.tell(Instant::now());
+            if speed > 0 {
+                inner.speed = Some(speed);
+            }
+            moving.speed = Some(inner.speed.unwrap_or(0));
+        }
+        inner.moving = moving;
+        let stage = Self::inside(&inner);
         drop(inner);
-        self.stage(Stage::In(name, moving));
+        self.stage(stage);
     }
 
     /// A file is about to come. Tells how much of it is here from before.
@@ -504,9 +602,9 @@ impl Session {
                 return no(507);
             }
             file.have += n as u64;
-            let moving = Moving { name: file.name.clone(), done: file.have, size: file.size };
+            let moving = Moving { name: file.name.clone(), done: file.have, size: file.size, speed: None };
             drop(file);
-            self.moved(Some(moving));
+            self.moved(Some(moving), n as u64);
         }
     }
 
@@ -539,7 +637,7 @@ impl Session {
             inner.there.insert(path, to.clone());
             inner.fresh += 1;
         }
-        self.moved(None);
+        self.moved(None, 0);
         (self.tell)(News::Arrived(to));
         (200, json!({}))
     }
@@ -733,7 +831,7 @@ mod tests {
 
         /// As the page does it. `sent` of the body really go out.
         fn ask_with(&self, key: &[u8], n: u64, method: &str, target: &str, body: &[u8], sent: usize) -> (u16, Value) {
-            let hash = if target.starts_with("/part") { "-".into() } else { hex(&sha256(body)) };
+            let hash = if target.starts_with("/part") || target == "/speed" { "-".into() } else { hex(&sha256(body)) };
             let whole = if target.contains('?') { target.into() } else { format!("{target}?") };
             let sum = hex(&sign(key, format!("{method} {whole}\n{n}\n{}\n{hash}", body.len()).as_bytes()));
             let head = format!("{method} {target} HTTP/1.1\r\nUser-Agent: iPhone\r\nX-Skylight: {n}.{sum}\r\nContent-Length: {}\r\n\r\n", body.len());
@@ -817,6 +915,53 @@ mod tests {
         // Loaded anew, it is the same phone.
         assert_eq!(here.hello(DEVICE), 200);
         here.session.on.store(false, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn it_says_how_much_is_there_while_more_comes() {
+        let here = Here::new("have");
+        assert_eq!(here.hello(DEVICE), 200);
+        assert_eq!(here.ask("GET", "/have?id=1", b"").0, 403);
+        here.session.let_in();
+        let id = here.start("a.bin", 10).1["id"].clone();
+        assert_eq!(here.ask("GET", &format!("/have?id={id}"), b""), (200, json!({ "have": 0 })));
+        // Asking does not get in the way of what is being written.
+        let part = here.ask("PUT", &format!("/part?id={id}&at=0"), b"abcd");
+        assert_eq!(part, (200, json!({ "have": 4 })));
+        assert_eq!(here.ask("GET", &format!("/have?id={id}"), b""), (200, json!({ "have": 4 })));
+        assert_eq!(here.ask("PUT", &format!("/part?id={id}&at=4"), b"efghij").0, 200);
+        assert_eq!(here.ask("GET", "/have?id=99", b"").0, 404);
+    }
+
+    #[test]
+    fn the_connection_is_tried_and_nothing_of_that_is_kept() {
+        let here = Here::new("trial");
+        here.hello(DEVICE);
+        assert_eq!(here.ask("PUT", "/speed", &bytes(1000)).0, 403);
+        here.session.let_in();
+        assert_eq!(here.ask("PUT", "/speed", &bytes(TRIAL as usize)).0, 200);
+        let last = here.news.try_iter().last();
+        assert!(matches!(last, Some(News::Stage(Stage::In(_, None, Some(1..))))));
+        assert_eq!(here.ask("PUT", "/speed", &bytes(TRIAL as usize + 1)).0, 400);
+        assert!(std::fs::read_dir(&here.folder).map_or(0, |d| d.count()) == 0);
+    }
+
+    #[test]
+    fn the_speed_is_what_really_came() {
+        let start = Instant::now();
+        let mut pace = Pace::default();
+        assert_eq!(pace.tell(start), 0);
+        // 10 MB a second, told four times a second.
+        for i in 1..=12 {
+            pace.add(2_500_000);
+            let speed = pace.tell(start + Duration::from_millis(250 * i));
+            assert!((9_900_000..=10_100_000).contains(&speed), "{speed}");
+        }
+        // Half as fast is seen after a moment, and a rest does not count.
+        let speeds: Vec<u64> = (13..=24).map(|i| { pace.add(1_250_000); pace.tell(start + Duration::from_millis(250 * i)) }).collect();
+        assert!(speeds.windows(2).all(|s| s[1] < s[0]) && (5_000_000..5_200_000).contains(speeds.last().unwrap()), "{speeds:?}");
+        pace.add(9_000_000);
+        assert_eq!(pace.tell(start + Duration::from_secs(60)), 0);
     }
 
     #[test]

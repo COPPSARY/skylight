@@ -51,9 +51,18 @@ struct Made {
 /// Side of an icon beside words, and the room between the two.
 const SIGN: f32 = 16.0;
 const GAP: f32 = 5.0;
+/// From this height on the icon is large and above the words, and how round that is.
+const HIGH: f32 = 50.0;
+pub const ROUND: f32 = 16.0;
 
 fn look(high: f32) -> Style {
-    if high < 30.0 { style(12.5, 600.0, Align::Left) } else { style(14.5, 620.0, Align::Left) }
+    if high >= HIGH {
+        style(11.5, 580.0, Align::Center)
+    } else if high < 30.0 {
+        style(12.5, 600.0, Align::Left)
+    } else {
+        style(14.5, 620.0, Align::Left)
+    }
 }
 
 /// How wide one of this height is with an icon and these words.
@@ -80,6 +89,13 @@ impl Keys {
                 let (w, h) = (key.area.2, key.area.3);
                 made.bead.label(ui, (w, h), |c| {
                     let ink = key.tint.unwrap_or(if key.first { crate::theme::inverse() } else { crate::theme::ink() });
+                    if h >= HIGH {
+                        if let Some(icon) = key.icon {
+                            tinted(c, icon, (w / 2.0, h * 0.37), 22.0, ink, key.alpha)?;
+                        }
+                        let look = c.text.fit(&key.said, look(h), w - 10.0)?;
+                        return c.text.draw(c.dc, &key.said, look, (5.0, h - 22.0, w - 10.0, 15.0), &c.color(ink, key.alpha)?);
+                    }
                     let sign = if key.said.is_empty() { h * 0.54 } else { SIGN };
                     let lead = if key.icon.is_some() && !key.said.is_empty() { SIGN + GAP } else { 0.0 };
                     // Both together are in the middle.
@@ -93,6 +109,9 @@ impl Keys {
                     c.text.draw(c.dc, &key.said, look, (x + lead, 0.0, words + 2.0, h), &c.color(ink, key.alpha)?)
                 })?;
                 made.written = Some(key.clone());
+            }
+            if key.area.3 >= HIGH {
+                made.bead.rounded(ROUND);
             }
             made.bead.place(ui, from, key.area)?;
             self.all.push(made);
