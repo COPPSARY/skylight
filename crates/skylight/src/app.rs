@@ -2231,8 +2231,9 @@ impl App {
     fn look(&mut self) -> Result<()> {
         let wide = self.usual.max(IDLE.0);
         // The settings window is about the island, so it stays while the user
-        // is in there, and only then.
-        let shown = self.fullscreen || self.settings.is_some() && self.windows.in_front();
+        // is in there, and only then. A fullscreen app is one like any other: the
+        // island can be over it, but has to be called there too.
+        let shown = self.settings.is_some() && self.windows.in_front();
         let over = !shown
             && match self.config.hide {
                 Hide::Off => false,
@@ -2253,7 +2254,7 @@ impl App {
         let pressed = os::clicked();
         let zone = self.windows.on_screen(left(CALL), CALL, 1.0);
         let on = os::pointer().is_some_and(|(x, y)| y <= 1 && (zone.left..zone.right).contains(&x));
-        if !self.edge.look(on && self.config.edge && self.gone(), pressed) {
+        if !self.edge.look(on && self.config.edge && self.gone() && !self.unseen(), pressed) {
             return Ok(());
         }
         self.state.reveal();

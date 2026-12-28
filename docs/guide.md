@@ -38,6 +38,9 @@ press Ctrl+Alt+I. On Linux this needs
 [its GNOME extension](linux.md#the-gnome-extension), and on a Mac it is off at first. Under Island in the settings you can turn this off, keep it hidden
 always, use only the shortcut, or silence alerts while it is hidden.
 
+It is never over a fullscreen app, such as a game or a video, unless you turn on **Show over fullscreen apps** there. Then you can
+call it over those too. If it hides by itself, it still stays away until you do.
+
 ## Look
 
 Open the island and click the gear beside it. Everything you change shows on the island at once.
