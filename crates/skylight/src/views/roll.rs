@@ -13,24 +13,24 @@ use windows::UI::Composition::*;
 const PERIOD: f32 = 0.062;
 /// A wheel moves at least this far at once. A finger on a touchpad moves less,
 /// and what it moves stays right below it.
-const NOTCH: f32 = 24.0;
+pub const NOTCH: f32 = 24.0;
 /// The bar that shows where one is.
-const BAR: f32 = 3.0;
-const SHORTEST: f32 = 22.0;
+pub const BAR: f32 = 3.0;
+pub const SHORTEST: f32 = 22.0;
 /// How long the bar is seen after the last move, in milliseconds.
-const SEEN: u64 = 1100;
+pub const SEEN: u64 = 1100;
 
 /// Something on its way to a place, which it never goes past.
 #[derive(Clone, Copy, Debug)]
-struct Glide {
+pub struct Glide {
     from: f32,
-    speed: f32,
-    to: f32,
+    pub speed: f32,
+    pub to: f32,
     since: Instant,
 }
 
 impl Glide {
-    fn new(at: f32) -> Self {
+    pub fn new(at: f32) -> Self {
         Self { from: at, speed: 0.0, to: at, since: Instant::now() }
     }
 
@@ -44,12 +44,12 @@ impl Glide {
         (self.to + x, fall * b - w * x)
     }
 
-    fn at(&self, now: Instant) -> (f32, f32) {
+    pub fn at(&self, now: Instant) -> (f32, f32) {
         self.after(now.saturating_duration_since(self.since).as_secs_f32())
     }
 
     /// Goes there from where it is, with the speed it has.
-    fn go(&mut self, to: f32, now: Instant) {
+    pub fn go(&mut self, to: f32, now: Instant) {
         let (from, speed) = self.at(now);
         // Any faster, and it would go too far.
         let most = (to - from) / PERIOD;
@@ -57,7 +57,7 @@ impl Glide {
         *self = Self { from, speed, to, since: now };
     }
 
-    fn rests(&self, now: Instant) -> bool {
+    pub fn rests(&self, now: Instant) -> bool {
         (self.at(now).0 - self.to).abs() < 0.5
     }
 }
@@ -104,7 +104,7 @@ impl Roll {
         if moved {
             self.window.SetOffset(ui.v3((area.0, area.1 - loose)))?;
             self.outline.SetSize(ui.v2((area.2, area.3 + loose)))?;
-            self.put(ui, &self.bar.visual.cast()?, "Offset.X", area.0 + area.2 - 8.0)?;
+            put(ui, &self.bar.visual.cast()?, "Offset.X", area.0 + area.2 - 8.0)?;
         }
         let to = self.glide.get().to;
         if moved || to > self.deep() { self.jump(ui, to.min(self.deep())) } else { Ok(()) }
@@ -142,8 +142,8 @@ impl Roll {
     /// Is there at once.
     pub fn jump(&self, ui: &Ui, to: f32) -> Result<()> {
         self.glide.set(Glide::new(to));
-        self.put(ui, &self.sheet.cast()?, "Offset.Y", self.loose - to)?;
-        self.put(ui, &self.bar.visual.cast()?, "Offset.Y", self.bar_at(to))
+        put(ui, &self.sheet.cast()?, "Offset.Y", self.loose - to)?;
+        put(ui, &self.bar.visual.cast()?, "Offset.Y", self.bar_at(to))
     }
 
     /// Scrolls by so much. False when it is at that end already.
@@ -161,9 +161,9 @@ impl Roll {
         }
         glide.go(to, now);
         self.glide.set(glide);
-        self.run(ui, &self.sheet.cast()?, self.loose - to, -glide.speed)?;
+        run(ui, &self.sheet.cast()?, self.loose - to, -glide.speed)?;
         let part = self.bar_at(1.0) - self.bar_at(0.0);
-        self.run(ui, &self.bar.visual.cast()?, self.bar_at(to), glide.speed * part)?;
+        run(ui, &self.bar.visual.cast()?, self.bar_at(to), glide.speed * part)?;
         Ok(true)
     }
 
@@ -186,23 +186,24 @@ impl Roll {
         }
         run1(ui, &self.bar.visual.cast()?, "Opacity", &[(0.0, 1.0), (0.7, 1.0), (1.0, 0.0)], SEEN)
     }
+}
 
-    /// Windows ignores a place that is just set while a spring still runs.
-    fn put(&self, ui: &Ui, on: &Visual, what: &str, to: f32) -> Result<()> {
-        let a = ui.c.CreateScalarKeyFrameAnimation()?;
-        a.InsertKeyFrame(1.0, to * ui.scale)?;
-        a.SetDuration(ms(1))?;
-        on.StartAnimation(&what.into(), &a)
-    }
+/// Windows ignores a place that is just set while a spring still runs.
+pub fn put(ui: &Ui, on: &Visual, what: &str, to: f32) -> Result<()> {
+    let a = ui.c.CreateScalarKeyFrameAnimation()?;
+    a.InsertKeyFrame(1.0, to * ui.scale)?;
+    a.SetDuration(ms(1))?;
+    on.StartAnimation(&what.into(), &a)
+}
 
-    fn run(&self, ui: &Ui, on: &Visual, y: f32, speed: f32) -> Result<()> {
-        let s = ui.c.CreateSpringScalarAnimation()?;
-        s.SetPeriod(ms((PERIOD * 1000.0) as u64))?;
-        s.SetDampingRatio(1.0)?;
-        s.SetInitialVelocity(speed * ui.scale)?;
-        s.SetFinalValue(&windows::Foundation::IReference::from(y * ui.scale))?;
-        on.StartAnimation(&"Offset.Y".into(), &s)
-    }
+/// Up or down to `y`, with a speed to start from. As `Glide` counts it.
+pub fn run(ui: &Ui, on: &Visual, y: f32, speed: f32) -> Result<()> {
+    let s = ui.c.CreateSpringScalarAnimation()?;
+    s.SetPeriod(ms((PERIOD * 1000.0) as u64))?;
+    s.SetDampingRatio(1.0)?;
+    s.SetInitialVelocity(speed * ui.scale)?;
+    s.SetFinalValue(&windows::Foundation::IReference::from(y * ui.scale))?;
+    on.StartAnimation(&"Offset.Y".into(), &s)
 }
 
 #[cfg(test)]

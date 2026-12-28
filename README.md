@@ -178,8 +178,8 @@ clipboard is only looked at if you turn on **Keep files that I copy too**.
 For the icon of a link, its website is asked for its start page and its icon, which may be kept at another address that the page
 names. The website sees your internet address, as with any visit, but not the link. Turn that off with **Show icons of websites**.
 
-**Glass.** The island looks at the part of the screen behind it. That picture is blurred, kept
-in memory only, and replaced many times a second. On Linux its GNOME extension hands it that
+**Glass.** The island looks at the part of the screen behind it, and so does the settings window while
+it is open. That picture is blurred, kept in memory only, and replaced many times a second. On Linux its GNOME extension hands it that
 picture, and gives it to no other program. On macOS it does not look at the screen.
 
 **Chat messages.** The text of a chat message is dropped as its notification is read, and is neither shown nor saved.

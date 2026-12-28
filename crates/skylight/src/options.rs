@@ -1032,7 +1032,11 @@ impl App {
     pub(super) fn watch_settings(&mut self) {
         let area = self.settings.as_ref().filter(|_| self.config.settings_black < 100 && !behind::hides()).and_then(|s| s.frame.area());
         if area.is_some() || self.behind_settings.is_some() {
-            self.behind_settings.get_or_insert_with(|| behind::Behind::start(Pane::Settings)).watch(area);
+            let behind = self.behind_settings.get_or_insert_with(|| behind::Behind::start(Pane::Settings));
+            #[cfg(windows)]
+            behind.watch(area, crate::settings::haze(self.ui.scale));
+            #[cfg(not(windows))]
+            behind.watch(area);
         }
     }
 
@@ -2066,13 +2070,6 @@ impl App {
         (theme, fill)
     }
 
-    /// Returns `theme` with its outline/light line temporarily overridden by
-    /// the playing song's album cover when enabled and not editing a draft.
-    #[cfg(windows)]
-    pub(super) fn island_theme(&self, theme: Theme) -> Theme {
-        self.island_colours(theme).0
-    }
-
     /// Updates the island outline, light colour, and optional cover background tint in place.
     pub(super) fn apply_line(&mut self, animate: bool) -> Result<()> {
         let (theme, fill) = self.island_colours(self.shown_theme());
@@ -2083,34 +2080,31 @@ impl App {
         Ok(())
     }
 
-    /// Shows what was seen of the screen through the glass. Windows would blur
-    /// it again for every frame, so there it is done here, once.
+    /// Shows what was seen of the screen through the glass. On Windows it is
+    /// blurred already.
     pub(super) fn glaze(&mut self) -> Result<()> {
         let theme = self.shown_theme();
-        let Some(shot) = self.seen.as_ref().filter(|_| theme.back == Back::Glass) else { return Ok(()) };
-        let show = |pixels: &[u8]| self.screen.SetSurface(&self.ui.gpu.picture(pixels, shot.size)?);
-        #[cfg(not(windows))]
-        return show(&shot.pixels);
+        let Some(shot) = self.seen.as_mut().filter(|_| theme.back == Back::Glass) else { return Ok(()) };
+        self.screen.SetSurface(&self.ui.gpu.picture(&shot.pixels, shot.size)?)?;
         #[cfg(windows)]
         {
-            let per = |real: u32, size: u32| real as f32 / size.max(1) as f32;
-            let per = (per(shot.real.0, shot.size.0), per(shot.real.1, shot.size.1));
-            let blur = theme.blur as f32 * self.ui.scale / per.0;
-            let soft = |much| lens::soften(&shot.pixels, shot.size, blur * much, theme.vivid as f32 / 100.0);
-            show(&soft(1.0))?;
-            self.pane = Some(lens::Pane { pixels: soft(lens::RIM), size: shot.size, per });
-            self.polish(true)
+            // Only the first time, as it is not drawn from again.
+            if !shot.rim.is_empty() {
+                self.pane = Some(shot.pane());
+            }
+            self.polish(true)?;
         }
+        Ok(())
     }
 
     /// Draws the edges of the glass, if they changed or `fresh` says that what is
     /// behind them did.
     #[cfg(windows)]
     pub(super) fn polish(&mut self, fresh: bool) -> Result<()> {
-        let theme = self.island_theme(self.shown_theme());
+        let (theme, fill) = self.island_colours(self.shown_theme());
         let Some(pane) = self.pane.as_ref().filter(|_| theme.back == Back::Glass) else { return Ok(()) };
-        self.main.polish(&self.ui, pane, &theme, fresh)?;
-        self.bubble.polish(&self.ui, pane, &theme, fresh)
+        self.main.polish(&self.ui, pane, &theme, fill, fresh)?;
+        self.bubble.polish(&self.ui, pane, &theme, fill, fresh)
     }
 
     /// The theme's rounded font where the system has it, or else the chosen one.
@@ -2151,7 +2145,14 @@ impl App {
         let Some(behind) = &self.behind else { return };
         let seen = theme.back == Back::Glass && shows;
         // A little more than the island, for springs that overshoot.
-        behind.watch(seen.then(|| self.windows.on_screen(0.0, CANVAS.0, self.drawn.2 + 24.0)));
+        let area = seen.then(|| self.windows.on_screen(0.0, CANVAS.0, self.drawn.2 + 24.0));
+        #[cfg(not(windows))]
+        behind.watch(area);
+        #[cfg(windows)]
+        behind.watch(area, {
+            let blur = theme.blur as f32 * self.ui.scale;
+            lens::Haze { blur, rim: blur * lens::RIM, vivid: theme.vivid as f32 / 100.0, dim: 0.38 }
+        });
     }
 
     /// The user chose where the files of a phone go.

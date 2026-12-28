@@ -700,7 +700,7 @@ impl Config {
                 },
             }
         }
-        c.theme = c.theme.tidy();
+        c.theme = c.theme.tidy().renewed();
         c
     }
 

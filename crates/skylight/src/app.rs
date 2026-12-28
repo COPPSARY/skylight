@@ -1564,6 +1564,10 @@ impl App {
                     if let Some(settings) = &mut self.settings {
                         settings.show_behind(&self.ui, shot)?;
                     }
+                    #[cfg(windows)]
+                    if let Some(behind) = &self.behind_settings {
+                        behind.done();
+                    }
                 }
                 Event::Behind(Pane::Island, shot) => {
                     let real = shot.real;
@@ -1572,6 +1576,10 @@ impl App {
                     if old != Some(real) {
                         self.main.seen(real)?;
                         self.bubble.seen(real)?;
+                    }
+                    #[cfg(windows)]
+                    if let Some(behind) = &self.behind {
+                        behind.done();
                     }
                 }
                 Event::Clip(clip) => {

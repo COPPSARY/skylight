@@ -22,7 +22,8 @@ use crate::views::guide::{Guide, SIZE as ART};
 use crate::views::menu::{End, Named, Page, Pick, Row, Slide, Which};
 use crate::views::pet::dot;
 use crate::views::parts::{self, icon, tinted};
-use crate::views::touch::{run1, run3, Bead, Thumb};
+use crate::views::roll::{self, Glide};
+use crate::views::touch::{run1, Bead, Thumb};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -45,6 +46,8 @@ mod pets;
 mod studio;
 mod themes;
 use glass::Glass;
+#[cfg(windows)]
+pub use glass::haze;
 use list::*;
 use live::*;
 use map::*;
@@ -226,11 +229,13 @@ fn still(thing: Thing, side: u32) -> Vec<u8> {
     pixels
 }
 
-/// Whether all of a row does something, and lights up for it.
+/// Whether all of a row does something, and lights up for it. Not one with a
+/// switch, which answers by itself.
 fn presses(item: &Item) -> bool {
     match item {
-        Item::Row(row) => row.pick.is_some(),
-        Item::Plugin(p) => p.command.is_some() && !p.alone,
+        Item::Row(row) => row.pick.is_some() && !matches!(row.end, End::Switch(_)),
+        // One without settings has only its switch.
+        Item::Plugin(p) => p.command.is_some() && !p.alone && !p.settings.is_empty(),
         _ => false,
     }
 }
@@ -239,6 +244,26 @@ fn presses(item: &Item) -> bool {
 fn beside(x: f32, y: f32) -> Option<usize> {
     ((0.0..SIDE).contains(&x) && y >= SIDE_Y).then(|| ((y - SIDE_Y) / TAB) as usize).filter(|i| *i < SECTIONS.len())
 }
+
+/// A press on something that counts once it is let go there.
+struct Aim {
+    at: (f32, f32),
+    /// Where that is in the window, and what it does. Without a button there it is
+    /// only the place that was pressed.
+    area: Area,
+    what: Option<Pick>,
+    /// What looked different then.
+    lit: Lit,
+    /// The switch that is held, by item, how far it is pulled, and the most it was.
+    turns: Option<(usize, f32, f32)>,
+}
+
+/// Let go this far beside it, it still counts. A hand that shakes less than this
+/// does not pull a switch.
+const NEAR: f32 = 18.0;
+const PULLED: f32 = 6.0;
+/// So far beside a switch it still counts.
+const EASY: f32 = 6.0;
 
 /// What a press can be dragged along, to choose where it is let go.
 #[derive(Clone, Copy)]
@@ -256,6 +281,20 @@ fn closest(areas: impl Iterator<Item = Area>, (x, y): (f32, f32)) -> Option<usiz
         dx * dx + dy * dy
     };
     areas.map(away).enumerate().min_by(|a, b| a.1.total_cmp(&b.1)).map(|a| a.0)
+}
+
+/// Where the glass lies on a section at the side.
+fn side_glass(i: usize) -> Area {
+    (10.0, SIDE_Y + i as f32 * TAB + 3.0, SIDE - 20.0, TAB - 6.0)
+}
+
+/// Buttons that lie on the themes to choose from: the bin on one of the user's own,
+/// and the tile that makes another.
+fn small_ones(item: &Item, y: f32) -> Vec<(Area, Pick)> {
+    let Item::Themes { custom, .. } = item else { return vec![] };
+    let bins = custom.iter().enumerate().map(|(n, t)| (delete_icon_area(theme_tile_area(y, PRESETS.len() + n)), Pick::AskDeleteCustom(t.id.clone(), t.name.clone())));
+    let more = theme_tile_area(y, PRESETS.len() + custom.len());
+    bins.chain([((more.0, more.1, more.2, TILE.1), Pick::OpenStudio)]).collect()
 }
 
 /// What an item has to choose one of, where each is and what it picks.
@@ -345,10 +384,10 @@ fn buttons(item: &Item, y: f32) -> Vec<(Area, Pick)> {
             let gear = set.clone().map(|s| ((right - 28.0, y + 10.0, 28.0, 28.0), s));
             let right = right - if gear.is_some() { 30.0 } else { 0.0 };
             let site = p.about.website.clone().filter(|_| !there).map(|w| ((right - 28.0, y + 10.0, 28.0, 28.0), Pick::PluginSite(w)));
-            // The whole row switches it, or opens its settings if it has any.
+            // The row opens its settings if it has any.
             let whole = (X, y, W, item.height());
             let end = X + W - INSET - SWITCH.0;
-            let switch = if set.is_some() || p.alone { (end - 8.0, y, SWITCH.0 + INSET + 8.0, 48.0) } else { whole };
+            let switch = (end - 8.0, y, SWITCH.0 + INSET + 8.0, 48.0);
             let turn = p.command.clone().map(|c| (switch, Pick::Plugin(p.id.clone(), c)));
             act.into_iter().chain(gear).chain(site).chain(turn).chain(set.map(|s| (whole, s))).collect()
         }
@@ -434,10 +473,19 @@ pub struct Settings {
     title: &'static str,
     items: Vec<Item>,
     theme: Theme,
+    /// How far down the page is or will be, and how it gets there.
     scroll: f32,
+    glide: Glide,
+    /// Shows where on the page one is, after it moved. How long it was drawn.
+    bar: Layer,
+    barred: f32,
     at: Option<(f32, f32)>,
     /// Slider being held, by item.
     held: Option<usize>,
+    /// How far beside the middle of its knob, and whether it moved since.
+    off: f32,
+    slid: bool,
+    aim: Option<Aim>,
     /// What a press is choosing from, and the one it has reached.
     sweep: Option<(Along, usize)>,
     /// The list that is open, by item.
@@ -460,6 +508,8 @@ pub struct Settings {
     /// Glass on what is pressed, and a light on the row below the pointer.
     bead: Bead,
     wash: Layer,
+    /// The same for what does not scroll.
+    top: Bead,
     /// The side and the title, with the thumbs below them.
     side: Layer,
     head: Layer,
@@ -540,11 +590,16 @@ impl Settings {
         let fold = drawn(&sheet, nothing)?;
         let below = plain(&root)?;
         let thumbs = [Thumb::new(ui, &below, true)?, Thumb::new(ui, &below, false)?];
+        let top = Bead::new(ui, &plain(&root)?)?;
         let (side, head, ask) = (drawn(&root, (SIDE, SIZE.1))?, drawn(&root, (SIZE.0 - SIDE, PAGE.1))?, drawn(&root, nothing)?);
+        let bar = drawn(&root, (roll::BAR, 1.0))?;
+        bar.look(ui, 0.0, 0.0, 1.0, 1)?;
+        bar.visual.SetOffset(ui.v3((SIZE.0 - 9.0, PAGE.1)))?;
         head.visual.SetOffset(ui.v3((SIDE, 0.0)))?;
         let frame = Frame::open(ui, proc, SIZE, glass::ROUND, &root)?;
         Ok(Self {
             frame, glass, seen: None, page: Page::Look, last: std::array::from_fn(|i| SECTIONS[i].tabs[0].0), title: "", items: vec![], theme: Theme::default(), scroll: 0.0,
+            glide: Glide::new(0.0), bar, barred: 0.0, top, off: 0.0, slid: false, aim: None,
             at: None, held: None, sweep: None, unfolded: None, listening: None, trouble: None, sheet, under, text, over, fold, folded: true, live: Live::default(), bead, wash, side, head, thumbs, ask, tall: 0.0, washed: None, asked: false, pet: None, art: None, turned: None,
             pictured: 0,
             samples: Default::default(),
@@ -565,12 +620,12 @@ impl Settings {
 
     /// How black the glass is, from 0 to 1.
     pub fn set_black(&mut self, ui: &Ui, black: f32) -> Result<()> {
-        self.glass.set_black(ui, black, self.seen.as_deref())
+        self.glass.set_black(ui, black, self.seen.as_deref_mut())
     }
 
     /// Another picture of what is behind the window.
-    pub fn show_behind(&mut self, ui: &Ui, shot: Box<Shot>) -> Result<()> {
-        self.glass.show(ui, Some(&shot))?;
+    pub fn show_behind(&mut self, ui: &Ui, mut shot: Box<Shot>) -> Result<()> {
+        self.glass.show(ui, Some(&mut shot))?;
         self.seen = Some(shot);
         Ok(())
     }
@@ -658,6 +713,7 @@ impl Settings {
         if turned {
             self.scroll = 0.0;
             self.held = None;
+            self.aim = None;
             self.unfolded = None;
             self.listening = None;
             self.rename_edit = None;
@@ -687,13 +743,12 @@ impl Settings {
         self.pictures(ui);
         self.scroll = self.scroll.min(self.longest());
         self.illustrate(ui)?;
-        self.go(ui, 0)?;
+        self.jump(ui)?;
         if turned && ui.motion {
             // The page comes in from a little below.
-            let to = ui.v3((0.0, -self.scroll));
-            let from = Vector3 { y: to.y + 14.0 * ui.scale, ..to };
+            let to = -self.scroll * ui.scale;
             let sheet: Visual = self.sheet.cast()?;
-            run3(ui, &sheet, "Offset", &[(0.0, from), (1.0, to)], 300)?;
+            run1(ui, &sheet, "Offset.Y", &[(0.0, to + 14.0 * ui.scale), (1.0, to)], 300)?;
             run1(ui, &sheet, "Opacity", &[(0.0, 0.0), (1.0, 1.0)], 200)?;
         }
         self.draw(ui)
@@ -783,14 +838,15 @@ impl Settings {
         (HEAD_Y + all + PAD - SIZE.1).max(0.0)
     }
 
-    /// Moves the page to where it is scrolled to, in this many milliseconds.
-    fn go(&self, ui: &Ui, time: u64) -> Result<()> {
-        let to = ui.v3((0.0, -self.scroll));
-        if time > 0 && ui.motion {
-            return run3(ui, &self.sheet.cast()?, "Offset", &[(1.0, to)], time);
-        }
-        self.sheet.StopAnimation(&"Offset".into())?;
-        self.sheet.SetOffset(to)
+    /// Puts the page where it is scrolled to, at once.
+    fn jump(&mut self, ui: &Ui) -> Result<()> {
+        self.glide = Glide::new(self.scroll);
+        roll::put(ui, &self.sheet.cast()?, "Offset.Y", -self.scroll)
+    }
+
+    /// A place in the window, on the page as it is right now.
+    fn down_to(&self, y: f32) -> f32 {
+        y + self.glide.at(Instant::now()).0
     }
 
     /// Where the pointer is on the page, which may be scrolled.
@@ -810,13 +866,36 @@ impl Settings {
 
     pub fn wheel(&mut self, ui: &Ui, delta: f32) -> Result<()> {
         let to = (self.scroll - delta * 0.6).clamp(0.0, self.longest());
-        if to == self.scroll || self.held.is_some() {
+        if to == self.scroll || self.held.is_some() || self.sweep.is_some() || self.aim.is_some() {
             return Ok(());
         }
         self.scroll = to;
-        // The notch of a wheel is a long way, a finger on a touchpad moves a little at a time.
-        self.go(ui, if delta.abs() >= 60.0 { 170 } else { 0 })?;
+        self.show_bar(ui)?;
+        // The notch of a wheel is a long way, and goes on from the speed of the one
+        // before. A finger on a touchpad moves a little at a time.
+        let now = Instant::now();
+        if !ui.motion || delta.abs() * 0.6 < roll::NOTCH && self.glide.rests(now) {
+            self.jump(ui)?;
+        } else {
+            self.glide.go(to, now);
+            roll::run(ui, &self.sheet.cast()?, -to, -self.glide.speed)?;
+        }
         self.point(ui)
+    }
+
+    /// A thin bar on the right, for a moment.
+    fn show_bar(&mut self, ui: &Ui) -> Result<()> {
+        let room = SIZE.1 - PAGE.1 - 40.0;
+        let long = (room * room / (room + self.longest())).max(roll::SHORTEST);
+        if long != self.barred {
+            self.barred = long;
+            self.bar.resize(ui, (roll::BAR, long))?;
+            self.bar.redraw(ui, |c| { c.pill((0.0, 0.0, roll::BAR, long), &c.white(0.35)?); Ok(()) })?;
+        }
+        let at = PAGE.1 + 4.0 + (room - long) * self.scroll / self.longest().max(1.0);
+        let bar: Visual = self.bar.visual.cast()?;
+        ui.near(&bar, "Offset", ui.v3((SIZE.0 - 9.0, at)))?;
+        run1(ui, &bar, "Opacity", &[(0.0, 1.0), (0.7, 1.0), (1.0, 0.0)], roll::SEEN)
     }
 
     pub fn left(&mut self, ui: &Ui) -> Result<()> {
@@ -830,26 +909,40 @@ impl Settings {
     pub fn moved(&mut self, ui: &Ui, x: f32, y: f32) -> Result<Option<Pick>> {
         if let Some((along, marked)) = self.sweep {
             // Only the highlight goes along. Nothing changes until the press ends.
-            let down = if matches!(along, Along::Item(_)) { y + self.scroll } else { y };
-            let to = closest(self.choices(along).iter().map(|c| c.0), (x, down));
+            let down = self.down_to(y);
+            // The glass goes with the finger, and what it is on most counts.
+            let glass = self.glass_areas(along);
+            let at = match along {
+                Along::Side => (x, self.thumbs[0].pull(ui, y, &glass)?.unwrap_or(y)),
+                Along::Tabs => (self.thumbs[1].pull(ui, x, &glass)?.unwrap_or(x), y),
+                Along::Item(i) => (self.live.pull(ui, &self.items[i], x)?.unwrap_or(x), down),
+            };
+            let to = closest(self.choices(along).iter().map(|c| c.0), at);
             if let Some(to) = to.filter(|to| *to != marked) {
                 // What was lit below the press goes out, now that it has left.
                 self.at = None;
                 self.sweep = Some((along, to));
                 self.show_sweep(ui)?;
             }
-            if let Along::Item(i) = along {
-                // The glass on a pill is pulled along by the finger.
-                self.live.drag(ui, &self.items[i], x)?;
+            return Ok(None);
+        }
+        if let Some(aim) = &mut self.aim {
+            self.at = Some((x, y));
+            if let Some((i, by, most)) = &mut aim.turns {
+                *by = x - aim.at.0;
+                *most = most.max(by.abs());
+                self.live.pull_switch(ui, &self.items[*i], *by)?;
             }
+            self.top.follow(ui, (x, y))?;
+            self.bead.follow(ui, (x, self.down_to(y)))?;
             return Ok(None);
         }
         let was = self.lit();
         self.at = Some((x, y));
         if let Some(i) = self.held {
+            self.slid = true;
             return Ok(self.slide(i, x, false));
         }
-        self.bead.follow(ui, (x, y + self.scroll))?;
         self.point(ui)?;
         self.present(ui)?;
         self.relight(ui, was)?;
@@ -942,18 +1035,65 @@ impl Settings {
 
     pub fn up(&mut self, ui: &Ui, x: f32) -> Result<Option<Pick>> {
         self.bead.let_go(ui)?;
+        self.top.let_go(ui)?;
         if let Some((along, n)) = self.sweep.take() {
-            if let Along::Item(i) = along {
-                self.live.hold(ui, &self.items[i], false)?;
+            match along {
+                Along::Side => self.thumbs[0].let_go(ui)?,
+                Along::Tabs => self.thumbs[1].let_go(ui)?,
+                Along::Item(i) => self.live.let_go(ui, &self.items[i])?,
             }
             return Ok(self.choices(along).into_iter().nth(n).map(|c| c.1));
         }
+        if let Some(aim) = self.aim.take() {
+            return self.let_aim_go(ui, &aim, x);
+        }
         let Some(i) = self.held.take() else { return Ok(None) };
-        self.live.hold(ui, &self.items[i], false)?;
+        self.live.let_go(ui, &self.items[i])?;
         Ok(self.slide(i, x, true))
     }
 
+    /// Does what was pressed, if it is still there and the finger did not leave it.
+    fn let_aim_go(&mut self, ui: &Ui, aim: &Aim, x: f32) -> Result<Option<Pick>> {
+        let here = (x, self.at.map_or(aim.at.1, |at| at.1));
+        let mut meant = inside(within(aim.area, -NEAR), here);
+        if let Some((i, by, most)) = aim.turns {
+            if let Some(item) = self.items.get(i) {
+                self.live.let_go(ui, item)?;
+                let across = self.live.drop_switch(ui, item, if most > PULLED { by } else { 0.0 })?;
+                // Pulled across it counts wherever the finger is, and pulled back it does not.
+                if most > PULLED {
+                    meant = across;
+                }
+            }
+        }
+        self.at = Some(aim.at);
+        let pick = if meant && self.aimed(aim.at) == (aim.area, aim.what.clone()) { self.act(aim.at) } else { None };
+        // The words beside a switch do nothing.
+        let down = self.down_to(aim.at.1);
+        let words = aim.what.is_none() && self.placed().any(|(_, item, r)| r.contains(&down) && matches!(item, Item::Row(_)) && switch_area(item, &r).is_some());
+        let pick = pick.filter(|_| !words || aim.at.0 < SIDE);
+        self.at = Some(here);
+        if pick.is_none() && aim.turns.is_some() {
+            // Whatever became of it, the switch shows what is set.
+            self.settle(ui)?;
+        }
+        self.point(ui)?;
+        self.present(ui)?;
+        self.relight(ui, aim.lit)?;
+        Ok(pick)
+    }
+
+    /// Where the glass of a choice can lie.
+    fn glass_areas(&self, along: Along) -> Vec<Area> {
+        match along {
+            Along::Side => (0..SECTIONS.len()).map(side_glass).collect(),
+            Along::Tabs => tab_areas(self.page).into_iter().map(|a| within(a, 2.0)).collect(),
+            Along::Item(_) => vec![],
+        }
+    }
+
     fn slide(&mut self, i: usize, x: f32, done: bool) -> Option<Pick> {
+        let x = x - self.off;
         let Some(Item::Slide { range, at, what, .. }) = self.items.get_mut(i) else { return None };
         // The knob stays within its track.
         let part = ((x - (X + W - INSET - SLIDER) - PILL.0 / 2.0) / (SLIDER - PILL.0)).clamp(0.0, 1.0);
@@ -962,32 +1102,106 @@ impl Settings {
     }
 
     pub fn down(&mut self, ui: &Ui, x: f32, y: f32) -> Result<Option<Pick>> {
-        let (typing, open) = (self.typing, self.unfolded.is_some());
         // In case the last press never ended.
-        self.sweep = None;
-        let mut pick = self.hit(x, y);
-        if pick.is_none() && typing && !self.typing {
-            // Only to take the cursor out of the field.
-            pick = Some(Pick::Search);
+        (self.sweep, self.aim, self.slid) = (None, None, false);
+        if !self.goes_along(x, y) {
+            self.at = Some((x, y));
+            // The page turned below the pointer just now.
+            if self.turned.take().is_some_and(|t| t.elapsed() < SETTLE) {
+                return Ok(None);
+            }
+            let (area, what) = self.aimed((x, y));
+            let down = self.down_to(y);
+            let turns = self.placed().find(|(_, item, r)| r.contains(&down) && switch_area(item, r).is_some_and(|a| inside(a, (x, down)))).map(|(i, ..)| i);
+            let turns = turns.filter(|_| what.is_some());
+            if let Some(i) = turns {
+                self.live.grab(ui, &self.items[i], x)?;
+            } else if what == Some(Pick::Close) {
+                self.top.press_on(ui, CLOSE)?;
+            } else if what.is_some() && self.unfolded.is_none() && self.delete_modal.is_none() {
+                self.press(ui, (x, down))?;
+            }
+            self.aim = Some(Aim { at: (x, y), area, what, lit: self.lit(), turns: turns.map(|i| (i, 0.0, 0.0)) });
+            return Ok(None);
         }
+        let pick = self.act((x, y));
         if let Some((along, _)) = self.sweep {
             self.show_sweep(ui)?;
-            if let Along::Item(i) = along {
-                self.live.hold(ui, &self.items[i], true)?;
+            match along {
+                Along::Side => self.thumbs[0].grab(ui, y)?,
+                Along::Tabs => self.thumbs[1].grab(ui, x)?,
+                Along::Item(i) => self.live.grab(ui, &self.items[i], x)?,
             }
         }
         if let Some(i) = self.held {
-            self.live.hold(ui, &self.items[i], true)?;
+            self.live.grab(ui, &self.items[i], x)?;
             self.point(ui)?;
-        } else if pick.is_some() && self.sweep.is_none() && !open {
-            self.press(ui)?;
         }
         Ok(pick)
     }
 
+    fn act(&mut self, (x, y): (f32, f32)) -> Option<Pick> {
+        let typing = self.typing;
+        let pick = self.hit(x, y);
+        // At least it takes the cursor out of the field.
+        if pick.is_none() && typing && !self.typing { Some(Pick::Search) } else { pick }
+    }
+
+    /// Whether what is at this place goes with the finger: a choice, or a slider.
+    /// Anything else counts once it is let go.
+    fn goes_along(&self, x: f32, y: f32) -> bool {
+        let first = self.delete_modal.is_some() || self.listening.is_some() || self.unfolded.is_some() || self.rename_edit.is_some();
+        if first || inside(FIND, (x, y)) || inside(CLOSE, (x, y)) {
+            return false;
+        }
+        if x < SIDE {
+            return beside(x, y).is_some();
+        }
+        if tab_areas(self.page).into_iter().any(|a| inside(a, (x, y))) {
+            return true;
+        }
+        if y < HEAD_Y - 12.0 || !(X..X + W).contains(&x) {
+            return false;
+        }
+        let y = self.down_to(y);
+        let Some((_, item, r)) = self.placed().find(|(_, _, r)| r.contains(&y)) else { return false };
+        if small_ones(item, r.start).iter().any(|s| inside(s.0, (x, y))) {
+            return false;
+        }
+        matches!(item, Item::Slide { .. }) && x >= X + W - INSET - SLIDER - 12.0 || tiles(item, r).iter().any(|t| inside(t.0, (x, y)))
+    }
+
+    /// The button at a place of the window, where it is there and what it does.
+    fn aimed(&self, (x, y): (f32, f32)) -> (Area, Option<Pick>) {
+        let nothing = ((x, y, 0.0, 0.0), None);
+        if let Some((id, _)) = &self.delete_modal {
+            let (_, cancel, delete) = modal_layout();
+            let both = [(cancel, Pick::CancelDeleteCustom), (delete, Pick::ConfirmDeleteCustom(id.clone()))];
+            return both.into_iter().find(|b| inside(b.0, (x, y))).map_or(nothing, |(a, p)| (a, Some(p)));
+        }
+        if self.unfolded.is_some() || self.listening.is_some() || x < SIDE {
+            return nothing;
+        }
+        if inside(CLOSE, (x, y)) {
+            return (CLOSE, Some(Pick::Close));
+        }
+        if y < HEAD_Y - 12.0 || !(X..X + W).contains(&x) {
+            return nothing;
+        }
+        let down = self.down_to(y);
+        let Some((_, item, r)) = self.placed().find(|(_, _, r)| r.contains(&down)) else { return nothing };
+        let row = if let Item::Row(Row { pick: Some(pick), .. }) = item {
+            let area = switch_area(item, &r).map_or((X, r.start, W, r.end - r.start), |a| within(a, -EASY));
+            Some((area, pick.clone())).filter(|b| inside(b.0, (x, down)))
+        } else {
+            None
+        };
+        let found = small_ones(item, r.start).into_iter().chain(buttons(item, r.start)).find(|b| inside(b.0, (x, down))).or(row);
+        found.map_or(nothing, |((left, top, w, h), pick)| ((left, top - (down - y), w, h), Some(pick)))
+    }
+
     /// Glass on the button or the row below the pointer.
-    fn press(&self, ui: &Ui) -> Result<()> {
-        let Some(at) = self.spot() else { return Ok(()) };
+    fn press(&self, ui: &Ui, at: (f32, f32)) -> Result<()> {
         let Some((_, item, r)) = self.placed().find(|(_, _, r)| r.contains(&at.1)) else { return Ok(()) };
         // A plugin is a button as a whole, below those on it.
         // The glass that slides to a chosen pet is enough.
@@ -1027,7 +1241,7 @@ impl Settings {
             self.unfolded = None;
             return Some(over.map_or(Pick::Quiet, |n| Pick::Choose(what, n)));
         }
-        let page = y + self.scroll;
+        let page = self.down_to(y);
         if let Some((target, name)) = self.rename_edit.take() {
             let save_hit = self.placed().find_map(|(_, item, r)| {
                 if let Item::StudioBar { action: Some((_, Pick::SaveCustom)), .. } = item {
@@ -1073,16 +1287,8 @@ impl Settings {
         let (i, r) = self.placed().find(|(_, _, r)| r.contains(&y)).map(|(i, _, r)| (i, r))?;
         let from = r.start;
         // The bin on a theme and the tile to make one are buttons of their own.
-        if let Item::Themes { custom, .. } = &self.items[i] {
-            for (n, theme) in custom.iter().enumerate() {
-                if inside(delete_icon_area(theme_tile_area(from, PRESETS.len() + n)), (x, y)) {
-                    return Some(Pick::AskDeleteCustom(theme.id.clone(), theme.name.clone()));
-                }
-            }
-            let more = theme_tile_area(from, PRESETS.len() + custom.len());
-            if inside((more.0, more.1, more.2, TILE.1), (x, y)) {
-                return Some(Pick::OpenStudio);
-            }
+        if let Some((_, pick)) = small_ones(&self.items[i], from).into_iter().find(|b| inside(b.0, (x, y))) {
+            return Some(pick);
         }
         // One of several is chosen where the press ends, as above.
         if let Some(n) = tiles(&self.items[i], r).iter().position(|t| inside(t.0, (x, y))) {
@@ -1094,7 +1300,11 @@ impl Settings {
             item @ (Item::Path(_) | Item::Link { .. } | Item::Plugin(_) | Item::Input { .. } | Item::Guide(_) | Item::StudioBar { .. } | Item::CustomRow { .. } | Item::RenameField { .. } | Item::Pets { .. }) => {
                 buttons(item, from).into_iter().find(|b| inside(b.0, (x, y))).map(|b| b.1)
             }
-            Item::Slide { .. } if x >= X + W - INSET - SLIDER - 12.0 => {
+            Item::Slide { range, at, .. } if x >= X + W - INSET - SLIDER - 12.0 => {
+                // Taken beside its middle, the knob does not jump there.
+                let part = (at - range.0) as f32 / (range.1 - range.0).max(1) as f32;
+                let off = x - (X + W - INSET - SLIDER + PILL.0 / 2.0 + (SLIDER - PILL.0) * part);
+                self.off = if off.abs() <= PILL.0 / 2.0 + 2.0 { off } else { 0.0 };
                 self.held = Some(i);
                 self.slide(i, x, false)
             }
@@ -1312,7 +1522,7 @@ impl Settings {
         self.present(ui)?;
         let mut live = std::mem::take(&mut self.live);
         let items: Vec<_> = self.placed().collect();
-        let done = live.sync(ui, (&self.under, &self.over), &items, self.held);
+        let done = live.sync(ui, (&self.under, &self.over), &items, self.held.filter(|_| self.slid));
         drop(items);
         self.live = live;
         done?;
@@ -1357,8 +1567,7 @@ impl Settings {
     /// Puts the glass on the chosen section and tab.
     fn mark(&self, ui: &Ui) -> Result<()> {
         let (side, tab) = self.marked();
-        let at = SIDE_Y + section(side) as f32 * TAB;
-        self.thumbs[0].go(ui, (side != Page::Search).then_some((10.0, at + 3.0, SIDE - 20.0, TAB - 6.0)))?;
+        self.thumbs[0].go(ui, (side != Page::Search).then(|| side_glass(section(side))))?;
         let tab = tabs(self.page).iter().position(|t| t.0 == tab).map(|i| within(tab_areas(self.page)[i], 2.0));
         self.thumbs[1].go(ui, tab)
     }

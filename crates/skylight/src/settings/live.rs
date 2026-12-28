@@ -6,7 +6,7 @@ use super::*;
 use crate::views::parts::color;
 use crate::views::touch::Thumb;
 use std::collections::HashMap;
-use windows::Foundation::Numerics::Vector3;
+use windows::Foundation::Numerics::{Vector2, Vector3};
 use windows::UI::Composition::*;
 
 /// A knob is a pill, wider than it is high.
@@ -43,10 +43,62 @@ impl Blob {
     }
 }
 
+/// What a finger moves: white, and clear glass while it is held, as in Skylight
+/// Control.
+struct Knob {
+    visual: ContainerVisual,
+    white: Blob,
+    glass: ShapeVisual,
+}
+
+/// How much larger it is on both sides together while it is held.
+const LIFT: f32 = 6.0;
+
+impl Knob {
+    fn new(ui: &Ui, put: &ContainerVisual, size: (f32, f32)) -> Result<Self> {
+        let c = &ui.c;
+        let visual = c.CreateContainerVisual()?;
+        visual.SetSize(ui.v2(size))?;
+        visual.SetCenterPoint(ui.v3((size.0 / 2.0, size.1 / 2.0)))?;
+        put.Children()?.InsertAtTop(&visual)?;
+        let white = Blob::new(ui, &visual, size, (1.0, 1.0, 1.0))?;
+        let brush = |stops: &[(f32, f32)], to: (f32, f32)| -> Result<CompositionLinearGradientBrush> {
+            let brush = c.CreateLinearGradientBrush()?;
+            brush.SetStartPoint(Vector2 { x: 0.0, y: 0.0 })?;
+            brush.SetEndPoint(Vector2 { x: to.0, y: to.1 })?;
+            for (at, alpha) in stops {
+                brush.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(*at, color((1.0, 1.0, 1.0), *alpha))?)?;
+            }
+            Ok(brush)
+        };
+        let shape = c.CreateSpriteShapeWithGeometry(&white.outline)?;
+        shape.SetFillBrush(&brush(&[(0.0, 0.26), (0.35, 0.08), (0.75, 0.06), (1.0, 0.20)], (0.0, 1.0))?)?;
+        shape.SetStrokeBrush(&brush(&crate::shape::GLINT, (1.0, 1.0))?)?;
+        shape.SetStrokeThickness(ui.scale)?;
+        let glass = c.CreateShapeVisual()?;
+        glass.Shapes()?.Append(&shape)?;
+        glass.SetSize(ui.v2(size))?;
+        glass.SetOpacity(0.0)?;
+        visual.Children()?.InsertAtTop(&glass)?;
+        Ok(Self { visual, white, glass })
+    }
+
+    fn lift(&self, ui: &Ui, (w, h): (f32, f32), on: bool) -> Result<()> {
+        if !ui.motion {
+            return Ok(());
+        }
+        let more = if on { LIFT } else { 0.0 };
+        ui.lively(&self.visual, "Scale", Vector3 { x: 1.0 + more / w, y: 1.0 + more / h, z: 1.0 })?;
+        let (white, time) = if on { (0.0, 110) } else { (1.0, 260) };
+        ui.ease(&self.white.visual, "Opacity", white, time)?;
+        ui.ease(&self.glass, "Opacity", 1.0 - white, time)
+    }
+}
+
 struct Switch {
     root: ContainerVisual,
     green: Blob,
-    knob: Blob,
+    knob: Knob,
     on: bool,
 }
 
@@ -56,7 +108,7 @@ impl Switch {
         root.SetSize(ui.v2(SWITCH))?;
         put.Children()?.InsertAtTop(&root)?;
         let green = Blob::new(ui, &root, SWITCH, GREEN)?;
-        let knob = Blob::new(ui, &root, KNOB, (1.0, 1.0, 1.0))?;
+        let knob = Knob::new(ui, &root, KNOB)?;
         green.visual.SetOpacity(if on { 1.0 } else { 0.0 })?;
         knob.visual.SetOffset(ui.v3(Self::at(on)))?;
         Ok(Self { root, green, knob, on })
@@ -67,10 +119,33 @@ impl Switch {
         (if on { SWITCH.0 - KNOB.0 - gap } else { gap }, gap)
     }
 
+    /// Where the knob is when it is pulled this far, and whether that is on.
+    fn pulled(&self, by: f32) -> (f32, bool) {
+        let (off, on) = (Self::at(false).0, Self::at(true).0);
+        let x = (Self::at(self.on).0 + by).clamp(off, on);
+        (x, x > (off + on) / 2.0)
+    }
+
+    /// The knob goes with the finger, and the colour comes with it.
+    fn pull(&self, ui: &Ui, by: f32) -> Result<()> {
+        let (off, on) = (Self::at(false).0, Self::at(true).0);
+        let x = self.pulled(by).0;
+        ui.ease(&self.green.visual, "Opacity", (x - off) / (on - off), 1)?;
+        ui.put(&self.knob.visual, ui.v3((x, Self::at(true).1)))
+    }
+
+    fn lift(&self, ui: &Ui, on: bool) -> Result<()> {
+        self.knob.lift(ui, KNOB, on)
+    }
+
     fn turn(&mut self, ui: &Ui, on: bool) -> Result<()> {
         if self.on == on {
             return Ok(());
         }
+        self.rest(ui, on)
+    }
+
+    fn rest(&mut self, ui: &Ui, on: bool) -> Result<()> {
         self.on = on;
         ui.ease(&self.green.visual, "Opacity", if on { 1.0 } else { 0.0 }, if ui.motion { 180 } else { 1 })?;
         ui.lively(&self.knob.visual, "Offset", ui.v3(Self::at(on)))
@@ -81,7 +156,7 @@ struct Slider {
     root: ContainerVisual,
     /// Not for the colours, whose whole track says something.
     fill: Option<Blob>,
-    knob: Blob,
+    knob: Knob,
     part: f32,
 }
 
@@ -91,7 +166,7 @@ impl Slider {
         root.SetSize(ui.v2((SLIDER, PILL.1)))?;
         put.Children()?.InsertAtTop(&root)?;
         let fill = filled.then(|| Blob::new(ui, &root, (TRACK, TRACK), BLUE)).transpose()?;
-        let knob = Blob::new(ui, &root, PILL, (1.0, 1.0, 1.0))?;
+        let knob = Knob::new(ui, &root, PILL)?;
         let mut me = Self { root, fill, knob, part: -1.0 };
         me.set(ui, part, true)?;
         Ok(me)
@@ -110,15 +185,13 @@ impl Slider {
         }
         let at = ui.v3((x - PILL.0 / 2.0, 0.0));
         if at_once {
-            self.knob.visual.StopAnimation(&"Offset".into())?;
-            return self.knob.visual.SetOffset(at);
+            return ui.put(&self.knob.visual, at);
         }
         ui.lively(&self.knob.visual, "Offset", at)
     }
 
     fn hold(&self, ui: &Ui, on: bool) -> Result<()> {
-        let to = if on && ui.motion { 1.22 } else { 1.0 };
-        ui.lively(&self.knob.visual, "Scale", Vector3 { x: to, y: to, z: 1.0 })
+        self.knob.lift(ui, PILL, on)
     }
 }
 
@@ -193,21 +266,60 @@ impl Live {
         old.values().try_for_each(|part| gone(part, below, above))
     }
 
-    /// The knob or thumb of an item is held, or let go.
-    pub fn hold(&self, ui: &Ui, item: &Item, on: bool) -> Result<()> {
-        match want(item, &(0.0..0.0)).and_then(|(key, _)| self.parts.get(&key)) {
-            Some(Part::Slider(s)) => s.hold(ui, on),
-            Some(Part::Choice(t)) => t.lift(ui, on),
-            _ => Ok(()),
+    fn part(&self, item: &Item) -> Option<&Part> {
+        want(item, &(0.0..0.0)).and_then(|(key, _)| self.parts.get(&key))
+    }
+
+    /// The knob or thumb of an item is taken by a finger at `x`.
+    pub fn grab(&self, ui: &Ui, item: &Item, x: f32) -> Result<()> {
+        match self.part(item) {
+            Some(Part::Switch(s)) => s.lift(ui, true),
+            Some(Part::Slider(s)) => s.hold(ui, true),
+            Some(Part::Choice(t)) => t.grab(ui, x),
+            None => Ok(()),
         }
     }
 
-    /// The thumb of a choice follows the finger between its ends.
-    pub fn drag(&self, ui: &Ui, item: &Item, x: f32) -> Result<()> {
-        match want(item, &(0.0..0.0)).and_then(|(key, _)| self.parts.get(&key)) {
-            Some(Part::Choice(t)) => t.drag(ui, x),
-            _ => Ok(()),
+    pub fn let_go(&self, ui: &Ui, item: &Item) -> Result<()> {
+        match self.part(item) {
+            Some(Part::Switch(s)) => s.lift(ui, false),
+            Some(Part::Slider(s)) => s.hold(ui, false),
+            Some(Part::Choice(t)) => t.let_go(ui),
+            None => Ok(()),
         }
+    }
+
+    /// The thumb of a choice goes with the finger. Gives where its middle is.
+    pub fn pull(&self, ui: &Ui, item: &Item, x: f32) -> Result<Option<f32>> {
+        match (self.part(item), item) {
+            (Some(Part::Choice(t)), Item::Choice { options, .. }) => {
+                let all: Vec<Area> = choice_areas(options, 0.0).into_iter().map(|a| within(a, 2.0)).collect();
+                t.pull(ui, x, &all)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// The knob of a switch goes with the finger, which moved by so much.
+    pub fn pull_switch(&self, ui: &Ui, item: &Item, by: f32) -> Result<()> {
+        if let Some(Part::Switch(s)) = self.part(item) { s.pull(ui, by) } else { Ok(()) }
+    }
+
+    /// It is let go there, and goes to the closer end. True if that is the other one.
+    pub fn drop_switch(&mut self, ui: &Ui, item: &Item, by: f32) -> Result<bool> {
+        let Some((key, _)) = want(item, &(0.0..0.0)) else { return Ok(false) };
+        let Some(Part::Switch(s)) = self.parts.get_mut(&key) else { return Ok(false) };
+        let (was, on) = (s.on, s.pulled(by).1);
+        s.rest(ui, on)?;
+        Ok(was != on)
+    }
+}
+
+/// Where the switch of an item is, if it has one that can be used.
+pub(super) fn switch_area(item: &Item, r: &Range<f32>) -> Option<Area> {
+    match want(item, r)?.1 {
+        Want::Switch(at, _) => Some((at.0, at.1, SWITCH.0, SWITCH.1)),
+        _ => None,
     }
 }
 

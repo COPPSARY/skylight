@@ -73,7 +73,7 @@ pub struct Shape {
     center: f32,
     /// What the edge of the glass was last drawn for.
     #[cfg(windows)]
-    polished: Option<([u8; 3], lens::Body)>,
+    polished: Option<(lens::Look, lens::Body)>,
 }
 
 /// What lies under the colour, if anything does.
@@ -692,7 +692,7 @@ impl Shape {
     /// Windows only: a Mac blurs what is behind a window by itself and does not
     /// say what that is, and on Linux all of it is drawn by the processor.
     #[cfg(windows)]
-    pub fn polish(&mut self, ui: &Ui, pane: &lens::Pane, theme: &Theme, fresh: bool) -> Result<()> {
+    pub fn polish(&mut self, ui: &Ui, pane: &lens::Pane, theme: &Theme, fill: [u8; 3], fresh: bool) -> Result<()> {
         let Some((brush, image)) = self.paint.as_ref().and_then(|p| p.rim.as_ref()) else { return Ok(()) };
         let px = |v: f32| v * ui.scale;
         let body = lens::Body {
@@ -702,15 +702,21 @@ impl Shape {
             round: px(self.corners.1),
             scale: ui.scale,
         };
-        if self.rest.1 <= 0.0 || (!fresh && self.polished == Some((theme.line, body))) {
+        let turned = |[r, g, b]: [u8; 3]| [b, g, r];
+        let part = |percent: u32| percent as f32 / 100.0;
+        let look = lens::Look {
+            tint: turned(fill), cover: part(theme.cover),
+            light: turned(theme.line), edge: part(theme.edge), pen: px(theme.pen as f32), shine: part(theme.shine),
+            fine: 1.0,
+        };
+        if self.rest.1 <= 0.0 || (!fresh && self.polished == Some((look, body))) {
             return Ok(());
         }
-        let [r, g, b] = theme.line;
-        let f = lens::frame(pane, &body, [b, g, r], theme.shine as f32 / 100.0);
+        let f = lens::frame(pane, &body, &look);
         image.SetSurface(&ui.gpu.picture(&f.pixels, f.size)?)?;
         brush.SetInsetsWithValues(f.inset, f.inset, f.inset, f.inset)?;
         brush.SetInsetScales(f.per)?;
-        self.polished = Some((theme.line, body));
+        self.polished = Some((look, body));
         Ok(())
     }
 
@@ -764,6 +770,11 @@ impl Shape {
                 self.follow(ui, &v, "Offset", &at)?;
             }
             put.InsertAtTop(&v)?;
+            let v = c.CreateSpriteVisual()?;
+            v.SetRelativeSizeAdjustment(all)?;
+            v.SetBrush(&tint)?;
+            put.InsertAtTop(&v)?;
+            // It has the colour of the glass in it already.
             #[cfg(windows)]
             if let (Some((rim, _)), Part::Body) = (&paint.rim, part) {
                 let v = c.CreateSpriteVisual()?;
@@ -772,10 +783,6 @@ impl Shape {
                 self.follow(ui, &v, "Offset", "Vector3(p.x - b.Size.X / 2, -p.up, 0)")?;
                 put.InsertAtTop(&v)?;
             }
-            let v = c.CreateSpriteVisual()?;
-            v.SetRelativeSizeAdjustment(all)?;
-            v.SetBrush(&tint)?;
-            put.InsertAtTop(&v)?;
         }
         paint.tints.push(tint);
 
@@ -875,6 +882,14 @@ impl Paint {
         Ok(())
     }
 
+    /// Whether its edge is drawn from what is behind, light and all.
+    fn bends(&self) -> bool {
+        #[cfg(windows)]
+        return self.rim.is_some();
+        #[cfg(not(windows))]
+        false
+    }
+
     fn tune(&self, ui: &Ui, theme: &Theme, fill: [u8; 3], animate: bool) -> Result<()> {
         // The outline and shine go lightly over Apple's glass, so that its own rim
         // shows. A part squared is lighter, and can still be turned all the way up.
@@ -895,7 +910,7 @@ impl Paint {
             if apple { v * v } else { v }
         };
         for light in &self.shine {
-            light.SetOpacity(part(theme.shine))?;
+            light.SetOpacity(if self.bends() { 0.0 } else { part(theme.shine) })?;
         }
         if let Some(angel) = &self.angel {
             angel.recolour_fill(ui, theme.tint)?;
@@ -936,6 +951,8 @@ impl Paint {
         };
         // Apple's rim goes round corners only, so cut ones keep the whole line.
         let edge = if self.corner == Corner::Round { part(theme.edge) } else { theme.edge as f32 / 100.0 };
+        // Drawn light would lie on the real one.
+        let edge = if self.bends() { 0.0 } else { edge };
         // Nothing outlines it where it meets a camera.
         let top = if self.camera.is_some() { 0.0 } else { edge };
         let line = rgb(theme.line);
