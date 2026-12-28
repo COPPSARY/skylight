@@ -82,7 +82,7 @@ fn folder(path: &Path) -> (String, usize) {
         .collect();
     all.sort_by_cached_key(|(file, name)| (*file, name.to_lowercase()));
     let count = all.len();
-    let names = all.into_iter().take(NAMES).map(|(file, name)| if file { name } else { format!("{name}\\") });
+    let names = all.into_iter().take(NAMES).map(|(file, name)| if file { name } else { format!("{name}{}", std::path::MAIN_SEPARATOR) });
     (names.collect::<Vec<_>>().join("\n"), count)
 }
 
