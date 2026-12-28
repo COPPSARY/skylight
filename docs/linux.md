@@ -27,7 +27,7 @@ These are optional. The installer names the missing ones, and the rest works wit
 
 | Program | For | Package on Ubuntu |
 |---|---|---|
-| `pw-dump`, `pw-record` | The waveform, calls and app volumes, through PipeWire | `pipewire-bin` |
+| `pw-dump`, `pw-record` | The waveform, calls, app volumes, and saying when the volume changes, through PipeWire | `pipewire-bin` |
 | `wpctl` | Volume and mute | `wireplumber` |
 | `gsettings` | Keyboard shortcuts | `libglib2.0-bin` |
 | `zenity` or `kdialog` | Choosing a background picture | `zenity` or `kdialog` |
