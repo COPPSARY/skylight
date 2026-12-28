@@ -13,7 +13,7 @@ const PAD: f32 = 22.0;
 const WIDTH: f32 = W - 2.0 * PAD;
 const BUTTON: f32 = 38.0;
 const HALF: f32 = (WIDTH - 12.0) / 2.0;
-const ABOUT: &str = "Skylight will save a copy of each tool's settings, then add a few entries so usage and questions appear on the island.";
+const ABOUT: &str = "Skylight will save a copy of each settings file it changes, then add a few entries so usage and questions appear on the island.";
 
 fn question(pending: &[Pending]) -> String {
     let names: Vec<_> = pending.iter().map(|p| ai::name(ai::TOOLS[p.tool])).collect();

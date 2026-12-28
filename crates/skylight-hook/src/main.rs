@@ -28,13 +28,13 @@ fn main() {
     let grok_session = std::env::var("GROK_SESSION_ID").ok();
     let grok_event = std::env::var("GROK_HOOK_EVENT").ok();
     let grok_root = std::env::var("GROK_WORKSPACE_ROOT").ok();
-    // Grok also runs the Claude and Cursor hook files. Those calls belong to Grok.
-    if borrowed_by_grok(tool, grok_session.as_deref(), grok_event.as_deref()) {
-        if tool == CURSOR && matches!(mode.as_str(), "ask" | "step") {
-            println!("{}", json!({ "permission": "allow" }));
-        }
+    let grok_call = grok_env(grok_session.as_deref(), grok_event.as_deref());
+    // Grok also runs the Claude and Cursor hook files. Skip those only when
+    // Grok's own Skylight file will report the same call.
+    if borrowed_by_grok(tool, grok_call, grok_hook_installed()) {
         return;
     }
+    let tool = if grok_call && matches!(tool, HOOKED | CURSOR) { GROK } else { tool };
     let input = match tool {
         AGENT => adapt(&input),
         PLUGGED => adapt_plugged(input),
@@ -57,10 +57,6 @@ fn main() {
             // Says nothing about whether it may, which is for others to decide.
             if tool == AGENT {
                 println!("{{}}");
-            }
-            // Cursor treats a missing permission answer as a denial.
-            if tool == CURSOR {
-                println!("{}", json!({ "permission": "allow" }));
             }
         }
         _ => {
@@ -125,9 +121,33 @@ fn adapt(input: &Value) -> Value {
     out
 }
 
-/// True when Grok is running a hook that belongs to Claude or Cursor.
-fn borrowed_by_grok(tool: usize, session: Option<&str>, event: Option<&str>) -> bool {
-    matches!(tool, HOOKED | CURSOR) && [session, event].into_iter().flatten().any(|v| !v.is_empty())
+fn grok_env(session: Option<&str>, event: Option<&str>) -> bool {
+    [session, event].into_iter().flatten().any(|v| !v.is_empty())
+}
+
+/// True when Grok is running a Claude or Cursor hook and Grok's own file is installed.
+fn borrowed_by_grok(tool: usize, grok_call: bool, grok_installed: bool) -> bool {
+    grok_installed && grok_call && matches!(tool, HOOKED | CURSOR)
+}
+
+fn grok_folder() -> std::path::PathBuf {
+    match std::env::var_os("GROK_HOME").filter(|p| !p.is_empty()) {
+        Some(folder) => folder.into(),
+        None => {
+            let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+            std::path::PathBuf::from(std::env::var_os(home).unwrap_or_default()).join(".grok")
+        }
+    }
+}
+
+fn grok_hook_installed() -> bool {
+    grok_hook_installed_in(&grok_folder().join("hooks").join("skylight.json"))
+}
+
+fn grok_hook_installed_in(path: &std::path::Path) -> bool {
+    std::fs::read_to_string(path).ok().is_some_and(|text| {
+        text.contains("skylight-hook") || text.contains("island-hook")
+    })
 }
 
 /// Puts what Cursor sends into the words of the first tool.
@@ -138,7 +158,8 @@ fn adapt_cursor(input: &Value) -> Value {
         "beforeSubmitPrompt" => "UserPromptSubmit",
         "preToolUse" => "PreToolUse",
         "postToolUse" | "postToolUseFailure" => "PostToolUse",
-        "afterAgentResponse" => "Stop",
+        // A finished assistant message is not the end of the turn.
+        "afterAgentResponse" => "PostToolUse",
         "sessionEnd" => "SessionEnd",
         "stop" => match input["status"].as_str().unwrap_or("") {
             "aborted" => "Interrupt",
@@ -153,7 +174,7 @@ fn adapt_cursor(input: &Value) -> Value {
         "hook_event_name": name, "session_id": session, "cwd": folder,
         "tool_name": input["tool_name"], "tool_input": input["tool_input"],
     });
-    if name == "Stop" {
+    if matches!(raw, "afterAgentResponse" | "stop") {
         let reply = input["last_assistant_message"].as_str().or(input["text"].as_str());
         out["last_assistant_message"] = json!(reply);
     }
@@ -353,8 +374,9 @@ fn ask(input: &Value, tool: usize) {
     match decision {
         Some(decision) => println!("{decision}"),
         None if tool == AGENT => println!("{{}}"),
-        // Cursor blocks the call when a permission hook prints nothing.
-        None if tool == CURSOR => println!("{}", json!({ "permission": "allow" })),
+        // Cursor `preToolUse` treats `"allow"` as permission to proceed, and
+        // `"ask"` is not enforced. Only an explicit Allow click may allow.
+        // No answer prints nothing, which blocks rather than approving.
         None => {}
     }
 }
@@ -790,12 +812,29 @@ mod tests {
 
     #[test]
     fn grok_does_not_repeat_claude_or_cursor() {
-        assert!(borrowed_by_grok(HOOKED, Some("s"), None));
-        assert!(borrowed_by_grok(CURSOR, None, Some("pre_tool_use")));
-        assert!(!borrowed_by_grok(GROK, Some("s"), Some("stop")));
-        assert!(!borrowed_by_grok(HOOKED, None, None));
-        assert!(!borrowed_by_grok(HOOKED, Some(""), Some("")));
-        assert!(!borrowed_by_grok(PLUGGED, Some("s"), Some("stop")));
+        assert!(grok_env(Some("s"), None) && grok_env(None, Some("pre_tool_use")));
+        assert!(!grok_env(None, None) && !grok_env(Some(""), Some("")));
+        // Connected: Grok's own file reports the call, so the borrowed hook stays quiet.
+        assert!(borrowed_by_grok(HOOKED, true, true));
+        assert!(borrowed_by_grok(CURSOR, true, true));
+        // Not connected: the borrowed hook is the only one Grok will run.
+        assert!(!borrowed_by_grok(HOOKED, true, false));
+        assert!(!borrowed_by_grok(CURSOR, true, false));
+        assert!(!borrowed_by_grok(GROK, true, true));
+        assert!(!borrowed_by_grok(HOOKED, false, true));
+        assert!(!borrowed_by_grok(PLUGGED, true, true));
+    }
+
+    #[test]
+    fn grok_home_and_hook_file_are_found() {
+        let dir = std::env::temp_dir().join(format!("skylight-grok-hook-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("hooks")).unwrap();
+        let file = dir.join("hooks").join("skylight.json");
+        assert!(!grok_hook_installed_in(&file));
+        std::fs::write(&file, r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"C:/x/skylight-hook.exe reply 5"}]}]}}"#).unwrap();
+        assert!(grok_hook_installed_in(&file));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -804,8 +843,9 @@ mod tests {
         let start = e(json!({ "hook_event_name": "sessionStart", "session_id": "s", "conversation_id": "c", "workspace_roots": ["C:/work/site"] })).unwrap();
         assert_eq!((start["phase"].as_str(), start["folder"].as_str(), start["from"].as_u64(), start["session"].as_str()), (Some("idle"), Some("site"), Some(4), Some("s")));
         assert_eq!(e(json!({ "hook_event_name": "beforeSubmitPrompt", "conversation_id": "c" })).unwrap()["phase"], "working");
-        let done = e(json!({ "hook_event_name": "afterAgentResponse", "conversation_id": "c", "text": "Hi" })).unwrap();
-        assert_eq!((done["phase"].as_str(), done["reply"].as_str()), (Some("done"), Some("Hi")));
+        let said = e(json!({ "hook_event_name": "afterAgentResponse", "conversation_id": "c", "text": "Hi" })).unwrap();
+        assert_eq!((said["phase"].as_str(), said["reply"].as_str()), (Some("working"), Some("Hi")));
+        assert_eq!(e(json!({ "hook_event_name": "stop", "status": "completed", "conversation_id": "c" })).unwrap()["phase"], "done");
         assert_eq!(e(json!({ "hook_event_name": "stop", "status": "aborted", "conversation_id": "c" })).unwrap()["phase"], "idle");
         assert_eq!(e(json!({ "hook_event_name": "stop", "status": "error", "conversation_id": "c" })).unwrap()["phase"], "done");
         assert_eq!(e(json!({ "hook_event_name": "sessionEnd", "conversation_id": "c" })).unwrap()["phase"], "gone");
@@ -836,6 +876,11 @@ mod tests {
         assert_eq!(question(&call, GROK).unwrap()["detail"], "npm test");
         assert!(decision("allow", &call, GROK).is_none());
         assert_eq!(decision("deny", &call, GROK).unwrap(), json!({ "decision": "deny", "reason": "The user said no." }));
+        // A Cursor hook that Grok runs, while Grok itself is not connected, still speaks Grok.
+        let borrowed = adapt_grok(&json!({
+            "hookEventName": "pre_tool_use", "sessionId": "g", "toolName": "run_terminal_command", "toolInput": { "command": "ls" },
+        }), None, None, None);
+        assert_eq!(question(&borrowed, GROK).unwrap()["from"], 5);
         let step = about(&adapt_grok(&json!({
             "hook_event_name": "PreToolUse", "sessionId": "g", "toolName": "read_file", "toolInput": { "target_file": "/secret/a.rs" },
         }), None, None, None), GROK).unwrap();

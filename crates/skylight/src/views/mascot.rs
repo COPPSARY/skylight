@@ -11,6 +11,8 @@ use windows::UI::Composition::{AnimationDelayBehavior, AnimationIterationBehavio
 
 const CORAL: (f32, f32, f32) = (0.85, 0.47, 0.34);
 const SKY: (f32, f32, f32) = (0.24, 0.55, 1.0);
+const MINT: (f32, f32, f32) = (0.35, 0.78, 0.62);
+const VIOLET: (f32, f32, f32) = (0.62, 0.48, 0.95);
 /// What lies over the blue of the arch: middle and radius on the grid of the
 /// icon, and the colour.
 const GLOWS: [((f32, f32), f32, (f32, f32, f32)); 3] = [
@@ -25,8 +27,8 @@ pub fn draw(c: &Canvas, tool: usize, at: (f32, f32), size: f32, alpha: f32) -> R
         0 => &icons::SPARK,
         1 => &icons::KNOT,
         2 => &icons::ARCH,
-        4 => &icons::SPARK,
-        5 => &icons::KNOT,
+        4 => &icons::PROMPT,
+        5 => &icons::BOLT,
         _ => &icons::FRAME,
     };
     tinted(c, icon, at, size, tint(tool), alpha)?;
@@ -52,7 +54,7 @@ pub fn spin(ui: &Ui, on: &CompositionObject, time: u64) -> Result<()> {
 
 /// The colour that stands for a tool.
 pub fn tint(tool: usize) -> (f32, f32, f32) {
-    match tool { 0 | 4 => CORAL, 2 | 5 => SKY, _ => crate::theme::ink() }
+    match tool { 0 => CORAL, 2 => SKY, 4 => MINT, 5 => VIOLET, _ => crate::theme::ink() }
 }
 
 pub struct Mascot {

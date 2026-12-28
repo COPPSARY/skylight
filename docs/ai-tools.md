@@ -31,8 +31,9 @@ follows **Alerts while hidden** in settings.
 - **Show what they are doing**, under "AI tools", turns it off.
 - **With the name of the file** leaves the name out: "Claude updating a file".
 
-When it shows depends on the tool. The hooked tool, the third tool, Cursor and Grok tell each step as it begins, with one more entry
-in their settings, which is only there while this is on. It starts a small program for each step.
+When it shows depends on the tool. The hooked tool, the third tool and Grok tell each step as it begins, with one more entry
+in their settings, which is only there while this is on. Cursor tells each step after it runs, because
+its earlier hook can only allow or deny the call. It starts a small program for each step.
 The third tool waits for that program, which takes a moment; the hooked tool does not. The fourth tool
 tells them through its plugin, and waits for nothing. The tool that keeps logs
 needs no entry, but its log is only looked at every few seconds, so there the line can come up to eight seconds late.
@@ -65,7 +66,8 @@ What works depends on the tool:
 
 The third tool does not tell when it needs permission. "Approve commands here" under "AI tools" therefore
 asks before every command, even those it would run by itself. It is off until you turn it on.
-Cursor and Grok have the same switch, also off until you turn it on.
+Cursor and Grok have the same switch, also off until you turn it on. For those two it asks before
+each shell command.
 
 The third tool counts as busy while the island waits for your reply, which is why that time is short.
 
@@ -89,11 +91,13 @@ For Cursor it adds entries to `hooks.json` in the `.cursor` folder of your home 
 hooks you already had. The first time, it saves a copy beside that file. Cursor reads the hooks for
 your next message.
 
-For Grok it writes one file of its own, `hooks/skylight.json` in the `.grok` folder, and removes that
-file when you turn Grok off. A file of that name which is not Skylight's is left alone. Other Grok
+For Grok it writes one file of its own, `hooks/skylight.json` in Grok's folder. That folder is
+`.grok` in your home folder, or the folder in `GROK_HOME` when that is set. The file is removed
+when you turn Grok off. A file of that name which is not Skylight's is left alone. Other Grok
 settings are not changed. Grok loads hooks when a session starts, so start a new session once after
-connecting. Grok also reads the Claude and Cursor hook files. When those run inside Grok, Skylight
-leaves the event to Grok's own file, so the same step is not shown twice.
+connecting. Grok also reads the Claude and Cursor hook files. When Grok is connected, Skylight
+leaves those borrowed calls to Grok's own file, so the same step is not shown twice. When Grok is
+not connected, a borrowed Claude or Cursor hook still reports the Grok session, as Grok.
 
 Choose **Not now** to leave those tools off. You can turn them on one at a time under **AI tools**
 in settings. If you leave the card unanswered, swipe to it on the open island or wait for the

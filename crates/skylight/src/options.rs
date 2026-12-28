@@ -234,12 +234,12 @@ impl App {
                     }
                     if i == 4 && found && on {
                         let label = fill(tr("Approve {} commands here"), &[("", &ai::name(tool))]);
-                        let note = tr("Asks before every one, even those it runs by itself");
+                        let note = tr("Asks before each shell command");
                         rows.push(switch(&label, c.cursor_commands, Pick::CursorCommands).note(note.into()));
                     }
                     if i == 5 && found && on {
                         let label = fill(tr("Approve {} commands here"), &[("", &ai::name(tool))]);
-                        let note = tr("Asks before every one, even those it runs by itself");
+                        let note = tr("Asks before each shell command");
                         rows.push(switch(&label, c.grok_commands, Pick::GrokCommands).note(note.into()));
                     }
                 }

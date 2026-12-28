@@ -82,14 +82,28 @@ pub fn change(
 }
 
 fn settings(tool: usize) -> PathBuf {
+    if tool == 5 {
+        return grok_folder().join("hooks/skylight.json");
+    }
     home().join(match tool {
         0 => ".claude/settings.json",
         1 => ".codex/hooks.json",
         2 => ".gemini/config/hooks.json",
         4 => ".cursor/hooks.json",
-        5 => ".grok/hooks/skylight.json",
         _ => return plugged_folder().join("plugins/skylight.js"),
     })
+}
+
+/// Grok's folder: `GROK_HOME` when that is set, otherwise `.grok` in the home folder.
+fn grok_folder() -> PathBuf {
+    grok_folder_from(std::env::var_os("GROK_HOME").as_deref())
+}
+
+fn grok_folder_from(set: Option<&std::ffi::OsStr>) -> PathBuf {
+    match set.filter(|p| !p.is_empty()) {
+        Some(folder) => PathBuf::from(folder),
+        None => home().join(GROK),
+    }
 }
 
 /// Where the fourth tool keeps its settings: `.config` in the home folder on
@@ -111,7 +125,7 @@ pub fn available(tool: usize) -> bool {
         2 => ["", "-cli", "-ide"].iter().any(|kind| home().join(format!("{AGENT}{kind}")).is_dir()),
         3 => plugged_folder().is_dir(),
         4 => home().join(CURSOR).is_dir(),
-        5 => home().join(GROK).is_dir(),
+        5 => grok_folder().is_dir(),
         _ => false,
     }
 }
@@ -125,9 +139,9 @@ pub fn present(tool: usize) -> bool {
     fs::read_to_string(settings(tool)).is_ok_and(|s| has_skylight_entry(&s, tool, true))
 }
 
-/// Reads the currently authorized command-approval policy from tool 2's
-/// installed hook entry, if present. Returns `None` when not installed or when
-/// the tool uses a different schema.
+/// Reads the currently authorized command-approval policy from the installed
+/// hook entry of tool 2, Cursor or Grok. Returns `None` when not installed or
+/// when the tool uses a different schema.
 pub fn installed_commands(tool: usize) -> Option<bool> {
     let text = fs::read_to_string(settings(tool)).ok()?;
     match tool {
@@ -444,9 +458,18 @@ fn write(path: &Path, exe: Option<&str>, tool: usize, extra: Extra) -> io::Resul
             fs::write(path.with_extension("json.before-skylight"), &text)?;
         }
     }
+    // A Cursor file that Skylight created holds only the version after we leave.
+    if tool == 4 && exe.is_none() && cursor_only_version(&all) {
+        return fs::remove_file(path);
+    }
     let new = path.with_extension("json.skylight-new");
     fs::write(&new, serde_json::to_string_pretty(&all)? + "\n")?;
     fs::rename(new, path)
+}
+
+fn cursor_only_version(all: &Map<String, Value>) -> bool {
+    all.len() == 1 && all.get("version") == Some(&json!(1))
+        || all.is_empty()
 }
 
 /// Where the hook program comes from: the folder this program is in.
@@ -509,8 +532,10 @@ fn add(all: &mut Map<String, Value>, exe: &str, tool: usize, extra: Extra) -> io
         if extra.cursor_commands {
             push("preToolUse", json!({ "command": line(&format!("ask {tool}")), "matcher": "Shell", "timeout": ASKS }))?;
         }
+        // `preToolUse` is a permission hook: allow proceeds and a missing answer
+        // blocks. Steps are told after the tool runs, where no answer is needed.
         if extra.steps {
-            push("preToolUse", json!({ "command": line(&format!("step {tool}")), "matcher": CURSOR_STEPS, "timeout": 5 }))?;
+            push("postToolUse", json!({ "command": line(&format!("step {tool}")), "matcher": CURSOR_STEPS, "timeout": 5 }))?;
         }
         return push("stop", json!({ "command": line(&format!("reply {tool}")), "timeout": REPLIES, "loop_limit": Value::Null }));
     }
@@ -520,8 +545,7 @@ fn add(all: &mut Map<String, Value>, exe: &str, tool: usize, extra: Extra) -> io
             hooks.entry(event).or_insert_with(|| json!([])).as_array_mut().ok_or_else(odd).map(|list| list.push(group))
         };
         for event in GROK_EVENTS {
-            let time = if event == "SessionEnd" { 5 } else { 5 };
-            push(event, json!({ "hooks": [run("event", time)] }))?;
+            push(event, json!({ "hooks": [run("event", 5)] }))?;
         }
         if extra.grok_commands {
             push("PreToolUse", json!({ "matcher": "run_terminal_command|Bash", "hooks": [run("ask", ASKS)] }))?;
@@ -1124,7 +1148,8 @@ mod tests {
         assert_eq!(all["version"], 1);
         assert_eq!(all["hooks"]["stop"].as_array().unwrap().len(), 2);
         assert_eq!(all["hooks"]["stop"][0]["command"], "my-own");
-        assert!(all["hooks"]["preToolUse"].as_array().unwrap().iter().any(|e| e["command"].as_str().unwrap().contains("step 4")));
+        assert!(all["hooks"]["postToolUse"].as_array().unwrap().iter().any(|e| e["command"].as_str().unwrap().contains("step 4")));
+        assert!(!all["hooks"]["preToolUse"].as_array().unwrap().iter().any(|e| e["command"].as_str().is_some_and(|c| c.contains("step 4"))));
         assert!(!Value::Object(all.clone()).to_string().contains("ask 4"));
         let text = serde_json::to_string(&all).unwrap();
         assert!(has_skylight_entry(&text, 4, false));
@@ -1138,6 +1163,34 @@ mod tests {
         remove(&mut all);
         add(&mut all, "C:/x/skylight-hook.exe", 4, NONE).unwrap();
         assert_eq!(cursor_commands_in(&Value::Object(all.clone()).to_string()), Some(false));
+    }
+
+    #[test]
+    fn quoted_hook_paths_keep_their_mode() {
+        assert_eq!(command_mode(r#""C:/a b/skylight-hook.exe" ask 4"#), Some("ask"));
+        assert_eq!(command_mode("C:/x/skylight-hook.exe step 4"), Some("step"));
+        assert_eq!(command_mode(r#""C:/a b/skylight-hook.exe" reply 5"#), Some("reply"));
+    }
+
+    #[test]
+    fn grok_home_overrides_the_default_folder() {
+        let home = home();
+        assert_eq!(grok_folder_from(None), home.join(GROK));
+        assert_eq!(grok_folder_from(Some(std::ffi::OsStr::new(""))), home.join(GROK));
+        assert_eq!(grok_folder_from(Some(std::ffi::OsStr::new("/custom/grok"))), PathBuf::from("/custom/grok"));
+    }
+
+    #[test]
+    fn disconnecting_cursor_removes_a_file_that_only_held_our_hooks() {
+        let dir = std::env::temp_dir().join(format!("skylight-cursor-orphan-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("hooks.json");
+        write(&file, Some("C:/x/skylight-hook.exe"), 4, NONE).unwrap();
+        assert!(file.exists());
+        write(&file, None, 4, NONE).unwrap();
+        assert!(!file.exists());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
