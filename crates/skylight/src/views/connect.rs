@@ -18,6 +18,7 @@ const ABOUT: &str = "Skylight will save a copy of each tool's settings, then add
 fn question(pending: &[Pending]) -> String {
     let names: Vec<_> = pending.iter().map(|p| ai::name(ai::TOOLS[p.tool])).collect();
     match &names[..] {
+        [a, b, c, d] => fill(tr("Connect to {}, {}, {}, and {}?"), &[("", a), ("", b), ("", c), ("", d)]),
         [a, b, c] => fill(tr("Connect to {}, {}, and {}?"), &[("", a), ("", b), ("", c)]),
         [a, b] => fill(tr("Connect to {} and {}?"), &[("", a), ("", b)]),
         _ => fill(tr("Connect to {}?"), &[("", &names.join(", "))]),

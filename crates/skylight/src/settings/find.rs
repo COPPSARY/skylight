@@ -42,7 +42,7 @@ const WORDS: &[(&str, &str)] = &[
     ("Emoji", "icon logo symbol"),
     ("Keyboard shortcuts", "hotkey hotkeys keys"),
     ("Show AI usage", "tokens limit claude codex"),
-    ("Show what they are doing", "steps progress activity status claude codex working"),
+    ("Show what they are doing", "steps progress activity status claude codex opencode working"),
     ("With the name of the file", "privacy private hide steps path"),
     ("Support Skylight", "donate sponsor money"),
     ("Quit Skylight", "exit close stop"),

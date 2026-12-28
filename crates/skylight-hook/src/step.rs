@@ -24,7 +24,7 @@ pub fn step(tool: &str, input: &Value) -> Option<(&'static str, Option<String>)>
         "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => (EDIT, file()),
         "write_to_file" | "replace_file_content" | "multi_replace_file_content" => (EDIT, file()),
         "Read" | "view_file" => (READ, file()),
-        "Bash" | "PowerShell" | "run_command" => {
+        "Bash" | "PowerShell" | "Shell" | "run_command" => {
             let line = ["command", "CommandLine"].iter().find_map(|k| input[*k].as_str());
             (command(line.unwrap_or("")), None)
         }
@@ -34,6 +34,26 @@ pub fn step(tool: &str, input: &Value) -> Option<(&'static str, Option<String>)>
         "Task" | "Agent" => (HELPER, None),
         _ => return None,
     })
+}
+
+/// The names of the fourth tool in the words of the first. Others stay.
+pub fn plugged(tool: &str) -> &str {
+    match tool {
+        "bash" => "Shell",
+        "edit" | "apply_patch" => "Edit",
+        "write" => "Write",
+        "read" => "Read",
+        "glob" | "list" => "Glob",
+        "grep" => "Grep",
+        "webfetch" => "WebFetch",
+        "websearch" => "WebSearch",
+        "task" => "Task",
+        "question" => "AskUserQuestion",
+        // These two are asked about, but are no tools.
+        "external_directory" => "Outside folder",
+        "doom_loop" => "Repeated call",
+        other => other,
+    }
 }
 
 /// The last part of a path, whichever system it is from.

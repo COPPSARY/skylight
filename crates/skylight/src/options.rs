@@ -159,7 +159,8 @@ impl App {
         match i {
             0 => self.config.hooked = on,
             1 => self.config.logged = on,
-            _ => self.config.agent = on,
+            2 => self.config.agent = on,
+            _ => self.config.plugged = on,
         }
         if i == 0 {
             ai::recall();
@@ -201,6 +202,8 @@ impl App {
                         // It runs nothing of others until the user agrees.
                         (_, true, _) if i == 1 => tr("On. To answer it here, type /hooks in it and trust Skylight"),
                         (_, true, false) if i == 2 => tr("On. Appears after your next message"),
+                        // It loads plugins only as it starts.
+                        (_, true, false) if i == 3 => tr("On. Appears after you restart it"),
                         (_, true, false) => tr("On. Appears after your next message in a terminal"),
                         (_, true, true) => tr_ctx("On", "ai"),
                     };
@@ -2365,15 +2368,19 @@ fn apply_external_ai_consent(before: &Config, incoming: &mut Config) {
     if !before.agent && incoming.agent {
         incoming.agent = false;
     }
+    if !before.plugged && incoming.plugged {
+        incoming.plugged = false;
+    }
     // Command approval prompts may only be changed explicitly in the settings window.
     incoming.commands = before.commands;
 }
 
-fn external_ai_disconnects(before: &Config, now: &Config) -> [bool; 3] {
+fn external_ai_disconnects(before: &Config, now: &Config) -> [bool; ai::TOOLS.len()] {
     [
         before.hooked && !now.hooked,
         before.logged && !now.logged,
         before.agent && !now.agent,
+        before.plugged && !now.plugged,
     ]
 }
 
@@ -2526,22 +2533,23 @@ mod tests {
 
     #[test]
     fn external_ai_edits_disconnect_disabled_tools_and_never_enable_hooks() {
-        let all_off = Config { hooked: false, logged: false, agent: false, commands: true, ..Config::default() };
-        let mut incoming_on = Config { hooked: true, logged: true, agent: true, commands: false, ..Config::default() };
+        let all_off = Config { hooked: false, logged: false, agent: false, plugged: false, commands: true, ..Config::default() };
+        let mut incoming_on = Config { hooked: true, logged: true, agent: true, plugged: true, commands: false, ..Config::default() };
         apply_external_ai_consent(&all_off, &mut incoming_on);
         assert!(!incoming_on.hooked);
         assert!(!incoming_on.agent);
+        assert!(!incoming_on.plugged);
         assert!(incoming_on.commands);
         assert!(incoming_on.logged);
-        assert_eq!(external_ai_disconnects(&all_off, &incoming_on), [false, false, false]);
+        assert_eq!(external_ai_disconnects(&all_off, &incoming_on), [false; 4]);
 
-        let all_on = Config { hooked: true, logged: true, agent: true, commands: true, ..Config::default() };
+        let all_on = Config { hooked: true, logged: true, agent: true, plugged: true, commands: true, ..Config::default() };
         let mut incoming_off = all_off.clone();
         apply_external_ai_consent(&all_on, &mut incoming_off);
-        assert_eq!(external_ai_disconnects(&all_on, &incoming_off), [true, true, true]);
+        assert_eq!(external_ai_disconnects(&all_on, &incoming_off), [true; 4]);
         assert_eq!(
             external_ai_disconnects(&all_on, &Config { hooked: false, logged: true, agent: true, ..all_on.clone() }),
-            [true, false, false],
+            [true, false, false, false],
         );
     }
 

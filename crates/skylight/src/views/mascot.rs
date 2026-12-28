@@ -24,10 +24,11 @@ pub fn draw(c: &Canvas, tool: usize, at: (f32, f32), size: f32, alpha: f32) -> R
     let icon = match tool {
         0 => &icons::SPARK,
         1 => &icons::KNOT,
-        _ => &icons::ARCH,
+        2 => &icons::ARCH,
+        _ => &icons::FRAME,
     };
     tinted(c, icon, at, size, tint(tool), alpha)?;
-    if tool > 1 {
+    if tool == 2 {
         for (middle, radius, tint) in GLOWS {
             let corner = (at.0 - size / 2.0, at.1 - size / 2.0, size);
             let ink = c.glow(middle, radius, tint, alpha)?;
@@ -49,7 +50,7 @@ pub fn spin(ui: &Ui, on: &CompositionObject, time: u64) -> Result<()> {
 
 /// The colour that stands for a tool.
 pub fn tint(tool: usize) -> (f32, f32, f32) {
-    match tool { 0 => CORAL, 1 => crate::theme::ink(), _ => SKY }
+    match tool { 0 => CORAL, 2 => SKY, _ => crate::theme::ink() }
 }
 
 pub struct Mascot {
@@ -114,8 +115,8 @@ impl Mascot {
             self.root.SetRotationAngleInDegrees(0.0)?;
             return self.root.SetScale(Vector3 { x: 1.0, y: 1.0, z: 1.0 });
         }
-        // The spark flares up and shrinks; the knot mostly turns. The arch has
-        // an up and a down, so it only breathes.
+        // The spark flares up and shrinks; the knot mostly turns. The arch and
+        // the frame have an up and a down, so they only breathe.
         let (turn, beat, low) = match self.tool { 0 => (9000, 1300, 0.55), 1 => (4200, 2100, 0.86), _ => (0, 1500, 0.68) };
         if turn > 0 {
             spin(ui, &self.root.cast()?, turn)?;

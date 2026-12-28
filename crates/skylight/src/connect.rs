@@ -1,7 +1,8 @@
-//! Adds this app's hooks to the AI tools' settings, and removes them.
+//! Adds this app's hooks to the AI tools' settings, and removes them. One tool
+//! takes a plugin of its own instead, a file that is ours from end to end.
 
 use crate::i18n::{fill, tr};
-use crate::sources::ai::{home, name, AGENT, HOOKED, LOGGED, TOOLS};
+use crate::sources::ai::{home, name, AGENT, HOOKED, LOGGED, PLUGGED, TOOLS};
 use serde_json::{json, Map, Value};
 use std::{fs, io, path::{Path, PathBuf}};
 
@@ -16,6 +17,12 @@ const STEPS: &str = "Edit|MultiEdit|Write|NotebookEdit|Read|Bash|PowerShell|Grep
 /// The same for the third tool. Its commands are left out where they are asked
 /// about, so that only one entry of ours has a say in them.
 const AGENT_STEPS: &str = "write_to_file|replace_file_content|multi_replace_file_content|view_file|grep_search|find_by_name|list_dir|search_web|read_url_content";
+/// The same for the fourth tool, by the names it has for them.
+const PLUGGED_STEPS: [&str; 11] = ["edit", "write", "apply_patch", "read", "bash", "grep", "glob", "list", "webfetch", "websearch", "task"];
+/// Its plugin, with a few places to fill in.
+const PLUGIN: &str = include_str!("opencode.js");
+/// The first line of the plugin, by which it is known to be ours.
+const MARK: &str = "// Skylight plugin for OpenCode.";
 /// Our entry where a file has one entry for each program.
 const OURS: &str = "skylight";
 /// How long a tool lets the user think, and a finished session stay open for a
@@ -64,8 +71,19 @@ fn settings(tool: usize) -> PathBuf {
     home().join(match tool {
         0 => ".claude/settings.json",
         1 => ".codex/hooks.json",
-        _ => ".gemini/config/hooks.json",
+        2 => ".gemini/config/hooks.json",
+        _ => return plugged_folder().join("plugins/skylight.js"),
     })
+}
+
+/// Where the fourth tool keeps its settings: `.config` in the home folder on
+/// every system, unless `XDG_CONFIG_HOME` says otherwise.
+fn plugged_folder() -> PathBuf {
+    let set = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
+    match set {
+        Some(config) => config.join(PLUGGED.trim_start_matches(".config/")),
+        None => home().join(PLUGGED),
+    }
 }
 
 /// False when the tool is not installed, so there is nothing to connect.
@@ -74,7 +92,8 @@ pub fn available(tool: usize) -> bool {
         0 => home().join(HOOKED).is_dir(),
         1 => home().join(LOGGED).is_dir(),
         // The same tool as an app, for the terminal and as an editor.
-        _ => ["", "-cli", "-ide"].iter().any(|kind| home().join(format!("{AGENT}{kind}")).is_dir()),
+        2 => ["", "-cli", "-ide"].iter().any(|kind| home().join(format!("{AGENT}{kind}")).is_dir()),
+        _ => plugged_folder().is_dir(),
     }
 }
 
@@ -157,6 +176,9 @@ fn ours_object_has_entry(ours: &Value, accept_old: bool) -> bool {
 }
 
 fn has_skylight_entry(text: &str, tool: usize, accept_old: bool) -> bool {
+    if tool == 3 {
+        return text.starts_with(MARK);
+    }
     let Some(all) = parse_settings_json(text) else { return false };
     if tool == 2 {
         return all.get(OURS).is_some_and(|o| ours_object_has_entry(o, accept_old));
@@ -219,11 +241,15 @@ fn renew_at(
         extra.commands
     };
     let extra = Extra { commands, ..extra };
-    let current = parse_settings_json(&text).is_some_and(|now| {
-        let mut new = now.clone();
-        remove(&mut new);
-        add(&mut new, exe, tool, extra).is_ok() && new == now
-    });
+    let current = if tool == 3 {
+        text == plugin(exe, extra)
+    } else {
+        parse_settings_json(&text).is_some_and(|now| {
+            let mut new = now.clone();
+            remove(&mut new);
+            add(&mut new, exe, tool, extra).is_ok() && new == now
+        })
+    };
     place(current)?;
     if !current {
         write(path, Some(exe), tool, extra)?;
@@ -244,8 +270,48 @@ pub fn leave() {
     }
 }
 
+/// The plugin of the fourth tool, that runs the hook program `exe`.
+fn plugin(exe: &str, extra: Extra) -> String {
+    let steps: &[&str] = if extra.steps { &PLUGGED_STEPS } else { &[] };
+    PLUGIN
+        // A copy of the source can have the other line ends.
+        .replace("\r\n", "\n")
+        .replace("__STEPS__", &json!(steps).to_string())
+        .replace("__ASKS__", &ASKS.to_string())
+        .replace("__REPLIES__", &REPLIES.to_string())
+        // Last, as a path may hold anything.
+        .replace("__HOOK__", &json!(exe).to_string())
+}
+
+/// Puts the plugin in place, or takes it away. A file of the same name that is
+/// not ours stays as it is.
+fn write_plugin(path: &Path, exe: Option<&str>, extra: Extra) -> io::Result<()> {
+    let old = match fs::read_to_string(path) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let foreign = old.as_ref().is_some_and(|text| !has_skylight_entry(text, 3, false));
+    let Some(exe) = exe else {
+        return if old.is_some() && !foreign { fs::remove_file(path) } else { Ok(()) };
+    };
+    if foreign {
+        return Err(io::Error::other(tr("unexpected settings layout")));
+    }
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    // The tool only loads files that end in `js` or `ts`.
+    let new = path.with_extension("js.skylight-new");
+    fs::write(&new, plugin(exe, extra))?;
+    fs::rename(new, path)
+}
+
 /// Rewrites one settings file, with our entries for `exe` or without them.
 fn write(path: &Path, exe: Option<&str>, tool: usize, extra: Extra) -> io::Result<()> {
+    if tool == 3 {
+        return write_plugin(path, exe, extra);
+    }
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -564,6 +630,39 @@ mod tests {
     }
 
     #[test]
+    fn the_plugin_is_one_file_of_our_own() {
+        let dir = std::env::temp_dir().join(format!("skylight-plugin-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let file = dir.join("plugins/skylight.js");
+        // Nothing is made for one that was never connected.
+        write(&file, None, 3, STEPPED).unwrap();
+        assert!(!dir.exists());
+
+        write(&file, Some("C:/a \"b\"/skylight-hook.exe"), 3, STEPPED).unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(has_skylight_entry(&text, 3, false) && has_skylight_entry(&text, 3, true));
+        assert!(text.contains(r#"const HOOK = "C:/a \"b\"/skylight-hook.exe";"#));
+        assert!(text.contains(r#"const STEPS = ["edit","#) && !text.contains("__"), "every place is filled in");
+        assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);
+
+        // Brought up to date only when something changed.
+        assert!(!renew_at(&file, "C:/a \"b\"/skylight-hook.exe", 3, STEPPED, |_| Ok(())).unwrap());
+        assert!(renew_at(&file, "C:/a \"b\"/skylight-hook.exe", 3, NONE, |_| Ok(())).unwrap());
+        assert!(fs::read_to_string(&file).unwrap().contains("const STEPS = [];"));
+        write(&file, None, 3, NONE).unwrap();
+        assert!(!file.exists() && file.parent().unwrap().exists());
+
+        // A file of the user under the same name is neither changed nor removed.
+        let mine = "export const Mine = async () => ({});\n";
+        fs::write(&file, mine).unwrap();
+        assert!(!has_skylight_entry(mine, 3, true));
+        assert!(write(&file, Some("x/skylight-hook"), 3, NONE).is_err());
+        write(&file, None, 3, NONE).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), mine);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn steps_are_heard_only_when_wanted() {
         for tool in [0, 2] {
             let (mut with, mut without) = (Map::new(), Map::new());
@@ -585,6 +684,10 @@ mod tests {
     fn every_step_that_is_heard_says_something() {
         for tool in STEPS.split('|').chain(AGENT_STEPS.split('|')).chain(["run_command"]) {
             assert!(skylight_hook::step::step(tool, &json!({})).is_some(), "{tool}");
+        }
+        // The hook program puts these into the words of the first tool before it looks.
+        for tool in PLUGGED_STEPS {
+            assert!(skylight_hook::step::step(skylight_hook::step::plugged(tool), &json!({})).is_some(), "{tool}");
         }
     }
 

@@ -1,7 +1,7 @@
 //! AI coding tools: how much of each limit is used, and what they are doing.
-//! Two tools report through hooks and a named pipe. The other keeps a local
-//! log that is read from the end, and uses the hooks only for its questions.
-//! No account tokens are touched.
+//! Two tools report through hooks and a named pipe, and one through a plugin
+//! that does the same. The other keeps a local log that is read from the end,
+//! and uses the hooks only for its questions. No account tokens are touched.
 
 use super::apps::{exe, stem};
 use super::{post, Event};
@@ -25,7 +25,9 @@ use sys::{called, listen, running, Line, HOME};
 pub const HOOKED: &str = ".claude";
 pub const LOGGED: &str = ".codex";
 pub const AGENT: &str = ".gemini/antigravity";
-pub const TOOLS: [&str; 3] = [HOOKED, LOGGED, AGENT];
+/// The one that takes a plugin. It keeps its folder here on every system.
+pub const PLUGGED: &str = ".config/opencode";
+pub const TOOLS: [&str; 4] = [HOOKED, LOGGED, AGENT, PLUGGED];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Limit {
@@ -234,6 +236,10 @@ pub enum Update {
 /// Name of a tool, from its home folder.
 pub fn name(tool: &str) -> String {
     let last = tool.rsplit('/').next().unwrap_or(tool);
+    // It writes its name with a capital in the middle.
+    if tool == PLUGGED {
+        return "OpenCode".into();
+    }
     let mut letters = last.trim_start_matches('.').chars();
     letters.next().map(|c| c.to_uppercase().chain(letters).collect()).unwrap_or_default()
 }
@@ -1015,6 +1021,7 @@ mod tests {
     #[test]
     fn names_come_from_the_folders() {
         assert!(TOOLS.iter().all(|t| name(t).chars().all(char::is_alphabetic) && name(t).starts_with(char::is_uppercase)));
+        assert_eq!(TOOLS.map(name), ["Claude", "Codex", "Antigravity", "OpenCode"]);
     }
 
     #[test]

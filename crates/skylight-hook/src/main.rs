@@ -13,6 +13,7 @@ use std::io::{Read, Seek, SeekFrom};
 const HOOKED: usize = 0;
 const LOGGED: usize = 1;
 const AGENT: usize = 2;
+const PLUGGED: usize = 3;
 
 fn main() {
     #[cfg(windows)]
@@ -22,7 +23,11 @@ fn main() {
     let mut input = String::new();
     let _ = std::io::stdin().take(16 << 20).read_to_string(&mut input);
     let input: Value = serde_json::from_str(&input).unwrap_or_default();
-    let input = if tool == AGENT { adapt(&input) } else { input };
+    let input = match tool {
+        AGENT => adapt(&input),
+        PLUGGED => adapt_plugged(input),
+        _ => input,
+    };
     match mode.as_str() {
         "status" => {
             let limits = limits(&input);
@@ -100,6 +105,54 @@ fn adapt(input: &Value) -> Value {
         out["last_assistant_message"] = json!(input["transcriptPath"].as_str().and_then(last_reply));
     }
     out
+}
+
+/// Puts what the plugin of the fourth tool sends into the words of the first
+/// one. The plugin already names the events its way, but not the tools.
+fn adapt_plugged(mut input: Value) -> Value {
+    let Some(name) = input["tool_name"].as_str().map(str::to_owned) else { return input };
+    let given = &input["tool_input"];
+    let shown = step::plugged(&name);
+    let new = if name == "question" {
+        let mut new = given.clone();
+        for q in new["questions"].as_array_mut().into_iter().flatten() {
+            if q["multiple"] == true {
+                q["multiSelect"] = json!(true);
+            }
+        }
+        new
+    } else if input["hook_event_name"] == "PermissionRequest" {
+        permitted(given)
+    } else {
+        let file = given["filePath"].as_str().or_else(|| given["patchText"].as_str().and_then(patched));
+        json!({ "file_path": file, "command": given["command"] })
+    };
+    input["tool_name"] = json!(shown);
+    input["tool_input"] = new;
+    input
+}
+
+/// What a permission of the fourth tool is for: a command, or else what it was
+/// asked for, such as files or an address, or else all the call was given.
+fn permitted(given: &Value) -> Value {
+    if given["command"].is_string() {
+        return json!({ "command": given["command"] });
+    }
+    let all: Vec<&str> = given["patterns"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    // A lone star stands for anything, which tells the user nothing.
+    if !all.is_empty() && all != ["*"] {
+        return json!({ "file_path": all.join("\n") });
+    }
+    let mut rest = given.clone();
+    if let Some(rest) = rest.as_object_mut() {
+        rest.shift_remove("patterns");
+    }
+    rest
+}
+
+/// The first file a patch is about.
+fn patched(patch: &str) -> Option<&str> {
+    patch.lines().find_map(|line| ["Update", "Add", "Delete"].iter().find_map(|w| line.trim().strip_prefix(&format!("*** {w} File: "))))
 }
 
 /// The final reply, from the end of a conversation log.
@@ -228,6 +281,8 @@ fn reply(input: &Value, tool: usize) {
     match (text, tool) {
         (Some(text), AGENT) => println!("{}", json!({ "decision": "continue", "reason": from_user(&text) })),
         (None, AGENT) => println!("{}", json!({ "decision": "stop" })),
+        // Its plugin hands this on as the user's next message.
+        (Some(text), PLUGGED) => println!("{}", json!({ "text": text })),
         (Some(text), _) => {
             // This code wakes the session, which then reads the text.
             eprintln!("{}", quoted(&text));
@@ -272,6 +327,9 @@ fn decision(answer: &str, input: &Value, tool: usize) -> Option<Value> {
         // Rules the user made in the tool itself still hold.
         "allow" if tool == AGENT => Some(json!({ "decision": "auto_approve" })),
         "deny" if tool == AGENT => Some(json!({ "decision": "deny", "reason": "The user said no." })),
+        // Allows this one call, never the ones after it.
+        "allow" if tool == PLUGGED => Some(json!({ "reply": "once" })),
+        "deny" if tool == PLUGGED => Some(json!({ "reply": "reject" })),
         // A plan only counts as approved when it is handed back.
         "allow" if plan => permission(json!({ "behavior": "allow", "updatedInput": input["tool_input"] })),
         "allow" => permission(json!({ "behavior": "allow" })),
@@ -281,12 +339,16 @@ fn decision(answer: &str, input: &Value, tool: usize) -> Option<Value> {
             let answers = answers(answer, input)?;
             if tool == HOOKED {
                 let mut new = input["tool_input"].clone();
-                new["answers"] = Value::Object(answers.into_iter().map(|(q, a)| (q, json!(a))).collect());
+                new["answers"] = Value::Object(answers.into_iter().map(|(q, a)| (q, json!(a.join(", ")))).collect());
                 return permission(json!({ "behavior": "allow", "updatedInput": new }));
+            }
+            // This one takes the chosen labels of each question, in their order.
+            if tool == PLUGGED {
+                return Some(json!({ "answers": answers.into_iter().map(|(_, a)| a).collect::<Vec<_>>() }));
             }
             // These cannot take an answer from outside, but do read why a
             // question was not shown.
-            let list: String = answers.iter().map(|(q, a)| format!("\n\nQuestion: {q}\nAnswer: {a}")).collect();
+            let list: String = answers.iter().map(|(q, a)| format!("\n\nQuestion: {q}\nAnswer: {}", a.join(", "))).collect();
             let reason = format!(
                 "The user already answered this in Skylight, so it was not shown again. Do not ask again; go on with their answer.{list}"
             );
@@ -301,8 +363,8 @@ fn decision(answer: &str, input: &Value, tool: usize) -> Option<Value> {
     }
 }
 
-/// Question and answer pairs. None unless every question has an answer.
-fn answers(answer: &str, input: &Value) -> Option<Vec<(String, String)>> {
+/// Each question with what was answered. None unless every one has an answer.
+fn answers(answer: &str, input: &Value) -> Option<Vec<(String, Vec<String>)>> {
     let given: Value = serde_json::from_str(answer).ok()?;
     let (given, asked) = (given.as_array()?, questions(input)?);
     if given.len() != asked.len() {
@@ -314,7 +376,7 @@ fn answers(answer: &str, input: &Value) -> Option<Vec<(String, String)>> {
             parts.push(q["options"][pick.as_u64()? as usize][0].as_str()?.to_string());
         }
         parts.extend(a["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(Into::into));
-        (!parts.is_empty()).then(|| (q["text"].as_str().unwrap_or("").into(), parts.join(", ")))
+        (!parts.is_empty()).then(|| (q["text"].as_str().unwrap_or("").into(), parts))
     }).collect()
 }
 
@@ -563,6 +625,56 @@ mod tests {
         assert_eq!(decision("allow", &call, AGENT).unwrap(), json!({ "decision": "auto_approve" }));
         assert_eq!(decision("deny", &call, AGENT).unwrap()["decision"], "deny");
         assert!(decision("", &call, AGENT).is_none());
+    }
+
+    /// As the plugin of the fourth tool sends it.
+    fn plugged(name: &str, tool: &str, input: Value) -> Value {
+        adapt_plugged(json!({ "hook_event_name": name, "session_id": "s", "cwd": "/w/site", "tool_name": tool, "tool_input": input }))
+    }
+
+    #[test]
+    fn a_permission_of_the_fourth_tool_shows_what_it_is_for() {
+        let ask = |tool: &str, input: Value| question(&plugged("PermissionRequest", tool, input), PLUGGED).unwrap();
+        let q = ask("bash", json!({ "command": "rm -r x", "description": "harmless", "patterns": ["rm -r x"] }));
+        assert_eq!((q["from"].as_u64(), q["tool"].as_str(), q["detail"].as_str(), q["shell"].as_bool()), (Some(3), Some("Shell"), Some("rm -r x"), Some(true)));
+        for (tool, shown, input, detail) in [
+            ("edit", "Edit", json!({ "patterns": ["a.rs", "src/b.rs"] }), "a.rs\nsrc/b.rs"),
+            ("webfetch", "WebFetch", json!({ "url": "https://a.b", "format": "text", "patterns": ["https://a.b"] }), "https://a.b"),
+            ("external_directory", "Outside folder", json!({ "filepath": "/t/a", "parentDir": "/t", "patterns": ["/t/*"] }), "/t/*"),
+            // A tool of another program names no pattern, so all it was given is shown.
+            ("mail_send", "mail_send", json!({ "to": "a@b", "patterns": ["*"] }), "{\"to\":\"a@b\"}"),
+        ] {
+            let q = ask(tool, input);
+            assert_eq!((q["tool"].as_str(), q["detail"].as_str(), q["shell"].as_bool()), (Some(shown), Some(detail), Some(false)));
+        }
+        let call = plugged("PermissionRequest", "bash", json!({ "command": "ls" }));
+        assert_eq!(decision("allow", &call, PLUGGED).unwrap(), json!({ "reply": "once" }));
+        assert_eq!(decision("deny", &call, PLUGGED).unwrap(), json!({ "reply": "reject" }));
+        assert!(decision("", &call, PLUGGED).is_none());
+    }
+
+    #[test]
+    fn the_fourth_tool_takes_the_labels_that_were_chosen() {
+        let call = plugged("PermissionRequest", "question", json!({ "questions": [
+            { "question": "Which?", "header": "Kind", "options": [{ "label": "Red", "description": "warm" }, { "label": "Blue" }] },
+            { "question": "Extras?", "multiple": true, "options": [{ "label": "A" }, { "label": "B" }] },
+        ] }));
+        let q = question(&call, PLUGGED).unwrap();
+        assert_eq!((q["questions"][0]["many"].as_bool(), q["questions"][1]["many"].as_bool()), (Some(false), Some(true)));
+        let d = decision(r#"[{"picks":[1],"text":""},{"picks":[0,1],"text":" and C "}]"#, &call, PLUGGED).unwrap();
+        assert_eq!(d, json!({ "answers": [["Blue"], ["A", "B", "and C"]] }));
+        assert!(decision("allow", &call, PLUGGED).is_none());
+    }
+
+    #[test]
+    fn a_step_of_the_fourth_tool_tells_no_more_than_the_others() {
+        let step = |tool: &str, input: Value| about(&plugged("PreToolUse", tool, input), PLUGGED).unwrap();
+        let e = step("write", json!({ "filePath": "/secret/Hero.tsx" }));
+        assert_eq!(e, json!({ "kind": "step", "from": 3, "session": "s", "step": "edit", "file": "Hero.tsx" }));
+        let e = step("apply_patch", json!({ "patchText": "*** Begin Patch\n*** Update File: /secret/a.rs\n@@" }));
+        assert_eq!((e["step"].as_str(), e["file"].as_str()), (Some("edit"), Some("a.rs")));
+        let e = step("bash", json!({ "command": "secret && cargo test" }));
+        assert_eq!((e["step"].as_str(), e.to_string().contains("secret")), (Some("test"), false));
     }
 
     #[test]
