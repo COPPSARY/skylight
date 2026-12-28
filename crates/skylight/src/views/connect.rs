@@ -18,6 +18,8 @@ const ABOUT: &str = "Skylight will save a copy of each tool's settings, then add
 fn question(pending: &[Pending]) -> String {
     let names: Vec<_> = pending.iter().map(|p| ai::name(ai::TOOLS[p.tool])).collect();
     match &names[..] {
+        [a, b, c, d, e, f] => fill(tr("Connect to {}, {}, {}, {}, {}, and {}?"), &[("", a), ("", b), ("", c), ("", d), ("", e), ("", f)]),
+        [a, b, c, d, e] => fill(tr("Connect to {}, {}, {}, {}, and {}?"), &[("", a), ("", b), ("", c), ("", d), ("", e)]),
         [a, b, c, d] => fill(tr("Connect to {}, {}, {}, and {}?"), &[("", a), ("", b), ("", c), ("", d)]),
         [a, b, c] => fill(tr("Connect to {}, {}, and {}?"), &[("", a), ("", b), ("", c)]),
         [a, b] => fill(tr("Connect to {} and {}?"), &[("", a), ("", b)]),
@@ -129,6 +131,13 @@ impl Activity for Connect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn five_or_more_tools_are_listed_with_and() {
+        let pending = |n| (0..n).map(|tool| Pending { tool, trouble: None }).collect::<Vec<_>>();
+        assert_eq!(question(&pending(5)), "Connect to Claude, Codex, Antigravity, OpenCode, and Cursor?");
+        assert_eq!(question(&pending(6)), "Connect to Claude, Codex, Antigravity, OpenCode, Cursor, and Grok?");
+    }
 
     #[test]
     fn only_the_buttons_answer() {

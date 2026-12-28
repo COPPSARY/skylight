@@ -25,6 +25,8 @@ pub fn draw(c: &Canvas, tool: usize, at: (f32, f32), size: f32, alpha: f32) -> R
         0 => &icons::SPARK,
         1 => &icons::KNOT,
         2 => &icons::ARCH,
+        4 => &icons::SPARK,
+        5 => &icons::KNOT,
         _ => &icons::FRAME,
     };
     tinted(c, icon, at, size, tint(tool), alpha)?;
@@ -50,7 +52,7 @@ pub fn spin(ui: &Ui, on: &CompositionObject, time: u64) -> Result<()> {
 
 /// The colour that stands for a tool.
 pub fn tint(tool: usize) -> (f32, f32, f32) {
-    match tool { 0 => CORAL, 2 => SKY, _ => crate::theme::ink() }
+    match tool { 0 | 4 => CORAL, 2 | 5 => SKY, _ => crate::theme::ink() }
 }
 
 pub struct Mascot {

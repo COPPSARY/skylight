@@ -159,6 +159,8 @@ Connect = कनेक्ट करा
 Connect to {} and {}? = {} आणि {} शी कनेक्ट करायचे?
 Connect to {}, {}, and {}? = {}, {}, आणि {} शी कनेक्ट करायचे?
 Connect to {}, {}, {}, and {}? = {}, {}, {}, आणि {} शी कनेक्ट करायचे?
+Connect to {}, {}, {}, {}, and {}? = {}, {}, {}, {}, आणि {} शी कनेक्ट करायचे?
+Connect to {}, {}, {}, {}, {}, and {}? = {}, {}, {}, {}, {}, आणि {} शी कनेक्ट करायचे?
 Connect to {}? = {} शी कनेक्ट करायचे?
 Connect {chat} = {chat} कनेक्ट करा
 Connected = कनेक्टेड
@@ -385,6 +387,7 @@ On the page of your new app, find Application ID and click Copy. Then come back 
 On. Appears after you restart it = सुरू. ते पुन्हा सुरू केल्यानंतर दिसेल
 On. Appears after your next message = सुरू. तुमच्या पुढील संदेशानंतर दिसेल
 On. Appears after your next message in a terminal = सुरू. टर्मिनलमधील पुढील संदेशानंतर दिसेल
+On. Appears after you start a new session = सुरू. तुम्ही नवीन सत्र सुरू केल्यानंतर दिसेल
 On. Saving battery = सुरू. बॅटरी वाचत आहे
 On. To answer it here, turn it off and on again = सुरू. येथे उत्तर देण्यासाठी ते बंद करून पुन्हा सुरू करा
 On. To answer it here, type /hooks in it and trust Skylight = सुरू. येथे उत्तर देण्यासाठी त्यात /hooks टाइप करा आणि Skylight वर विश्वास ठेवा

@@ -129,7 +129,12 @@ impl App {
 
     /// What the user wants from the tools besides the usual.
     pub(super) fn extra(&self) -> connect::Extra {
-        connect::Extra { commands: self.config.commands, steps: self.config.steps }
+        connect::Extra {
+            commands: self.config.commands,
+            cursor_commands: self.config.cursor_commands,
+            grok_commands: self.config.grok_commands,
+            steps: self.config.steps,
+        }
     }
 
     /// Brings the island and the connected tools in line with the switches for
@@ -160,7 +165,9 @@ impl App {
             0 => self.config.hooked = on,
             1 => self.config.logged = on,
             2 => self.config.agent = on,
-            _ => self.config.plugged = on,
+            3 => self.config.plugged = on,
+            4 => self.config.cursor = on,
+            _ => self.config.grok = on,
         }
         if i == 0 {
             ai::recall();
@@ -204,6 +211,10 @@ impl App {
                         (_, true, false) if i == 2 => tr("On. Appears after your next message"),
                         // It loads plugins only as it starts.
                         (_, true, false) if i == 3 => tr("On. Appears after you restart it"),
+                        // Cursor reads its hooks for the next message.
+                        (_, true, false) if i == 4 => tr("On. Appears after your next message"),
+                        // Grok loads hooks when a session starts.
+                        (_, true, false) if i == 5 => tr("On. Appears after you start a new session"),
                         (_, true, false) => tr("On. Appears after your next message in a terminal"),
                         (_, true, true) => tr_ctx("On", "ai"),
                     };
@@ -220,6 +231,16 @@ impl App {
                         let label = fill(tr("Approve {} commands here"), &[("", &ai::name(tool))]);
                         let note = tr("Asks before every one, even those it runs by itself");
                         rows.push(switch(&label, c.commands, Pick::Commands).note(note.into()));
+                    }
+                    if i == 4 && found && on {
+                        let label = fill(tr("Approve {} commands here"), &[("", &ai::name(tool))]);
+                        let note = tr("Asks before every one, even those it runs by itself");
+                        rows.push(switch(&label, c.cursor_commands, Pick::CursorCommands).note(note.into()));
+                    }
+                    if i == 5 && found && on {
+                        let label = fill(tr("Approve {} commands here"), &[("", &ai::name(tool))]);
+                        let note = tr("Asks before every one, even those it runs by itself");
+                        rows.push(switch(&label, c.grok_commands, Pick::GrokCommands).note(note.into()));
                     }
                 }
                 rows.push(switch(tr("Show AI usage"), c.usage, Pick::Usage).note(tr("Finished work and requests still appear").into()));
@@ -1570,11 +1591,27 @@ impl App {
                 launch::web(&folder.to_string_lossy());
             }
             Pick::Commands => {
-                let extra = connect::Extra { commands: !c.commands, steps: c.steps };
+                let extra = connect::Extra { commands: !c.commands, cursor_commands: c.cursor_commands, grok_commands: c.grok_commands, steps: c.steps };
                 let failed = connect::set(2, true, extra).err();
                 trouble = failed.map(|e| fill(tr("{} was not changed: {e}"), &[("", &ai::name(ai::AGENT)), ("e", &e)]));
                 if trouble.is_none() {
                     c.commands ^= true;
+                }
+            }
+            Pick::CursorCommands => {
+                let extra = connect::Extra { commands: c.commands, cursor_commands: !c.cursor_commands, grok_commands: c.grok_commands, steps: c.steps };
+                let failed = connect::set(4, true, extra).err();
+                trouble = failed.map(|e| fill(tr("{} was not changed: {e}"), &[("", &ai::name(ai::CURSOR)), ("e", &e)]));
+                if trouble.is_none() {
+                    c.cursor_commands ^= true;
+                }
+            }
+            Pick::GrokCommands => {
+                let extra = connect::Extra { commands: c.commands, cursor_commands: c.cursor_commands, grok_commands: !c.grok_commands, steps: c.steps };
+                let failed = connect::set(5, true, extra).err();
+                trouble = failed.map(|e| fill(tr("{} was not changed: {e}"), &[("", &ai::name(ai::GROK)), ("e", &e)]));
+                if trouble.is_none() {
+                    c.grok_commands ^= true;
                 }
             }
             Pick::Tool(i) => {
@@ -2371,8 +2408,16 @@ fn apply_external_ai_consent(before: &Config, incoming: &mut Config) {
     if !before.plugged && incoming.plugged {
         incoming.plugged = false;
     }
+    if !before.cursor && incoming.cursor {
+        incoming.cursor = false;
+    }
+    if !before.grok && incoming.grok {
+        incoming.grok = false;
+    }
     // Command approval prompts may only be changed explicitly in the settings window.
     incoming.commands = before.commands;
+    incoming.cursor_commands = before.cursor_commands;
+    incoming.grok_commands = before.grok_commands;
 }
 
 fn external_ai_disconnects(before: &Config, now: &Config) -> [bool; ai::TOOLS.len()] {
@@ -2381,6 +2426,8 @@ fn external_ai_disconnects(before: &Config, now: &Config) -> [bool; ai::TOOLS.le
         before.logged && !now.logged,
         before.agent && !now.agent,
         before.plugged && !now.plugged,
+        before.cursor && !now.cursor,
+        before.grok && !now.grok,
     ]
 }
 
@@ -2533,23 +2580,27 @@ mod tests {
 
     #[test]
     fn external_ai_edits_disconnect_disabled_tools_and_never_enable_hooks() {
-        let all_off = Config { hooked: false, logged: false, agent: false, plugged: false, commands: true, ..Config::default() };
-        let mut incoming_on = Config { hooked: true, logged: true, agent: true, plugged: true, commands: false, ..Config::default() };
+        let all_off = Config { hooked: false, logged: false, agent: false, plugged: false, cursor: false, grok: false, commands: true, cursor_commands: true, grok_commands: true, ..Config::default() };
+        let mut incoming_on = Config { hooked: true, logged: true, agent: true, plugged: true, cursor: true, grok: true, commands: false, cursor_commands: false, grok_commands: false, ..Config::default() };
         apply_external_ai_consent(&all_off, &mut incoming_on);
         assert!(!incoming_on.hooked);
         assert!(!incoming_on.agent);
         assert!(!incoming_on.plugged);
+        assert!(!incoming_on.cursor);
+        assert!(!incoming_on.grok);
         assert!(incoming_on.commands);
+        assert!(incoming_on.cursor_commands);
+        assert!(incoming_on.grok_commands);
         assert!(incoming_on.logged);
-        assert_eq!(external_ai_disconnects(&all_off, &incoming_on), [false; 4]);
+        assert_eq!(external_ai_disconnects(&all_off, &incoming_on), [false; 6]);
 
-        let all_on = Config { hooked: true, logged: true, agent: true, plugged: true, commands: true, ..Config::default() };
+        let all_on = Config { hooked: true, logged: true, agent: true, plugged: true, cursor: true, grok: true, commands: true, ..Config::default() };
         let mut incoming_off = all_off.clone();
         apply_external_ai_consent(&all_on, &mut incoming_off);
-        assert_eq!(external_ai_disconnects(&all_on, &incoming_off), [true; 4]);
+        assert_eq!(external_ai_disconnects(&all_on, &incoming_off), [true; 6]);
         assert_eq!(
             external_ai_disconnects(&all_on, &Config { hooked: false, logged: true, agent: true, ..all_on.clone() }),
-            [true, false, false, false],
+            [true, false, false, false, false, false],
         );
     }
 

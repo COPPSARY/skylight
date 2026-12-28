@@ -159,6 +159,8 @@ Connect = இணை
 Connect to {} and {}? = {} மற்றும் {} உடன் இணைக்கவா?
 Connect to {}, {}, and {}? = {}, {}, மற்றும் {} உடன் இணைக்கவா?
 Connect to {}, {}, {}, and {}? = {}, {}, {}, மற்றும் {} உடன் இணைக்கவா?
+Connect to {}, {}, {}, {}, and {}? = {}, {}, {}, {}, மற்றும் {} உடன் இணைக்கவா?
+Connect to {}, {}, {}, {}, {}, and {}? = {}, {}, {}, {}, {}, மற்றும் {} உடன் இணைக்கவா?
 Connect to {}? = {} உடன் இணைக்கவா?
 Connect {chat} = {chat} இணை
 Connected = இணைக்கப்பட்டது
@@ -385,6 +387,7 @@ On the page of your new app, find Application ID and click Copy. Then come back 
 On. Appears after you restart it = இயக்கப்பட்டது. அதை மறுதொடக்கம் செய்த பிறகு தோன்றும்
 On. Appears after your next message = இயக்கப்பட்டது. உங்கள் அடுத்த செய்திக்குப் பிறகு தோன்றும்
 On. Appears after your next message in a terminal = இயக்கப்பட்டது. டெர்மினலில் உங்கள் அடுத்த செய்திக்குப் பிறகு தோன்றும்
+On. Appears after you start a new session = இயக்கப்பட்டது. நீங்கள் புதிய அமர்வைத் தொடங்கிய பிறகு தோன்றும்
 On. Saving battery = இயக்கப்பட்டது. மின்கலம் சேமிக்கப்படுகிறது
 On. To answer it here, turn it off and on again = இயக்கப்பட்டது. இங்கே பதிலளிக்க இதை அணைத்து மீண்டும் இயக்கவும்
 On. To answer it here, type /hooks in it and trust Skylight = இயக்கப்பட்டது. இங்கே பதிலளிக்க அதில் /hooks என்று தட்டச்சு செய்து Skylight ஐ நம்பவும்

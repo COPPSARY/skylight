@@ -159,6 +159,8 @@ Connect = కనెక్ట్ చేయి
 Connect to {} and {}? = {} మరియు {} కు కనెక్ట్ చేయాలా?
 Connect to {}, {}, and {}? = {}, {}, మరియు {} కు కనెక్ట్ చేయాలా?
 Connect to {}, {}, {}, and {}? = {}, {}, {}, మరియు {} కు కనెక్ట్ చేయాలా?
+Connect to {}, {}, {}, {}, and {}? = {}, {}, {}, {}, మరియు {} కు కనెక్ట్ చేయాలా?
+Connect to {}, {}, {}, {}, {}, and {}? = {}, {}, {}, {}, {}, మరియు {} కు కనెక్ట్ చేయాలా?
 Connect to {}? = {} కు కనెక్ట్ చేయాలా?
 Connect {chat} = {chat} కనెక్ట్ చేయండి
 Connected = కనెక్ట్ అయింది
@@ -385,6 +387,7 @@ On the page of your new app, find Application ID and click Copy. Then come back 
 On. Appears after you restart it = ఆన్. దాన్ని మళ్ళీ ప్రారంభించిన తర్వాత కనిపిస్తుంది
 On. Appears after your next message = ఆన్. మీ తదుపరి సందేశం తర్వాత కనిపిస్తుంది
 On. Appears after your next message in a terminal = ఆన్. టెర్మినల్‌లో మీ తదుపరి సందేశం తర్వాత కనిపిస్తుంది
+On. Appears after you start a new session = ఆన్. మీరు కొత్త సెషన్ ప్రారంభించిన తర్వాత కనిపిస్తుంది
 On. Saving battery = ఆన్. బ్యాటరీ ఆదా అవుతోంది
 On. To answer it here, turn it off and on again = ఆన్. ఇక్కడ సమాధానం ఇవ్వడానికి దీన్ని ఆఫ్ చేసి మళ్ళీ ఆన్ చేయండి
 On. To answer it here, type /hooks in it and trust Skylight = ఆన్. ఇక్కడ సమాధానం ఇవ్వడానికి అందులో /hooks టైప్ చేసి Skylight ను విశ్వసించండి

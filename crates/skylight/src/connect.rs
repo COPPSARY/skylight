@@ -2,7 +2,7 @@
 //! takes a plugin of its own instead, a file that is ours from end to end.
 
 use crate::i18n::{fill, tr};
-use crate::sources::ai::{home, name, AGENT, HOOKED, LOGGED, PLUGGED, TOOLS};
+use crate::sources::ai::{home, name, AGENT, CURSOR, GROK, HOOKED, LOGGED, PLUGGED, TOOLS};
 use serde_json::{json, Map, Value};
 use std::{fs, io, path::{Path, PathBuf}};
 
@@ -19,6 +19,16 @@ const STEPS: &str = "Edit|MultiEdit|Write|NotebookEdit|Read|Bash|PowerShell|Grep
 const AGENT_STEPS: &str = "write_to_file|replace_file_content|multi_replace_file_content|view_file|grep_search|find_by_name|list_dir|search_web|read_url_content";
 /// The same for the fourth tool, by the names it has for them.
 const PLUGGED_STEPS: [&str; 11] = ["edit", "write", "apply_patch", "read", "bash", "grep", "glob", "list", "webfetch", "websearch", "task"];
+/// Cursor names for the steps worth telling.
+const CURSOR_STEPS: &str = "Shell|Read|Write|Grep|Delete|Task";
+/// Grok names for the same, with the Claude aliases it still accepts.
+const GROK_STEPS: &str = "search_replace|read_file|run_terminal_command|grep|list_dir|web_search|spawn_subagent|Bash|Read|Edit|Write|Grep|Glob";
+/// Events Cursor is asked to report, besides a step, a question and a reply.
+const CURSOR_EVENTS: [&str; 5] = ["sessionStart", "beforeSubmitPrompt", "postToolUse", "afterAgentResponse", "sessionEnd"];
+/// The same for Grok, in the names its own hook files use.
+const GROK_EVENTS: [&str; 8] = [
+    "SessionStart", "SessionEnd", "UserPromptSubmit", "PostToolUse", "PostToolUseFailure", "StopFailure", "StopCancelled", "Notification",
+];
 /// Its plugin, with a few places to fill in.
 const PLUGIN: &str = include_str!("opencode.js");
 /// The first line of the plugin, by which it is known to be ours.
@@ -38,6 +48,10 @@ const REPLIED: &str = "Reply from Skylight";
 pub struct Extra {
     /// Ask on the island before each command of the third tool.
     pub commands: bool,
+    /// Ask on the island before each command of Cursor.
+    pub cursor_commands: bool,
+    /// Ask on the island before each command of Grok.
+    pub grok_commands: bool,
     /// Hear of each step as it begins.
     pub steps: bool,
 }
@@ -72,6 +86,8 @@ fn settings(tool: usize) -> PathBuf {
         0 => ".claude/settings.json",
         1 => ".codex/hooks.json",
         2 => ".gemini/config/hooks.json",
+        4 => ".cursor/hooks.json",
+        5 => ".grok/hooks/skylight.json",
         _ => return plugged_folder().join("plugins/skylight.js"),
     })
 }
@@ -93,7 +109,10 @@ pub fn available(tool: usize) -> bool {
         1 => home().join(LOGGED).is_dir(),
         // The same tool as an app, for the terminal and as an editor.
         2 => ["", "-cli", "-ide"].iter().any(|kind| home().join(format!("{AGENT}{kind}")).is_dir()),
-        _ => plugged_folder().is_dir(),
+        3 => plugged_folder().is_dir(),
+        4 => home().join(CURSOR).is_dir(),
+        5 => home().join(GROK).is_dir(),
+        _ => false,
     }
 }
 
@@ -110,11 +129,13 @@ pub fn present(tool: usize) -> bool {
 /// installed hook entry, if present. Returns `None` when not installed or when
 /// the tool uses a different schema.
 pub fn installed_commands(tool: usize) -> Option<bool> {
-    if tool != 2 {
-        return None;
-    }
     let text = fs::read_to_string(settings(tool)).ok()?;
-    installed_commands_in(&text)
+    match tool {
+        2 => installed_commands_in(&text),
+        4 => cursor_commands_in(&text),
+        5 => grok_commands_in(&text),
+        _ => None,
+    }
 }
 
 fn parse_settings_json(text: &str) -> Option<Map<String, Value>> {
@@ -154,6 +175,12 @@ fn is_our_command_entry(value: &Value, accept_old: bool) -> bool {
         && value.get("command").and_then(Value::as_str).is_some_and(|c| is_hook_exe(c, has_args, accept_old))
 }
 
+/// Cursor lists one command on each entry, without a type or a nested hooks array.
+fn is_our_flat_entry(value: &Value, accept_old: bool) -> bool {
+    value.get("hooks").is_none()
+        && value.get("command").and_then(Value::as_str).is_some_and(|c| is_hook_exe(c, false, accept_old))
+}
+
 fn group_has_ours(group: &Value, accept_old: bool) -> bool {
     group
         .get("hooks")
@@ -183,6 +210,13 @@ fn has_skylight_entry(text: &str, tool: usize, accept_old: bool) -> bool {
     if tool == 2 {
         return all.get(OURS).is_some_and(|o| ours_object_has_entry(o, accept_old));
     }
+    if tool == 4 {
+        return all.get("hooks").and_then(Value::as_object).is_some_and(|hooks| {
+            hooks.values().any(|list| {
+                list.as_array().is_some_and(|entries| entries.iter().any(|e| is_our_flat_entry(e, accept_old)))
+            })
+        });
+    }
     let in_hooks = all.get("hooks").and_then(Value::as_object).is_some_and(|hooks| {
         hooks.values().any(|list| {
             list.as_array()
@@ -209,6 +243,45 @@ fn installed_commands_in(text: &str) -> Option<bool> {
     None
 }
 
+fn command_mode(command: &str) -> Option<&str> {
+    let rest = if let Some(quoted) = command.trim().strip_prefix('"') {
+        quoted.split_once('"').map(|(_, rest)| rest.trim()).unwrap_or("")
+    } else {
+        command.trim().split_once(char::is_whitespace).map(|(_, rest)| rest.trim()).unwrap_or("")
+    };
+    rest.split_whitespace().next()
+}
+
+fn cursor_commands_in(text: &str) -> Option<bool> {
+    let all = parse_settings_json(text)?;
+    if !has_skylight_entry(text, 4, true) {
+        return None;
+    }
+    let asked = all.get("hooks").and_then(|h| h.get("preToolUse")).and_then(Value::as_array).is_some_and(|entries| {
+        entries.iter().any(|entry| {
+            is_our_flat_entry(entry, true) && entry.get("command").and_then(Value::as_str).and_then(command_mode) == Some("ask")
+        })
+    });
+    Some(asked)
+}
+
+fn grok_commands_in(text: &str) -> Option<bool> {
+    let all = parse_settings_json(text)?;
+    if !has_skylight_entry(text, 5, true) {
+        return None;
+    }
+    let asked = all.get("hooks").and_then(|h| h.get("PreToolUse")).and_then(Value::as_array).is_some_and(|groups| {
+        groups.iter().any(|group| {
+            group.get("hooks").and_then(Value::as_array).is_some_and(|hooks| {
+                hooks.iter().any(|h| {
+                    is_our_command_entry(h, true) && h.get("command").and_then(Value::as_str).and_then(command_mode) == Some("ask")
+                })
+            })
+        })
+    });
+    Some(asked)
+}
+
 /// Connects a tool, or brings the entries of an older version up to date.
 /// For tool 2, any previously authorized command-interception policy in the
 /// tool's own settings file takes precedence over `extra` so editing
@@ -232,17 +305,19 @@ fn renew_at(
     path: &Path, exe: &str, tool: usize, extra: Extra, place: impl FnOnce(bool) -> io::Result<()>,
 ) -> io::Result<bool> {
     let text = fs::read_to_string(path).unwrap_or_default();
-    let commands = if tool == 2 {
+    let extra = match tool {
         // Only preserve command interception when positively established from
         // the existing hook entry; never fall back to settings.txt during
         // startup renewal.
-        installed_commands_in(&text).unwrap_or(false)
-    } else {
-        extra.commands
+        2 => Extra { commands: installed_commands_in(&text).unwrap_or(false), ..extra },
+        4 => Extra { cursor_commands: cursor_commands_in(&text).unwrap_or(false), ..extra },
+        5 => Extra { grok_commands: grok_commands_in(&text).unwrap_or(false), ..extra },
+        _ => extra,
     };
-    let extra = Extra { commands, ..extra };
     let current = if tool == 3 {
         text == plugin(exe, extra)
+    } else if tool == 5 {
+        parse_settings_json(&text).is_some_and(|now| now == grok_hooks(exe, extra))
     } else {
         parse_settings_json(&text).is_some_and(|now| {
             let mut new = now.clone();
@@ -308,9 +383,41 @@ fn write_plugin(path: &Path, exe: Option<&str>, extra: Extra) -> io::Result<()> 
 }
 
 /// Rewrites one settings file, with our entries for `exe` or without them.
+fn grok_hooks(exe: &str, extra: Extra) -> Map<String, Value> {
+    let mut all = Map::new();
+    let _ = add(&mut all, exe, 5, extra);
+    all
+}
+
+/// Puts Grok's own hook file in place, or takes it away. A file of the same
+/// name that is not ours stays as it is. Other Grok settings are never touched.
+fn write_grok(path: &Path, exe: Option<&str>, extra: Extra) -> io::Result<()> {
+    let old = match fs::read_to_string(path) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let foreign = old.as_ref().is_some_and(|text| !text.trim().is_empty() && !has_skylight_entry(text, 5, true));
+    let Some(exe) = exe else {
+        return if old.is_some() && !foreign { fs::remove_file(path) } else { Ok(()) };
+    };
+    if foreign {
+        return Err(io::Error::other(tr("unexpected settings layout")));
+    }
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let new = path.with_extension("json.skylight-new");
+    fs::write(&new, serde_json::to_string_pretty(&grok_hooks(exe, extra))? + "\n")?;
+    fs::rename(new, path)
+}
+
 fn write(path: &Path, exe: Option<&str>, tool: usize, extra: Extra) -> io::Result<()> {
     if tool == 3 {
         return write_plugin(path, exe, extra);
+    }
+    if tool == 5 {
+        return write_grok(path, exe, extra);
     }
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
@@ -387,6 +494,48 @@ fn add(all: &mut Map<String, Value>, exe: &str, tool: usize, extra: Extra) -> io
     // For tools that take one line instead of a program and its arguments.
     let line = |mode: &str| if exe.contains(' ') { format!("\"{exe}\" {mode}") } else { format!("{exe} {mode}") };
     let run = |mode: &str, time: u32| json!({ "type": "command", "command": line(&format!("{mode} {tool}")), "timeout": time });
+    if tool == 4 {
+        if !all.contains_key("version") {
+            all.insert("version".into(), json!(1));
+        }
+        let hooks = all.entry("hooks").or_insert_with(|| json!({})).as_object_mut().ok_or_else(odd)?;
+        let mut push = |event: &str, entry: Value| {
+            hooks.entry(event).or_insert_with(|| json!([])).as_array_mut().ok_or_else(odd).map(|list| list.push(entry))
+        };
+        for event in CURSOR_EVENTS {
+            push(event, json!({ "command": line(&format!("event {tool}")), "timeout": 5 }))?;
+        }
+        // Ask first, so a command waits for the island before a step is told.
+        if extra.cursor_commands {
+            push("preToolUse", json!({ "command": line(&format!("ask {tool}")), "matcher": "Shell", "timeout": ASKS }))?;
+        }
+        if extra.steps {
+            push("preToolUse", json!({ "command": line(&format!("step {tool}")), "matcher": CURSOR_STEPS, "timeout": 5 }))?;
+        }
+        return push("stop", json!({ "command": line(&format!("reply {tool}")), "timeout": REPLIES, "loop_limit": Value::Null }));
+    }
+    if tool == 5 {
+        let hooks = all.entry("hooks").or_insert_with(|| json!({})).as_object_mut().ok_or_else(odd)?;
+        let mut push = |event: &str, group: Value| {
+            hooks.entry(event).or_insert_with(|| json!([])).as_array_mut().ok_or_else(odd).map(|list| list.push(group))
+        };
+        for event in GROK_EVENTS {
+            let time = if event == "SessionEnd" { 5 } else { 5 };
+            push(event, json!({ "hooks": [run("event", time)] }))?;
+        }
+        if extra.grok_commands {
+            push("PreToolUse", json!({ "matcher": "run_terminal_command|Bash", "hooks": [run("ask", ASKS)] }))?;
+        }
+        if extra.steps {
+            let steps = if extra.grok_commands {
+                "search_replace|read_file|grep|list_dir|web_search|spawn_subagent|Read|Edit|Write|Grep|Glob"
+            } else {
+                GROK_STEPS
+            };
+            push("PreToolUse", json!({ "matcher": steps, "hooks": [run("step", 5)] }))?;
+        }
+        return push("Stop", json!({ "hooks": [run("reply", REPLIES)] }));
+    }
     if tool == 2 {
         let asks = if extra.commands { "^(ask_question|run_command)$" } else { "^ask_question$" };
         let ours = all.entry(OURS).or_insert_with(|| json!({})).as_object_mut().ok_or_else(odd)?;
@@ -489,6 +638,7 @@ fn remove(all: &mut Map<String, Value>) {
             let Some(list) = list.as_array_mut() else { return true };
             let had = list.len();
             prune_hook_groups(list, &ours);
+            list.retain(|entry| !is_our_flat_entry(entry, true));
             !list.is_empty() || had == 0
         });
         if hooks.is_empty() && before > 0 {
@@ -504,9 +654,11 @@ fn remove(all: &mut Map<String, Value>) {
 mod tests {
     use super::*;
 
-    const NONE: Extra = Extra { commands: false, steps: false };
-    const ASKED: Extra = Extra { commands: true, steps: false };
-    const STEPPED: Extra = Extra { commands: false, steps: true };
+    const NONE: Extra = Extra { commands: false, cursor_commands: false, grok_commands: false, steps: false };
+    const ASKED: Extra = Extra { commands: true, cursor_commands: false, grok_commands: false, steps: false };
+    const STEPPED: Extra = Extra { commands: false, cursor_commands: false, grok_commands: false, steps: true };
+    const CURSOR_ASKED: Extra = Extra { commands: false, cursor_commands: true, grok_commands: false, steps: false };
+    const GROK_ASKED: Extra = Extra { commands: false, cursor_commands: false, grok_commands: true, steps: false };
 
     #[test]
     fn only_failed_tools_still_need_an_answer() {
@@ -621,7 +773,7 @@ mod tests {
     fn commands_are_asked_about_only_when_wanted() {
         for commands in [false, true] {
             let mut all = Map::new();
-            add(&mut all, "C:/x/skylight-hook.exe", 2, Extra { commands, steps: true }).unwrap();
+            add(&mut all, "C:/x/skylight-hook.exe", 2, Extra { commands, steps: true, ..NONE }).unwrap();
             assert_eq!(all[OURS]["PreToolUse"][0]["matcher"].as_str().unwrap().contains("run_command"), commands);
             // Never two entries of ours for one call, and the wish is still read from the first.
             assert_eq!(all[OURS]["PreToolUse"][1]["matcher"].as_str().unwrap().contains("run_command"), !commands);
@@ -688,6 +840,12 @@ mod tests {
         // The hook program puts these into the words of the first tool before it looks.
         for tool in PLUGGED_STEPS {
             assert!(skylight_hook::step::step(skylight_hook::step::plugged(tool), &json!({})).is_some(), "{tool}");
+        }
+        for tool in CURSOR_STEPS.split('|') {
+            assert!(skylight_hook::step::step(tool, &json!({})).is_some(), "{tool}");
+        }
+        for tool in GROK_STEPS.split('|') {
+            assert!(skylight_hook::step::step(skylight_hook::step::grok(tool), &json!({})).is_some(), "{tool}");
         }
     }
 
@@ -950,5 +1108,111 @@ mod tests {
         assert_eq!(groups2[0]["matcher"], "^(ask_question|run_command)$");
         assert_eq!(groups2[0]["note"], "keep-tool2-meta");
         assert_eq!(groups2[0]["hooks"], json!([{ "type": "command", "command": "my-tool2-hook" }]));
+    }
+
+    #[test]
+    fn cursor_hooks_are_added_beside_the_users_own() {
+        let mine = object(json!({
+            "version": 1,
+            "hooks": {
+                "stop": [{ "command": "my-own", "timeout": 10 }],
+                "preToolUse": [{ "command": "my-check", "matcher": "Shell" }]
+            }
+        }));
+        let mut all = mine.clone();
+        add(&mut all, "C:/a b/skylight-hook.exe", 4, STEPPED).unwrap();
+        assert_eq!(all["version"], 1);
+        assert_eq!(all["hooks"]["stop"].as_array().unwrap().len(), 2);
+        assert_eq!(all["hooks"]["stop"][0]["command"], "my-own");
+        assert!(all["hooks"]["preToolUse"].as_array().unwrap().iter().any(|e| e["command"].as_str().unwrap().contains("step 4")));
+        assert!(!Value::Object(all.clone()).to_string().contains("ask 4"));
+        let text = serde_json::to_string(&all).unwrap();
+        assert!(has_skylight_entry(&text, 4, false));
+        remove(&mut all);
+        assert_eq!(all, mine);
+
+        add(&mut all, "C:/x/skylight-hook.exe", 4, CURSOR_ASKED).unwrap();
+        assert_eq!(cursor_commands_in(&Value::Object(all.clone()).to_string()), Some(true));
+        let pre = all["hooks"]["preToolUse"].as_array().unwrap();
+        assert!(pre.iter().any(|e| e["command"].as_str().is_some_and(|c| c.contains("ask 4"))));
+        remove(&mut all);
+        add(&mut all, "C:/x/skylight-hook.exe", 4, NONE).unwrap();
+        assert_eq!(cursor_commands_in(&Value::Object(all.clone()).to_string()), Some(false));
+    }
+
+    #[test]
+    fn cursor_file_keeps_a_copy_and_round_trips() {
+        let dir = std::env::temp_dir().join(format!("skylight-cursor-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("hooks.json");
+        let mine = "{\n  \"version\": 1,\n  \"hooks\": { \"stop\": [{ \"command\": \"my-own\" }] }\n}\n";
+        fs::write(&file, mine).unwrap();
+        write(&file, Some("C:/x/skylight-hook.exe"), 4, STEPPED).unwrap();
+        let now = fs::read_to_string(&file).unwrap();
+        assert!(has_skylight_entry(&now, 4, false));
+        assert!(now.contains("my-own"));
+        assert_eq!(fs::read_to_string(dir.join("hooks.json.before-skylight")).unwrap(), mine);
+        // Installed ask policy survives a renew that asks for commands off.
+        write(&file, Some("C:/x/skylight-hook.exe"), 4, CURSOR_ASKED).unwrap();
+        assert_eq!(cursor_commands_in(&fs::read_to_string(&file).unwrap()), Some(true));
+        assert!(renew_at(&file, "C:/new/skylight-hook.exe", 4, NONE, |_| Ok(())).unwrap());
+        assert_eq!(cursor_commands_in(&fs::read_to_string(&file).unwrap()), Some(true));
+        write(&file, None, 4, NONE).unwrap();
+        let after: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(after["hooks"]["stop"][0]["command"], "my-own");
+        assert!(!has_skylight_entry(&fs::read_to_string(&file).unwrap(), 4, true));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn grok_uses_a_file_of_its_own() {
+        let dir = std::env::temp_dir().join(format!("skylight-grok-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let file = dir.join("hooks/skylight.json");
+        write(&file, None, 5, STEPPED).unwrap();
+        assert!(!dir.exists());
+
+        write(&file, Some("C:/a b/skylight-hook.exe"), 5, STEPPED).unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(has_skylight_entry(&text, 5, false) && has_skylight_entry(&text, 5, true));
+        assert!(text.contains("event 5") && text.contains("step 5") && text.contains("reply 5"));
+        assert!(!text.contains("ask 5"));
+        assert_eq!(grok_commands_in(&text), Some(false));
+        assert!(!renew_at(&file, "C:/a b/skylight-hook.exe", 5, STEPPED, |_| Ok(())).unwrap());
+
+        write(&file, Some("C:/a b/skylight-hook.exe"), 5, GROK_ASKED).unwrap();
+        let asked = fs::read_to_string(&file).unwrap();
+        assert!(asked.contains("ask 5"));
+        assert_eq!(grok_commands_in(&asked), Some(true));
+        assert!(renew_at(&file, "C:/new/skylight-hook.exe", 5, NONE, |_| Ok(())).unwrap());
+        assert_eq!(grok_commands_in(&fs::read_to_string(&file).unwrap()), Some(true));
+
+        write(&file, None, 5, NONE).unwrap();
+        assert!(!file.exists() && file.parent().unwrap().exists());
+
+        let mine = "{\n  \"hooks\": { \"Stop\": [{ \"hooks\": [{ \"type\": \"command\", \"command\": \"my-own\" }] }] }\n}\n";
+        fs::write(&file, mine).unwrap();
+        assert!(!has_skylight_entry(mine, 5, true));
+        assert!(write(&file, Some("x/skylight-hook"), 5, NONE).is_err());
+        write(&file, None, 5, NONE).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), mine);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn cursor_and_grok_entries_are_structural() {
+        let mut cursor = Map::new();
+        add(&mut cursor, "C:/x/skylight-hook.exe", 4, NONE).unwrap();
+        let text = serde_json::to_string(&cursor).unwrap();
+        assert!(has_skylight_entry(&text, 4, false));
+        let spoof = json!({ "hooks": { "stop": [{ "command": "echo skylight-hook" }] } }).to_string();
+        assert!(!has_skylight_entry(&spoof, 4, false));
+
+        let mut grok = Map::new();
+        add(&mut grok, "/usr/local/bin/island-hook", 5, NONE).unwrap();
+        let old = serde_json::to_string(&grok).unwrap();
+        assert!(!has_skylight_entry(&old, 5, false));
+        assert!(has_skylight_entry(&old, 5, true));
     }
 }

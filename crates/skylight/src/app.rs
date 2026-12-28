@@ -476,7 +476,7 @@ pub fn run() -> Result<()> {
     });
     // After the island is up, so the first readings have somewhere to go.
     with(|a| {
-        for (tool, on) in [a.config.hooked, a.config.logged, a.config.agent, a.config.plugged].into_iter().enumerate() {
+        for (tool, on) in [a.config.hooked, a.config.logged, a.config.agent, a.config.plugged, a.config.cursor, a.config.grok].into_iter().enumerate() {
             // Switched off in the file while the island was closed.
             if !on && connect::present(tool) {
                 a.let_go(tool);
@@ -484,10 +484,22 @@ pub fn run() -> Result<()> {
             }
             let found = connect::available(tool);
             if should_renew_tool(on, found, connect::present(tool)) {
-                if tool == 2 {
+                if matches!(tool, 2 | 4 | 5) {
                     let installed = connect::installed_commands(tool).unwrap_or(false);
-                    a.config.commands = installed;
-                    a.saved_config.commands = installed;
+                    match tool {
+                        4 => {
+                            a.config.cursor_commands = installed;
+                            a.saved_config.cursor_commands = installed;
+                        }
+                        5 => {
+                            a.config.grok_commands = installed;
+                            a.saved_config.grok_commands = installed;
+                        }
+                        _ => {
+                            a.config.commands = installed;
+                            a.saved_config.commands = installed;
+                        }
+                    }
                 }
                 // If this fails, the switch in settings stays off and says why
                 // when clicked.
@@ -3387,6 +3399,8 @@ fn tool_wanted(config: &Config, tool: usize) -> bool {
         1 => config.logged,
         2 => config.agent,
         3 => config.plugged,
+        4 => config.cursor,
+        5 => config.grok,
         _ => false,
     }
 }
@@ -3587,9 +3601,11 @@ mod tests {
 
     #[test]
     fn external_disable_stops_tool_zero_events_and_reconnect() {
-        let enabled = Config { hooked: true, logged: true, agent: true, plugged: true, ..Config::default() };
+        let enabled = Config { hooked: true, logged: true, agent: true, plugged: true, cursor: true, grok: true, ..Config::default() };
         assert!((0..ai::TOOLS.len()).all(|tool| tool_wanted(&enabled, tool)));
         assert!(!tool_wanted(&Config { plugged: false, ..enabled.clone() }, 3) && !tool_wanted(&enabled, ai::TOOLS.len()));
+        assert!(!tool_wanted(&Config { cursor: false, ..enabled.clone() }, 4));
+        assert!(!tool_wanted(&Config { grok: false, ..enabled.clone() }, 5));
 
         // Disabling tool 0 in settings.txt blocks incoming events immediately,
         // even if hook removal failed.

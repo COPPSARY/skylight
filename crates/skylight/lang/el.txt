@@ -158,6 +158,8 @@ Connect = Σύνδεση
 Connect to {} and {}? = Σύνδεση σε {} και {};
 Connect to {}, {}, and {}? = Σύνδεση σε {}, {} και {};
 Connect to {}, {}, {}, and {}? = Σύνδεση σε {}, {}, {} και {};
+Connect to {}, {}, {}, {}, and {}? = Σύνδεση σε {}, {}, {}, {} και {};
+Connect to {}, {}, {}, {}, {}, and {}? = Σύνδεση σε {}, {}, {}, {}, {} και {};
 Connect to {}? = Σύνδεση σε {};
 Connect {chat} = Σύνδεση {chat}
 Connected = Συνδεδεμένο
@@ -384,6 +386,7 @@ On the page of your new app, find Application ID and click Copy. Then come back 
 On. Appears after you restart it = Ενεργό. Εμφανίζεται μετά την επανεκκίνησή του
 On. Appears after your next message = Ενεργό. Εμφανίζεται μετά το επόμενο μήνυμά σας
 On. Appears after your next message in a terminal = Ενεργό. Εμφανίζεται μετά το επόμενο μήνυμα στο τερματικό
+On. Appears after you start a new session = Ενεργό. Εμφανίζεται αφού ξεκινήσετε μια νέα συνεδρία
 On. Saving battery = Ενεργό. Εξοικονόμηση μπαταρίας
 On. To answer it here, turn it off and on again = Ενεργό. Για να απαντήσετε εδώ, απενεργοποιήστε το και ενεργοποιήστε το ξανά
 On. To answer it here, type /hooks in it and trust Skylight = Ενεργό. Για να απαντήσετε εδώ, πληκτρολογήστε /hooks και εμπιστευτείτε το Skylight

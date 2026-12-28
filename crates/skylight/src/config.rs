@@ -192,6 +192,14 @@ pub struct Config {
     pub commands: bool,
     /// Keep the fourth AI tool connected, or ask before connecting it.
     pub plugged: bool,
+    /// Keep Cursor connected, or ask before connecting it.
+    pub cursor: bool,
+    /// Ask on the island before each command of Cursor.
+    pub cursor_commands: bool,
+    /// Keep Grok Build CLI connected, or ask before connecting it.
+    pub grok: bool,
+    /// Ask on the island before each command of Grok.
+    pub grok_commands: bool,
     /// AI usage in the bar at all.
     pub usage: bool,
     /// Open when the user signs in. The installer goes by this.
@@ -300,7 +308,7 @@ impl Default for Config {
             // A Mac keeps the island below the camera or the menu bar, where an
             // app window is nearly always under it.
             hide: if cfg!(target_os = "macos") { Hide::Off } else { Hide::Apps }, edge: true, alerts: true, motion: Motion::Windows, stretchy: true, single: true, power: true, devices: true, low: 20, memory: Memory::Open, pet: None, pet_names: vec![], visits: true, visit_minutes: 45, visit_done: false, visit_notice: false,
-            hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, replies: true, steps: true, step_files: true, private: false, updates: true, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, plugged: true, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, todo_card: false, calendar_card: true, todo_beside: true, clip_card: false, clip_save: false, shelf: true, shelf_copies: false, shelf_icons: true, launcher_card: true, launcher_pins: vec![], plugin_news: true, plugin_auto: false, bar_icon: String::new(), bar_ai: true, bar_date: false, bar_clock: false, bar_battery: false, bar_tasks: false, shortcuts: true,
+            hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, replies: true, steps: true, step_files: true, private: false, updates: true, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, plugged: true, cursor: true, cursor_commands: false, grok: true, grok_commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, todo_card: false, calendar_card: true, todo_beside: true, clip_card: false, clip_save: false, shelf: true, shelf_copies: false, shelf_icons: true, launcher_card: true, launcher_pins: vec![], plugin_news: true, plugin_auto: false, bar_icon: String::new(), bar_ai: true, bar_date: false, bar_clock: false, bar_battery: false, bar_tasks: false, shortcuts: true,
             keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P", "Ctrl+Alt+H", "Ctrl+Alt+K"].map(Into::into), lang: Lang::default(), font: None, favourite: None, notify: vec![], looks: vec![], discord_app: String::new(),
             github: false, github_checks: true, github_review_requests: true, github_reviews: true, github_merges: true }
     }
@@ -634,6 +642,10 @@ impl Config {
                 "third_ai_tool" => c.agent = on,
                 "third_ai_tool_commands" => c.commands = on,
                 "fourth_ai_tool" => c.plugged = on,
+                "fifth_ai_tool" => c.cursor = on,
+                "fifth_ai_tool_commands" => c.cursor_commands = on,
+                "sixth_ai_tool" => c.grok = on,
+                "sixth_ai_tool_commands" => c.grok_commands = on,
                 "usage" => c.usage = on,
                 "start_with_windows" => c.startup = on,
                 "usage_percent" => c.numbers = on,
@@ -859,6 +871,14 @@ impl Config {
              third_ai_tool_commands = {}\n\
              # Show the fourth AI tool, and connect to it (turn on in the settings window).\n\
              fourth_ai_tool = {}\n\
+             # Show Cursor, and connect to it (turn on in the settings window).\n\
+             fifth_ai_tool = {}\n\
+             # Ask on the island before each of its commands (change in the settings window).\n\
+             fifth_ai_tool_commands = {}\n\
+             # Show Grok, and connect to it (turn on in the settings window).\n\
+             sixth_ai_tool = {}\n\
+             # Ask on the island before each of its commands (change in the settings window).\n\
+             sixth_ai_tool_commands = {}\n\
              # Show AI usage in the bar. Finished work and requests still appear.\n\
              usage = {}\n\
              # AI usage in the bar as numbers instead of circles.\n\
@@ -943,6 +963,10 @@ impl Config {
             yes(self.agent),
             yes(self.commands),
             yes(self.plugged),
+            yes(self.cursor),
+            yes(self.cursor_commands),
+            yes(self.grok),
+            yes(self.grok_commands),
             yes(self.usage),
             yes(self.numbers), yes(self.calls), yes(self.offered), self.focus, self.rest, yes(self.quiet_break), yes(self.focus_card), yes(self.todo_card), yes(self.calendar_card), yes(self.todo_beside), yes(self.clip_card), yes(self.clip_save), yes(self.shelf), yes(self.shelf_copies), yes(self.shelf_icons), yes(self.launcher_card), self.launcher_pins.join(" | "), yes(self.plugin_news), yes(self.plugin_auto), self.bar_icon, yes(self.bar_ai), yes(self.bar_date), yes(self.bar_clock), yes(self.bar_battery), yes(self.bar_tasks), yes(self.shortcuts),
             self.keys[0], self.keys[1], self.keys[2], self.keys[3], self.keys[4],
@@ -1379,7 +1403,7 @@ fn valid_value(key: &str, value: &str) -> bool {
     const BOOLS: &[&str] = &[
         "theme_snow", "theme_tree", "cover_colours", "cover_tint", "notch", "notch_split", "split_long", "show_in_fullscreen", "stretchy", "swipe_moves_one",
         "top_edge", "alerts_while_hidden", "power_alerts", "bluetooth_alerts", "hide_when_idle", "wide", "lyrics", "lyrics_beside",
-        "replies", "ai_steps", "ai_step_files", "private", "connect_ai_tool", "logged_ai_tool", "third_ai_tool", "third_ai_tool_commands", "fourth_ai_tool", "usage",
+        "replies", "ai_steps", "ai_step_files", "private", "connect_ai_tool", "logged_ai_tool", "third_ai_tool", "third_ai_tool_commands", "fourth_ai_tool", "fifth_ai_tool", "fifth_ai_tool_commands", "sixth_ai_tool", "sixth_ai_tool_commands", "usage",
         "start_with_windows", "usage_percent", "calls", "voice_chat_offered", "pause_music_on_break", "focus_on_island",
         "todo_on_island", "calendar_on_island", "todo_beside_calendar", "clipboard_on_island", "clipboard_save_pinned", SHELF, "shelf_copied_files", "shelf_website_icons", "launcher_on_island", "plugin_updates", "plugins_update_themselves", "bar_ai", "bar_date", "bar_clock", "bar_battery", "bar_tasks", "shortcuts", "look_for_updates", "pet_visits", "pet_after_ai", "pet_after_notifications",
         "todo_on_island", "bar_ai", "bar_date", "bar_clock", "bar_battery", "bar_tasks", "shortcuts",
@@ -1498,6 +1522,10 @@ mod tests {
             agent: false,
             commands: true,
             plugged: false,
+            cursor: false,
+            cursor_commands: true,
+            grok: false,
+            grok_commands: true,
             usage: false,
             startup: false,
             offered: true,
