@@ -198,7 +198,8 @@ mod tests {
     fn files_go_on_a_board_and_come_back() {
         let board = Board::unique();
         board.clear();
-        let all = [PathBuf::from("/etc/hosts"), PathBuf::from("/tmp/a b\u{e9}#.txt")];
+        // macOS takes a letter apart from its accent, which is the same file.
+        let all = [PathBuf::from("/etc/hosts"), PathBuf::from("/tmp/a be\u{301}#.txt")];
         board.add_files(&all);
         assert_eq!(board.files(), all);
         assert!(board.kinds().iter().any(|k| k == FILE) && !promises(&board.kinds()));
