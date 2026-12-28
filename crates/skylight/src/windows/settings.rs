@@ -77,11 +77,13 @@ impl Frame {
                 w!("SkylightSettingsShadow"), &title, WS_POPUP,
                 x - px(SHADOW), y - px(SHADOW), px(large.0), px(large.1), None, None, Some(instance), None,
             )?;
-            // A window stays above the one it belongs to.
             let window = CreateWindowExW(
                 WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWINDOW, w!("SkylightSettings"), &title,
-                WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX, x, y, w, h, Some(shadow), None, Some(instance), None,
+                WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX, x, y, w, h, None, None, Some(instance), None,
             )?;
+            // Not its owner, or Windows never shows them again after a switch to
+            // another virtual desktop and back.
+            SetWindowLongPtrW(window, GWLP_USERDATA, shadow.0 as isize);
             // Clicks beside the round corners belong to what is there. The glass
             // has smoother edges than this, so it leaves them some room.
             let turn = px(round * 2.0) - 4;
@@ -95,7 +97,7 @@ impl Frame {
             below.SetSize(ui.v2(large))?;
             below.Children()?.InsertAtTop(&dark)?;
             let targets = [on(window, root)?, on(shadow, &below)?];
-            let _ = ShowWindow(shadow, SW_SHOWNOACTIVATE);
+            // Brings the shadow along, see `follow`.
             let _ = ShowWindow(window, SW_SHOW);
             let _ = SetForegroundWindow(window);
             Ok(Self { window, _targets: targets })
@@ -131,26 +133,29 @@ impl Frame {
 impl Drop for Frame {
     fn drop(&mut self) {
         unsafe {
-            let shadow = GetWindow(self.window, GW_OWNER);
+            let shadow = HWND(SetWindowLongPtrW(self.window, GWLP_USERDATA, 0) as _);
             let _ = DestroyWindow(self.window);
-            if let Ok(shadow) = shadow {
-                let _ = DestroyWindow(shadow);
-            }
+            let _ = DestroyWindow(shadow);
         }
     }
 }
 
-/// Takes the shadow along after the window was moved, minimized or shown again.
+/// Takes the shadow along after the window was moved, minimized, shown again or
+/// brought to the front.
 pub unsafe fn follow(window: HWND) {
     unsafe {
-        let Ok(shadow) = GetWindow(window, GW_OWNER) else { return };
+        let shadow = HWND(GetWindowLongPtrW(window, GWLP_USERDATA) as _);
+        if shadow.is_invalid() {
+            return;
+        }
         let (mut at, mut own) = (RECT::default(), RECT::default());
-        if IsIconic(window).as_bool() {
+        if IsIconic(window).as_bool() || !IsWindowVisible(window).as_bool() {
             let _ = ShowWindow(shadow, SW_HIDE);
         } else if GetWindowRect(window, &mut at).is_ok() && GetWindowRect(shadow, &mut own).is_ok() {
             let side = |a: i32, b: i32, own: (i32, i32)| a - ((own.1 - own.0) - (b - a)) / 2;
             let (x, y) = (side(at.left, at.right, (own.left, own.right)), side(at.top, at.bottom, (own.top, own.bottom)));
-            let _ = SetWindowPos(shadow, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            // Right below the window.
+            let _ = SetWindowPos(shadow, Some(window), x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
     }
 }
