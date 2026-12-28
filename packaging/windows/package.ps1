@@ -4,9 +4,10 @@
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $cargo = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
-# Without this the programs would contain the folders of whoever built them.
+# The remaps keep the folders of whoever built the programs out of them. The C
+# runtime goes inside them, as a new PC does not have Microsoft's.
 $sep = [string][char]0x1f
-$env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$cargo=cargo$sep--remap-path-prefix=$root=src$sep--remap-path-prefix=$env:USERPROFILE=home"
+$env:CARGO_ENCODED_RUSTFLAGS = "-Ctarget-feature=+crt-static$sep--remap-path-prefix=$cargo=cargo$sep--remap-path-prefix=$root=src$sep--remap-path-prefix=$env:USERPROFILE=home"
 Push-Location $root
 try { cargo build --release --workspace } finally { Pop-Location; Remove-Item Env:CARGO_ENCODED_RUSTFLAGS }
 if ($LASTEXITCODE) { throw 'The build failed.' }
@@ -15,6 +16,7 @@ $files = @('skylight.exe', 'skylight-hook.exe', 'sky.exe' | ForEach-Object { Joi
 foreach ($f in $files) {
     $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($f))
     if ($text.Contains($env:USERPROFILE)) { throw "$f still contains $env:USERPROFILE" }
+    if ($text.Contains('VCRUNTIME140')) { throw "$f needs the Visual C++ runtime, which a new PC does not have." }
 }
 $files += 'Install.cmd', 'install.ps1', 'uninstall.ps1', 'path.ps1', 'old-name.ps1' | ForEach-Object { Join-Path $PSScriptRoot $_ }
 $files += (Join-Path $root 'README.md'), (Join-Path $root 'LICENSE'), (Join-Path $root 'crates\skylight\assets\ui-font-license.txt'), (Join-Path $root 'crates\skylight\assets\khmer-font-license.txt')
