@@ -31,7 +31,7 @@ when you point at it, and gets out of the way of your windows.
 - **Alerts:** battery, low memory, Bluetooth devices that move as they connect, with the battery of each earbud and the case, and notifications from the apps you pick.
 - **Focus timer:** work and break rounds, which can pause your music.
 - **To-do:** a short list for today, with tasks that come back every day, and reminders at a time you choose.
-- **Calendar:** the month at a glance, one click from the date on the bar.
+- **Calendar:** the month at a glance, one click from the date on the bar. With the to-do on, the list is beside it (or on its own card, if you prefer): click a day to see and add its tasks.
 - **Clipboard:** the last texts, links and pictures you copied, to copy again, pin, search or drag into another app.
 - **Shelf:** drag files or links anywhere and the island opens. Drop them on it, and drag them out where you need them.
 - **Plugins:** browse cards that others made, or [make your own](docs/plugins.md) in any language.

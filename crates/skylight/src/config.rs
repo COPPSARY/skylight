@@ -211,6 +211,8 @@ pub struct Config {
     pub todo_card: bool,
     /// The card with the month is on the island.
     pub calendar_card: bool,
+    /// With both on, the to-do is beside the month on one card.
+    pub todo_beside: bool,
     /// The card with what was copied is on the island. Without it, nobody looks
     /// at the clipboard.
     pub clip_card: bool,
@@ -296,7 +298,7 @@ impl Default for Config {
             // A Mac keeps the island below the camera or the menu bar, where an
             // app window is nearly always under it.
             hide: if cfg!(target_os = "macos") { Hide::Off } else { Hide::Apps }, edge: true, alerts: true, motion: Motion::Windows, stretchy: true, single: true, power: true, devices: true, low: 20, memory: Memory::Open, pet: None, pet_names: vec![], visits: true, visit_minutes: 45, visit_done: false, visit_notice: false,
-            hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, replies: true, steps: true, step_files: true, private: false, updates: true, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, todo_card: false, calendar_card: true, clip_card: false, clip_save: false, shelf: true, shelf_copies: false, shelf_icons: true, launcher_card: true, launcher_pins: vec![], plugin_news: true, plugin_auto: false, bar_icon: String::new(), bar_ai: true, bar_date: false, bar_clock: false, bar_battery: false, bar_tasks: false, shortcuts: true,
+            hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, replies: true, steps: true, step_files: true, private: false, updates: true, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, todo_card: false, calendar_card: true, todo_beside: true, clip_card: false, clip_save: false, shelf: true, shelf_copies: false, shelf_icons: true, launcher_card: true, launcher_pins: vec![], plugin_news: true, plugin_auto: false, bar_icon: String::new(), bar_ai: true, bar_date: false, bar_clock: false, bar_battery: false, bar_tasks: false, shortcuts: true,
             keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P", "Ctrl+Alt+H", "Ctrl+Alt+K"].map(Into::into), lang: Lang::default(), font: None, favourite: None, notify: vec![], looks: vec![], discord_app: String::new(),
             github: false, github_checks: true, github_review_requests: true, github_reviews: true, github_merges: true }
     }
@@ -640,6 +642,7 @@ impl Config {
                 "focus_on_island" => c.focus_card = on,
                 "todo_on_island" => c.todo_card = on,
                 "calendar_on_island" => c.calendar_card = on,
+                "todo_beside_calendar" => c.todo_beside = on,
                 "clipboard_on_island" => c.clip_card = on,
                 "clipboard_save_pinned" => c.clip_save = on,
                 SHELF => c.shelf = on,
@@ -868,6 +871,8 @@ impl Config {
              todo_on_island = {}\n\
              # The card with the month on the island.\n\
              calendar_on_island = {}\n\
+             # With both, one card with the month and the tasks side by side.\n\
+             todo_beside_calendar = {}\n\
              # What was copied lately, in memory only. Pinned ones can be saved in the folder\n\
              # clipboard, beside this file.\n\
              clipboard_on_island = {}\n\
@@ -933,7 +938,7 @@ impl Config {
             yes(self.agent),
             yes(self.commands),
             yes(self.usage),
-            yes(self.numbers), yes(self.calls), yes(self.offered), self.focus, self.rest, yes(self.quiet_break), yes(self.focus_card), yes(self.todo_card), yes(self.calendar_card), yes(self.clip_card), yes(self.clip_save), yes(self.shelf), yes(self.shelf_copies), yes(self.shelf_icons), yes(self.launcher_card), self.launcher_pins.join(" | "), yes(self.plugin_news), yes(self.plugin_auto), self.bar_icon, yes(self.bar_ai), yes(self.bar_date), yes(self.bar_clock), yes(self.bar_battery), yes(self.bar_tasks), yes(self.shortcuts),
+            yes(self.numbers), yes(self.calls), yes(self.offered), self.focus, self.rest, yes(self.quiet_break), yes(self.focus_card), yes(self.todo_card), yes(self.calendar_card), yes(self.todo_beside), yes(self.clip_card), yes(self.clip_save), yes(self.shelf), yes(self.shelf_copies), yes(self.shelf_icons), yes(self.launcher_card), self.launcher_pins.join(" | "), yes(self.plugin_news), yes(self.plugin_auto), self.bar_icon, yes(self.bar_ai), yes(self.bar_date), yes(self.bar_clock), yes(self.bar_battery), yes(self.bar_tasks), yes(self.shortcuts),
             self.keys[0], self.keys[1], self.keys[2], self.keys[3], self.keys[4],
             self.lang.code(),
             self.font.as_deref().unwrap_or(""),
@@ -1370,7 +1375,7 @@ fn valid_value(key: &str, value: &str) -> bool {
         "top_edge", "alerts_while_hidden", "power_alerts", "bluetooth_alerts", "hide_when_idle", "wide", "lyrics", "lyrics_beside",
         "replies", "ai_steps", "ai_step_files", "private", "connect_ai_tool", "logged_ai_tool", "third_ai_tool", "third_ai_tool_commands", "usage",
         "start_with_windows", "usage_percent", "calls", "voice_chat_offered", "pause_music_on_break", "focus_on_island",
-        "todo_on_island", "calendar_on_island", "clipboard_on_island", "clipboard_save_pinned", SHELF, "shelf_copied_files", "shelf_website_icons", "launcher_on_island", "plugin_updates", "plugins_update_themselves", "bar_ai", "bar_date", "bar_clock", "bar_battery", "bar_tasks", "shortcuts", "look_for_updates", "pet_visits", "pet_after_ai", "pet_after_notifications",
+        "todo_on_island", "calendar_on_island", "todo_beside_calendar", "clipboard_on_island", "clipboard_save_pinned", SHELF, "shelf_copied_files", "shelf_website_icons", "launcher_on_island", "plugin_updates", "plugins_update_themselves", "bar_ai", "bar_date", "bar_clock", "bar_battery", "bar_tasks", "shortcuts", "look_for_updates", "pet_visits", "pet_after_ai", "pet_after_notifications",
         "todo_on_island", "bar_ai", "bar_date", "bar_clock", "bar_battery", "bar_tasks", "shortcuts",
         "github_alerts", "github_checks", "github_review_requests", "github_reviews", "github_merges",
     ];
@@ -1495,6 +1500,7 @@ mod tests {
             focus_card: false,
             todo_card: true,
             calendar_card: false,
+            todo_beside: false,
             clip_card: true,
             clip_save: true,
             shelf: false,
