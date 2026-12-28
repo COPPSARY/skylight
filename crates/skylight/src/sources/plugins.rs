@@ -4,6 +4,7 @@
 //! user has switched it on, having seen the command.
 
 use super::ai::visible;
+use super::clips::What;
 use super::{picture, post, store, Event};
 use crate::config::Config;
 use crate::i18n::{fill, tr};
@@ -51,7 +52,7 @@ pub type Logo = Arc<(Vec<u8>, u32)>;
 pub struct Action {
     pub id: String,
     pub label: String,
-    /// If set, clicking opens this URL instead of running the command.
+    /// If set, a click opens this address of the web and does not run the command.
     pub url: String,
 }
 
@@ -77,7 +78,7 @@ pub struct Card {
     pub hidden: bool,
     /// More options for its settings, by the id of the setting.
     pub options: BTreeMap<String, Vec<Choice>>,
-    /// Open when the card is clicked.
+    /// Opened when the card is clicked, if it is set.
     pub url: String,
     /// Small value shown on the card (e.g. "72%").
     pub badge: String,
@@ -369,6 +370,11 @@ fn find(folder: &Path) -> Vec<Found> {
 }
 
 /// Reads what a plugin printed. None if it is not a card.
+/// An address of the web, or nothing. Anything else could start a program.
+fn web(v: &Value) -> String {
+    v.as_str().and_then(|u| What::Text(u.into()).link().map(String::from)).unwrap_or_default()
+}
+
 fn card(name: &str, text: &str) -> Option<Card> {
     let v: Value = serde_json::from_str(text).ok().filter(Value::is_object)?;
     let get = |what: &str, most| v[what].as_str().map(|t| plain(t, most)).unwrap_or_default();
@@ -384,8 +390,7 @@ fn card(name: &str, text: &str) -> Option<Card> {
         actions: list("actions").iter().filter_map(|a| {
             let id = a["id"].as_str().filter(|id| !id.is_empty() && !id.contains('\0'))?;
             let label = a["label"].as_str().map(|l| plain(l, 24)).filter(|l| !l.is_empty());
-            let url = a["url"].as_str().map(|u| plain(u, 500)).unwrap_or_default();
-            Some(Action { id: id.into(), label: label.unwrap_or(plain(id, 24)), url })
+            Some(Action { id: id.into(), label: label.unwrap_or(plain(id, 24)), url: web(&a["url"]) })
         }).take(ACTIONS).collect(),
         tint: v["color"].as_str().and_then(crate::theme::unhex),
         icon: get("icon", 20),
@@ -393,7 +398,7 @@ fn card(name: &str, text: &str) -> Option<Card> {
         live: v["live"] == true,
         hidden: v["hidden"] == true,
         options: v["options"].as_object().into_iter().flatten().map(|(id, all)| (id.clone(), knobs::options(all))).collect(),
-        url: get("url", 500),
+        url: web(&v["url"]),
         badge: get("badge", 40),
         progress: v["progress"].as_f64().map(|p| (p as f32).clamp(0.0, 1.0)).unwrap_or(-1.0),
     })
@@ -935,6 +940,16 @@ mod tests {
         assert!(!shown(&["a\u{202e}b".into()]).contains('\u{202e}'));
         let long = format!(r#"{{"command": ["python", "{}"]}}"#, "x".repeat(80));
         assert_eq!(read(&long).1, Err("Its command is too long to show here"));
+    }
+
+    #[test]
+    fn a_card_opens_only_addresses_of_the_web() {
+        let good = card("n", r#"{"url": " https://a.com/b?c=1 ", "progress": 1.7, "actions": [{"id": "x", "url": "http://a.com"}]}"#).unwrap();
+        assert_eq!((&good.url[..], &good.actions[0].url[..], good.progress), ("https://a.com/b?c=1", "http://a.com", 1.0));
+        for odd in ["calc.exe", "file:///etc/passwd", "-x", "https://", "https://a b"] {
+            let c = card("n", &json!({ "url": odd, "actions": [{ "id": "x", "url": odd }] }).to_string()).unwrap();
+            assert!(c.url.is_empty() && c.actions[0].url.is_empty() && c.progress < 0.0, "{odd}");
+        }
     }
 
     #[test]
