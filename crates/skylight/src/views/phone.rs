@@ -8,7 +8,7 @@ use super::{key, Target};
 use crate::i18n::{fill, tr};
 use crate::render::icons;
 use crate::render::text::{style, Align};
-use crate::sources::phone::{Moving, Stage};
+use crate::sources::phone::Stage;
 use crate::ui::{Canvas, Ui};
 use qrcodegen::{QrCode, QrCodeEcc};
 use windows::core::Result;
@@ -285,6 +285,7 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sources::phone::Moving;
     use crate::views::EXPANDED_WIDTH as W;
 
     fn stages() -> Vec<Stage> {

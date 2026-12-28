@@ -106,6 +106,7 @@ windows-core = "0.101"
 # Stands in for `windows` on a Mac.
 skylight-mac = { path = "../skylight-mac" }
 block2 = "0.6"
+libc = "0.2"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSGeometry", "objc2-core-foundation"] }
 

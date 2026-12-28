@@ -16,10 +16,12 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
+mod cards;
 mod http;
 #[cfg_attr(windows, path = "../windows/sources/phone.rs")]
 #[cfg_attr(target_os = "macos", path = "../mac/sources/phone.rs")]
@@ -31,6 +33,9 @@ const PORT: u16 = 47810;
 const PORTS: u16 = 10;
 /// Phones open several connections at once, but never this many.
 const GUESTS: usize = 16;
+/// The most of them from one address, so that one stranger on the network cannot
+/// take all of them and keep the phone out.
+const EACH: usize = 8;
 /// The most that comes in one piece, and what of it is in memory at a time.
 const PIECE: u64 = 64 << 20;
 const BUFFER: usize = 64 * 1024;
@@ -195,6 +200,8 @@ struct Upload {
     /// Whoever writes has the last one of these. An older connection, which may
     /// not have noticed that it is dead, has to stop.
     turn: u64,
+    /// When something of it last came.
+    seen: Instant,
     file: File,
 }
 
@@ -208,8 +215,8 @@ struct Inner {
     /// When something last happened, and when the card last heard of it.
     last: Instant,
     told: Option<Instant>,
-    /// How many files came since the user last heard of it.
-    fresh: usize,
+    /// The files that came since the user last heard of it.
+    fresh: HashSet<PathBuf>,
     pace: Pace,
     /// Bytes a second, as they came last.
     speed: Option<u64>,
@@ -223,7 +230,8 @@ struct Session {
     folder: Mutex<PathBuf>,
     tell: Box<dyn Fn(News) + Send + Sync>,
     on: AtomicBool,
-    busy: AtomicUsize,
+    /// Where those are from that are being answered.
+    busy: Mutex<Vec<IpAddr>>,
     inner: Mutex<Inner>,
 }
 
@@ -276,8 +284,8 @@ fn short(name: &str) -> String {
 
 impl Session {
     fn new(key: [u8; 16], folder: PathBuf, tell: Box<dyn Fn(News) + Send + Sync>) -> Arc<Self> {
-        let inner = Inner { guest: None, files: vec![], there: HashMap::new(), next: 0, last: Instant::now(), told: None, fresh: 0, pace: Pace::default(), speed: None, moving: None };
-        Arc::new(Self { key, folder: Mutex::new(folder), tell, on: AtomicBool::new(true), busy: AtomicUsize::new(0), inner: Mutex::new(inner) })
+        let inner = Inner { guest: None, files: vec![], there: HashMap::new(), next: 0, last: Instant::now(), told: None, fresh: HashSet::new(), pace: Pace::default(), speed: None, moving: None };
+        Arc::new(Self { key, folder: Mutex::new(folder), tell, on: AtomicBool::new(true), busy: Mutex::new(vec![]), inner: Mutex::new(inner) })
     }
 
     fn on(&self) -> bool {
@@ -311,7 +319,7 @@ impl Session {
                     }
                 }
                 Err(_) => {
-                    let busy = self.busy.load(Ordering::Relaxed) > 0 || came.is_some_and(|c| c.elapsed() < LOOK * 2);
+                    let busy = !lock(&self.busy).is_empty() || came.is_some_and(|c| c.elapsed() < LOOK * 2);
                     std::thread::sleep(if busy { QUICK } else { LOOK });
                 }
             }
@@ -343,11 +351,12 @@ impl Session {
         self.stage(stage);
     }
 
-    /// Tells once that all files are there, unless one is still on its way.
+    /// Tells once that all files are there, unless one is still on its way. One
+    /// that has stood still for a while is not: the phone may have given it up.
     fn all(&self) {
         let mut inner = lock(&self.inner);
-        if inner.fresh > 0 && inner.files.is_empty() {
-            let many = std::mem::take(&mut inner.fresh);
+        if !inner.fresh.is_empty() && inner.files.iter().all(|f| lock(f).seen.elapsed() >= DONE) {
+            let many = std::mem::take(&mut inner.fresh).len();
             let name = inner.guest.as_ref().map(|g| g.name.clone()).unwrap_or_default();
             drop(inner);
             (self.tell)(News::All(name, many));
@@ -360,17 +369,29 @@ impl Session {
     }
 
     fn welcome(self: &Arc<Self>, stream: TcpStream) {
-        if self.busy.fetch_add(1, Ordering::Relaxed) >= GUESTS {
-            self.busy.fetch_sub(1, Ordering::Relaxed);
-            return;
+        let Ok(from) = stream.peer_addr().map(|a| a.ip()) else { return };
+        {
+            let mut busy = lock(&self.busy);
+            if !room(&busy, from) {
+                return;
+            }
+            busy.push(from);
         }
         let me = self.clone();
         let begun = std::thread::Builder::new().name("phone-file".into()).spawn(move || {
             me.serve(&stream);
-            me.busy.fetch_sub(1, Ordering::Relaxed);
+            me.leave(from);
         });
         if begun.is_err() {
-            self.busy.fetch_sub(1, Ordering::Relaxed);
+            self.leave(from);
+        }
+    }
+
+    /// One from there was answered.
+    fn leave(&self, from: IpAddr) {
+        let mut busy = lock(&self.busy);
+        if let Some(at) = busy.iter().position(|b| *b == from) {
+            busy.swap_remove(at);
         }
     }
 
@@ -378,11 +399,6 @@ impl Session {
         let Some((head, mut body)) = http::read(stream) else { return };
         match (head.method.as_str(), head.path.as_str()) {
             ("GET", "/") => http::answer(stream, 200, "text/html; charset=utf-8", GUARD, page().as_bytes()),
-            // To see whether the phone can save files that come this way.
-            ("GET", "/sample") => {
-                let more = "Content-Disposition: attachment; filename=\"skylight-test.txt\"\r\n";
-                http::answer(stream, 200, "application/octet-stream", more, b"This came from Skylight.\n");
-            }
             _ => {
                 let (status, said) = self.reply(&head, &mut body);
                 http::answer(stream, status, "application/json", "", said.to_string().as_bytes());
@@ -536,13 +552,19 @@ impl Session {
         let folder = lock(&self.folder).clone();
         let path = folder.join(format!("{name}.{mark}.part"));
         let mut inner = lock(&self.inner);
-        if inner.there.get(&path).is_some_and(|p| p.exists()) {
+        if let Some(to) = inner.there.get(&path).filter(|p| p.exists()).cloned() {
+            // It may have been taken off the shelf since, so it goes on it again.
+            inner.fresh.insert(to.clone());
+            inner.last = Instant::now();
+            drop(inner);
+            (self.tell)(News::Arrived(to));
             return (200, json!({ "id": 0, "have": size, "there": true }));
         }
         for file in &inner.files {
             let mut file = lock(file);
             if file.path == path {
                 file.turn += 1;
+                file.seen = Instant::now();
                 return (200, json!({ "id": file.id, "have": file.have }));
             }
         }
@@ -562,7 +584,7 @@ impl Session {
         }
         inner.next += 1;
         let id = inner.next;
-        inner.files.push(Arc::new(Mutex::new(Upload { id, name, size, path, have, turn: 0, file })));
+        inner.files.push(Arc::new(Mutex::new(Upload { id, name, size, path, have, turn: 0, seen: Instant::now(), file })));
         inner.last = Instant::now();
         (200, json!({ "id": id, "have": have }))
     }
@@ -602,6 +624,7 @@ impl Session {
                 return no(507);
             }
             file.have += n as u64;
+            file.seen = Instant::now();
             let moving = Moving { name: file.name.clone(), done: file.have, size: file.size, speed: None };
             drop(file);
             self.moved(Some(moving), n as u64);
@@ -635,12 +658,17 @@ impl Session {
         {
             let mut inner = lock(&self.inner);
             inner.there.insert(path, to.clone());
-            inner.fresh += 1;
+            inner.fresh.insert(to.clone());
         }
         self.moved(None, 0);
         (self.tell)(News::Arrived(to));
         (200, json!({}))
     }
+}
+
+/// Whether one more from `from` is answered, beside those in `busy`.
+fn room(busy: &[IpAddr], from: IpAddr) -> bool {
+    busy.len() < GUESTS && busy.iter().filter(|b| **b == from).count() < EACH
 }
 
 /// The four digits that both sides show.
@@ -674,8 +702,7 @@ fn page() -> String {
         "full": tr("There is no room for it on your computer"),
         "folder": tr("The folder for it cannot be opened. Choose another one in the settings of Skylight"),
         "over": tr("The connection ended. Scan the code on your computer again"),
-        "lost": tr("Your computer does not answer. Is the phone on the same Wi-Fi?"),
-        "sample": tr("Try to save a test file"),
+        "lost": tr("Your computer does not answer. Check that the phone is on the same Wi-Fi, or scan the code on your computer again"),
         "called": tr("Name of this phone"),
         "ask": tr("What is this phone called?"),
         "why": tr("Your computer shows this name, so you know who sends. The phone remembers it"),
@@ -986,6 +1013,37 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_was_given_up_does_not_keep_it_quiet() {
+        let here = Here::new("given-up").enter();
+        let told = || here.news.try_iter().filter_map(|n| if let News::All(name, many) = n { Some((name, many)) } else { None }).collect::<Vec<_>>();
+        assert_eq!(here.start("lost.bin", 10).0, 200);
+        let id = here.start("a.txt", 0).1["id"].as_u64().unwrap();
+        assert_eq!(here.ask("POST", &format!("/done?id={id}"), b"").0, 200);
+        assert_eq!((here.ask("POST", "/all", b"").0, told()), (200, vec![]));
+        // As if nothing of the other had come for a while.
+        for file in &lock(&here.session.inner).files {
+            let mut file = lock(file);
+            file.seen = file.seen.checked_sub(DONE).unwrap();
+        }
+        assert_eq!((here.ask("POST", "/all", b"").0, told()), (200, vec![("iPhone".into(), 1)]));
+    }
+
+    #[test]
+    fn what_there_is_no_room_for_is_not_begun() {
+        let here = Here::new("full").enter();
+        assert_eq!(here.start("huge.bin", 1 << 60).0, 507);
+        assert_eq!(std::fs::read_dir(&here.folder).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn no_one_address_takes_all_the_room() {
+        let (one, two): (IpAddr, IpAddr) = ("192.168.1.7".parse().unwrap(), "192.168.1.8".parse().unwrap());
+        assert!(room(&[], one));
+        assert!(!room(&vec![one; EACH], one) && room(&vec![one; EACH], two));
+        assert!(!room(&vec![one; GUESTS], two));
+    }
+
+    #[test]
     fn a_request_counts_once_and_only_as_it_was_signed() {
         let here = Here::new("sign").enter();
         let body = json!({ "name": "a", "size": 1 }).to_string();
@@ -1027,8 +1085,10 @@ mod tests {
         assert!(std::fs::read(&there[0]).unwrap() == all);
         assert_eq!(std::fs::read_dir(&here.folder).unwrap().count(), 1);
         assert_eq!(here.ask("POST", &format!("/done?id={id}"), b"").0, 404);
-        // Had the phone not heard of it, it would not send it all again.
+        // Had the phone not heard of it, it would not send it all again. Taken off
+        // the shelf since, it goes on it again.
         assert_eq!(here.start("holiday.mp4", all.len()).1["there"], true);
+        assert_eq!(here.arrived(), there);
         std::fs::remove_file(&there[0]).unwrap();
         assert_eq!(here.start("holiday.mp4", all.len()).1["have"], 0);
     }

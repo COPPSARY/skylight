@@ -107,14 +107,28 @@ impl Read for Body<'_> {
 }
 
 impl Body<'_> {
-    /// All of it, if it is small and complete.
+    /// All of it, if it is small, complete and here soon. Whoever sends it has
+    /// not shown the key yet, so it must not keep a place for long.
     pub fn all(&mut self) -> Option<Vec<u8>> {
+        self.all_within(HURRY)
+    }
+
+    fn all_within(&mut self, time: Duration) -> Option<Vec<u8>> {
         if self.left > SMALL {
             return None;
         }
-        let (mut all, long) = (vec![], self.left);
-        self.read_to_end(&mut all).ok()?;
-        (all.len() as u64 == long).then_some(all)
+        let (mut all, mut part, from) = (vec![], [0; 2048], Instant::now());
+        while self.left > 0 {
+            let rest = time.checked_sub(from.elapsed()).filter(|r| !r.is_zero())?;
+            self.stream.set_read_timeout(Some(rest)).ok()?;
+            match self.read(&mut part) {
+                Ok(0) => return None,
+                Ok(n) => all.extend_from_slice(part.get(..n)?),
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(_) => return None,
+            }
+        }
+        Some(all)
     }
 }
 
@@ -185,6 +199,24 @@ mod tests {
         assert_eq!((head.method.as_str(), head.path.as_str(), head.long, end), ("PUT", "/part", 5, start));
         assert_eq!((head.number("id"), head.number("at"), head.number("a")), (Some(3), Some(8388608), None));
         assert_eq!((head.sign.as_str(), head.agent.as_str(), head.waits), ("7.ab", "iPhone", false));
+    }
+
+    #[test]
+    fn a_body_that_trickles_is_given_up() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut from = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (to, _) = listener.accept().unwrap();
+        from.write_all(b"POST /hello HTTP/1.1\r\nContent-Length: 40\r\n\r\n").unwrap();
+        // Often enough that no single read waits long.
+        std::thread::spawn(move || {
+            while from.write_all(b"a").is_ok() {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let (_, mut body) = read(&to).unwrap();
+        let since = Instant::now();
+        assert_eq!(body.all_within(Duration::from_millis(300)), None);
+        assert!(since.elapsed() < Duration::from_millis(1500));
     }
 
     #[test]

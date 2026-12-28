@@ -52,7 +52,6 @@ li { background: var(--card); border-radius: 16px; padding: 14px 16px; margin-bo
 .done .bar { display: none; }
 .done .said { color: var(--done); }
 .bad .said { color: var(--bad); }
-a { display: block; text-align: center; color: var(--soft); font-size: 15px; margin-top: 26px; }
 [hidden] { display: none !important; }
 </style>
 </head>
@@ -77,7 +76,6 @@ a { display: block; text-align: center; color: var(--soft); font-size: 15px; mar
     <p id="tip" class="soft"></p>
     <p id="sum" class="card" role="status" hidden></p>
     <ul id="list"></ul>
-    <a id="sample" href="/sample" download></a>
   </section>
   <section id="end" class="card" role="alert" hidden></section>
 </main>
@@ -378,7 +376,6 @@ async function main() {
   $("same").textContent = WORDS.same;
   $("send").textContent = WORDS.send;
   $("tip").textContent = WORDS.open;
-  $("sample").textContent = WORDS.sample;
   $("called").firstChild.textContent = WORDS.called;
   const code = location.hash.slice(1);
   if (!/^[0-9a-f]{32}$/.test(code)) return end(WORDS.over);
