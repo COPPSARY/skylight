@@ -14,6 +14,10 @@ AppName={#App}
 AppVersion={#Version}
 AppVerName={#App} {#Version}
 VersionInfoVersion={#Version}
+VersionInfoCompany=COPPSARY
+VersionInfoDescription=Skylight Setup
+VersionInfoProductName=Skylight
+VersionInfoCopyright=Copyright (c) 2026 The Skylight authors
 DefaultDirName={localappdata}\{#App}
 DisableDirPage=yes
 DisableProgramGroupPage=yes
@@ -48,8 +52,9 @@ Source: "{#Built}\skylight-hook.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Built}\sky.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}\licenses"; DestName: "skylight-license.txt"; Flags: ignoreversion
 Source: "..\..\crates\skylight\assets\*-font-license.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
-Source: "old-name.ps1"; Flags: dontcopy
-Source: "path.ps1"; Flags: dontcopy
+; Kept in the install folder only while the old name is removed, not dropped in the temporary folder.
+Source: "old-name.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "path.ps1"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{userprograms}\{#App}"; Filename: "{app}\skylight.exe"
@@ -140,12 +145,19 @@ begin
     Result := 'Skylight is still open. Please quit it with a right-click on the island, then try again.';
 end;
 
-procedure Script(Name, Arguments: String);
+{ Takes away the install from when the app was called Dynamic Islet.
+  The script runs from the install folder, and the window is left visible. }
+procedure TakeOldName;
 var
   Code: Integer;
+  Folder: String;
 begin
-  Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\') + Name + '" ' + Arguments,
-    '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Folder := ExpandConstant('{app}');
+  if DirExists(ExpandConstant('{localappdata}\DynamicIslet')) then
+    Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + Folder + '\old-name.ps1" -Hook "' + Folder + '\skylight-hook.exe"',
+      Folder, SW_SHOWNORMAL, ewWaitUntilTerminated, Code);
+  DeleteFile(Folder + '\old-name.ps1');
+  DeleteFile(Folder + '\path.ps1');
 end;
 
 procedure SetPath(Add: Boolean);
@@ -194,12 +206,7 @@ begin
   if Step <> ssPostInstall then
     Exit;
   { From when the app had another name. }
-  if DirExists(ExpandConstant('{localappdata}\DynamicIslet')) then
-  begin
-    ExtractTemporaryFile('path.ps1');
-    ExtractTemporaryFile('old-name.ps1');
-    Script('old-name.ps1', '-Hook "' + ExpandConstant('{app}\skylight-hook.exe') + '"');
-  end;
+  TakeOldName;
   SetPath(WizardIsTaskSelected('path'));
   { Unticked during an update. }
   if not WizardIsTaskSelected('startup') then

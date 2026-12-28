@@ -1408,6 +1408,7 @@ dependencies = [
 name = "skylight-hook"
 version = "0.8.11"
 dependencies = [
+ "embed-resource",
  "serde_json",
 ]
 

@@ -26,8 +26,9 @@ fn same(a: &Path, b: &Path) -> bool {
     plain(a) == plain(b)
 }
 
+/// The user's own folder. The temporary folder is writable by other programs.
 pub fn folder() -> PathBuf {
-    std::env::temp_dir().join("skylight-update")
+    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Skylight").join("update")
 }
 
 pub fn sum(file: &Path) -> Result<String> {
@@ -98,5 +99,12 @@ mod tests {
         let at = Path::new(r"C:\Users\a\AppData\Local\Skylight");
         assert!(in_path(r"C:\x;c:\users\a\appdata\local\skylight\;D:\y", at));
         assert!(!in_path(r"C:\x;C:\Users\a\AppData\Local\Skylight2", at) && !in_path("", at));
+    }
+
+    #[test]
+    fn the_setup_is_kept_out_of_the_temporary_folder() {
+        let folder = folder();
+        assert!(folder.ends_with(r"Skylight\update"));
+        assert!(!folder.starts_with(std::env::temp_dir()));
     }
 }

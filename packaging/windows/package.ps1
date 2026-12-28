@@ -14,9 +14,17 @@ if ($LASTEXITCODE) { throw 'The build failed.' }
 $built = Join-Path $root 'target\release'
 $files = @('skylight.exe', 'skylight-hook.exe', 'sky.exe' | ForEach-Object { Join-Path $built $_ })
 foreach ($f in $files) {
-    $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($f))
+    $bytes = [IO.File]::ReadAllBytes($f)
+    $text = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
     if ($text.Contains($env:USERPROFILE)) { throw "$f still contains $env:USERPROFILE" }
     if ($text.Contains('VCRUNTIME140')) { throw "$f needs the Visual C++ runtime, which a new PC does not have." }
+    $wide = [Text.Encoding]::Unicode.GetString($bytes)
+    if (-not $wide.Contains('ProductName') -or -not $wide.Contains('Skylight')) {
+        throw "$f has no version resource. Windows treats an unsigned program without one as unfinished."
+    }
+    if (-not $text.Contains('requestedExecutionLevel')) {
+        throw "$f has no manifest that says it runs as the user who opened it."
+    }
 }
 $files += 'Install.cmd', 'install.ps1', 'uninstall.ps1', 'path.ps1', 'old-name.ps1' | ForEach-Object { Join-Path $PSScriptRoot $_ }
 $files += (Join-Path $root 'README.md'), (Join-Path $root 'LICENSE'), (Join-Path $root 'crates\skylight\assets\ui-font-license.txt'), (Join-Path $root 'crates\skylight\assets\khmer-font-license.txt')

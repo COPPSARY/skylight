@@ -13,10 +13,65 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=assets/app.ico");
     println!("cargo:rerun-if-changed=app.manifest");
-    embed_resource::compile("assets/app.rc", embed_resource::NONE).manifest_optional().unwrap();
     let folder = std::env::var("CARGO_MANIFEST_DIR").unwrap();
-    println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
-    println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{folder}\\app.manifest");
+    let rc = versioned_rc(&folder, "assets/app.ico", "skylight.exe", "Skylight", true);
+    embed_resource::compile(&rc, embed_resource::NONE).manifest_optional().unwrap();
+    // The Microsoft linker merges this with its own manifest. Other linkers
+    // take the copy written into the resource script above.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{folder}\\app.manifest");
+    }
+}
+
+/// A resource script with the icon, when there is one, and the version Windows
+/// shows for the file. Without that version an unsigned program looks unfinished.
+fn versioned_rc(folder: &str, icon: &str, file: &str, description: &str, manifest: bool) -> std::path::PathBuf {
+    let version = std::env::var("CARGO_PKG_VERSION").unwrap();
+    let mut numbers: Vec<&str> = version.split('.').collect();
+    numbers.resize(4, "0");
+    let icon_line = if icon.is_empty() {
+        String::new()
+    } else {
+        format!("1 ICON \"{}\"\n", std::path::Path::new(folder).join(icon).display().to_string().replace('\\', "/"))
+    };
+    let manifest_line = if manifest && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
+        format!("1 24 \"{}/app.manifest\"\n", folder.replace('\\', "/"))
+    } else {
+        String::new()
+    };
+    let text = format!(
+        "{icon_line}{manifest_line}\
+1 VERSIONINFO\n\
+FILEVERSION {0},{1},{2},{3}\n\
+PRODUCTVERSION {0},{1},{2},{3}\n\
+FILEOS 0x40004\n\
+FILETYPE 0x1\n\
+BEGIN\n\
+  BLOCK \"StringFileInfo\"\n\
+  BEGIN\n\
+    BLOCK \"040904b0\"\n\
+    BEGIN\n\
+      VALUE \"CompanyName\", \"COPPSARY\"\n\
+      VALUE \"FileDescription\", \"{description}\"\n\
+      VALUE \"FileVersion\", \"{version}\"\n\
+      VALUE \"InternalName\", \"{file}\"\n\
+      VALUE \"LegalCopyright\", \"Copyright (c) 2026 The Skylight authors\"\n\
+      VALUE \"OriginalFilename\", \"{file}\"\n\
+      VALUE \"ProductName\", \"Skylight\"\n\
+      VALUE \"ProductVersion\", \"{version}\"\n\
+    END\n\
+  END\n\
+  BLOCK \"VarFileInfo\"\n\
+  BEGIN\n\
+    VALUE \"Translation\", 0x409, 1200\n\
+  END\n\
+END\n",
+        numbers[0], numbers[1], numbers[2], numbers[3]
+    );
+    let dest = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("app.rc");
+    std::fs::write(&dest, text).unwrap();
+    dest
 }
 
 /// Embeds every `lang/*.txt` file as sorted static tables in `OUT_DIR/languages.rs`.
