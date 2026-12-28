@@ -4,7 +4,7 @@
 //! user has switched it on, having seen the command.
 
 use super::ai::visible;
-use super::clips::What;
+use super::clips::What as Copied;
 use super::{picture, post, store, Event};
 use crate::config::Config;
 use crate::i18n::{fill, tr};
@@ -372,7 +372,7 @@ fn find(folder: &Path) -> Vec<Found> {
 /// Reads what a plugin printed. None if it is not a card.
 /// An address of the web, or nothing. Anything else could start a program.
 fn web(v: &Value) -> String {
-    v.as_str().and_then(|u| What::Text(u.into()).link().map(String::from)).unwrap_or_default()
+    v.as_str().and_then(|u| Copied::Text(u.into()).link().map(String::from)).unwrap_or_default()
 }
 
 fn card(name: &str, text: &str) -> Option<Card> {
