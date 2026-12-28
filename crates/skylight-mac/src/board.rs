@@ -5,9 +5,17 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{class, msg_send};
 use objc2_foundation::NSString;
+use std::path::{Path, PathBuf};
 
 pub const TEXT: &str = "public.utf8-plain-text";
 pub const PNG: &str = "public.png";
+pub const FILE: &str = "public.file-url";
+pub const LINK: &str = "public.url";
+
+#[link(name = "AppKit", kind = "framework")]
+unsafe extern "C" {
+    static NSPasteboardNameDrag: *const AnyObject;
+}
 
 pub struct Board(Retained<AnyObject>);
 
@@ -15,6 +23,15 @@ impl Board {
     /// The one that every app copies to.
     pub fn general() -> Self {
         Self(unsafe { msg_send![class!(NSPasteboard), generalPasteboard] })
+    }
+
+    /// The one with what is dragged now, or was last.
+    pub fn dragged() -> Self {
+        Self(unsafe { msg_send![class!(NSPasteboard), pasteboardWithName: NSPasteboardNameDrag] })
+    }
+
+    pub(crate) fn of(it: Retained<AnyObject>) -> Self {
+        Self(it)
     }
 
     /// One that nobody else knows of.
@@ -56,6 +73,38 @@ impl Board {
         data.map(|d| bytes_of(&d))
     }
 
+    /// This kind of every thing that is on it.
+    pub fn each(&self, kind: &str) -> Vec<String> {
+        unsafe {
+            let all: Option<Retained<AnyObject>> = msg_send![&*self.0, pasteboardItems];
+            let Some(all) = all else { return vec![] };
+            let count: usize = msg_send![&*all, count];
+            (0..count)
+                .filter_map(|i| {
+                    let item: Retained<AnyObject> = msg_send![&*all, objectAtIndex: i];
+                    let text: Option<Retained<NSString>> = msg_send![&*item, stringForType: &*NSString::from_str(kind)];
+                    text.map(|t| t.to_string())
+                })
+                .collect()
+        }
+    }
+
+    /// Where the files are that are on it.
+    pub fn files(&self) -> Vec<PathBuf> {
+        self.each(FILE).iter().filter_map(|address| path_of(address)).collect()
+    }
+
+    pub fn add_files(&self, files: &[PathBuf]) {
+        let all: Vec<_> = files.iter().filter_map(|f| url_of(f)).collect();
+        unsafe {
+            let list: Retained<AnyObject> = msg_send![class!(NSMutableArray), array];
+            for url in &all {
+                let _: () = msg_send![&*list, addObject: &**url];
+            }
+            let _: Bool = msg_send![&*self.0, writeObjects: &*list];
+        }
+    }
+
     pub fn clear(&self) {
         let _: isize = unsafe { msg_send![&*self.0, clearContents] };
     }
@@ -69,6 +118,20 @@ impl Board {
         let data = data(bytes);
         let _: Bool = unsafe { msg_send![&*self.0, setData: object(&data), forType: &*NSString::from_str(kind)] };
     }
+}
+
+/// Finder may name a file by its number, which leads to its path.
+fn path_of(address: &str) -> Option<PathBuf> {
+    unsafe {
+        let url: Option<Retained<AnyObject>> = msg_send![class!(NSURL), URLWithString: &*NSString::from_str(address)];
+        let url: Option<Retained<AnyObject>> = msg_send![&*url?, filePathURL];
+        let path: Option<Retained<NSString>> = msg_send![&*url?, path];
+        path.map(|p| PathBuf::from(p.to_string()))
+    }
+}
+
+pub(crate) fn url_of(file: &Path) -> Option<Retained<AnyObject>> {
+    unsafe { msg_send![class!(NSURL), fileURLWithPath: &*NSString::from_str(file.to_str()?)] }
 }
 
 /// What an NSData holds, which is a CFData under another name.

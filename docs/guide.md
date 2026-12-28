@@ -295,7 +295,7 @@ them. Turning only the card off, or removing Skylight without its settings, does
 
 ## Shelf
 
-A place to put things down for a moment, on Windows for now. Drag files or a link anywhere and the island opens. Drop them on it,
+A place to put things down for a moment. Drag files or a link anywhere and the island opens. Drop them on it,
 go to where you need them, and drag them out again.
 
 | Do this | To |
@@ -304,7 +304,7 @@ go to where you need them, and drag them out again.
 | Drag one out | Put it in another app. On a folder, a file is copied and a link becomes a shortcut |
 | Click some of them | Choose them, to drag or copy only those |
 | Drag **Drag all** | Take out all, or those you chose |
-| Click **Copy** | Copy them, to paste with Ctrl+V |
+| Click **Copy** | Copy them, to paste with Ctrl+V (Command+V on a Mac) |
 | Click one twice | Open it. A text is copied |
 | Point at one, and click its eye | Look closer: a picture, the start of a text, what is in a folder, or where a link leads |
 | Point at one, and click its pin | Keep it when the rest is cleared |
@@ -323,7 +323,8 @@ Links have the icon of their website, which is asked for it. Turn that off with 
 settings. To have files on it that you copy with Ctrl+C, turn on **Keep files that I copy too** there. The first switch turns
 all of it off.
 
-It does not open under a fullscreen app, and what you drag from a program that runs as administrator is not noticed.
+It does not open under a fullscreen app, and on Windows, what you drag from a program that runs as administrator is not noticed.
+[Linux](linux.md#what-is-different) and [macOS](macos.md#what-is-different) differ in a few details.
 
 ## App launcher
 
@@ -387,7 +388,7 @@ Click the gear beside the open island, or open Skylight again from your apps.
 | **Focus timer** | Its card, and the length of work and breaks |
 | **To-do** | Its card |
 | **Clipboard** | Its card, saving what is pinned, and clearing everything |
-| **Shelf** | Whether it opens, takes files you copy, and shows icons of websites. On Windows |
+| **Shelf** | Whether it opens, takes files you copy, and shows icons of websites |
 | **Plugins** | Cards made by others. [More about them](plugins.md) |
 | **Bar** | Time, date, battery, tasks left and your own icon |
 | **Pet** | Which [pet](#pet) lives on the bar, if any |

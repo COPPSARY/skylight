@@ -131,19 +131,24 @@ pub fn picture(name: &str, side: u32) -> Option<Art> {
     if name.is_empty() {
         return None;
     }
-    let file = if name.starts_with('/') { PathBuf::from(name) } else { themed(name, side)? };
+    let file = if name.starts_with('/') { PathBuf::from(name) } else { themed(name, "apps", side)? };
     draw(&file, side)
 }
 
+/// An icon that is not of an app, from its group in the themes.
+pub fn themed_picture(name: &str, group: &str, side: u32) -> Option<Art> {
+    draw(&themed(name, group, side)?, side)
+}
+
 /// The best file of an icon in the themes installed.
-fn themed(name: &str, side: u32) -> Option<PathBuf> {
+fn themed(name: &str, group: &str, side: u32) -> Option<PathBuf> {
     let mut best: Option<(u32, PathBuf)> = None;
     let roots = data().into_iter().map(|d| d.join("icons"));
     for root in roots.chain([home().join(".icons")]) {
         for theme in ["Yaru", "hicolor", "breeze", "Adwaita"] {
             // Breeze has the sizes inside the kind, the others around it.
             let inside = theme == "breeze";
-            let folder = if inside { root.join(theme).join("apps") } else { root.join(theme) };
+            let folder = if inside { root.join(theme).join(group) } else { root.join(theme) };
             for size in std::fs::read_dir(folder).into_iter().flatten().flatten() {
                 let size = size.path();
                 let label = size.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -153,7 +158,7 @@ fn themed(name: &str, side: u32) -> Option<PathBuf> {
                 }
                 let pixels: u32 = label.split('x').next().and_then(|n| n.parse().ok()).unwrap_or(0);
                 for (ending, worth) in [("svg", 10_000), ("png", pixels)] {
-                    let apps = if inside { size.clone() } else { size.join("apps") };
+                    let apps = if inside { size.clone() } else { size.join(group) };
                     let file = apps.join(format!("{name}.{ending}"));
                     // The smallest that is big enough, else the biggest.
                     let score = if worth >= side { 20_000 - worth } else { worth };

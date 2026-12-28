@@ -298,7 +298,7 @@ impl Default for Config {
             // A Mac keeps the island below the camera or the menu bar, where an
             // app window is nearly always under it.
             hide: if cfg!(target_os = "macos") { Hide::Off } else { Hide::Apps }, edge: true, alerts: true, motion: Motion::Windows, stretchy: true, single: true, power: true, devices: true, low: 20, memory: Memory::Open, pet: None, pet_names: vec![], visits: true, visit_minutes: 45, visit_done: false, visit_notice: false,
-            hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, replies: true, steps: true, step_files: true, private: false, updates: true, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, todo_card: false, calendar_card: true, todo_beside: true, clip_card: false, clip_save: false, shelf: cfg!(windows), shelf_copies: false, shelf_icons: true, launcher_card: true, launcher_pins: vec![], plugin_news: true, plugin_auto: false, bar_icon: String::new(), bar_ai: true, bar_date: false, bar_clock: false, bar_battery: false, bar_tasks: false, shortcuts: true,
+            hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, replies: true, steps: true, step_files: true, private: false, updates: true, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, todo_card: false, calendar_card: true, todo_beside: true, clip_card: false, clip_save: false, shelf: true, shelf_copies: false, shelf_icons: true, launcher_card: true, launcher_pins: vec![], plugin_news: true, plugin_auto: false, bar_icon: String::new(), bar_ai: true, bar_date: false, bar_clock: false, bar_battery: false, bar_tasks: false, shortcuts: true,
             keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P", "Ctrl+Alt+H", "Ctrl+Alt+K"].map(Into::into), lang: Lang::default(), font: None, favourite: None, notify: vec![], looks: vec![], discord_app: String::new(),
             github: false, github_checks: true, github_review_requests: true, github_reviews: true, github_merges: true }
     }
@@ -645,7 +645,7 @@ impl Config {
                 "todo_beside_calendar" => c.todo_beside = on,
                 "clipboard_on_island" => c.clip_card = on,
                 "clipboard_save_pinned" => c.clip_save = on,
-                "shelf" => c.shelf = on,
+                SHELF => c.shelf = on,
                 "shelf_copied_files" => c.shelf_copies = on,
                 "shelf_website_icons" => c.shelf_icons = on,
                 "launcher_on_island" => c.launcher_card = on,
@@ -878,9 +878,9 @@ impl Config {
              clipboard_on_island = {}\n\
              clipboard_save_pinned = {}\n\
              # Open for files and links that are dragged, and keep what is dropped on the island,\n\
-             # on Windows. Files that are copied can go there too. For links, their website is\n\
+             # until it closes. Files that are copied can go there too. For links, their website is\n\
              # asked for its icon.\n\
-             shelf = {}\n\
+             {SHELF} = {}\n\
              shelf_copied_files = {}\n\
              shelf_website_icons = {}\n\
              # The installed apps as a card to swipe to, and the ids of those pinned there.\n\
@@ -1365,13 +1365,17 @@ fn look_text((name, (thing, tone)): &(String, (Thing, Tone))) -> String {
     format!("{shape} {} {}", format!("{tone:?}").to_lowercase(), name.replace(['|', '\n', '\r'], " ").trim())
 }
 
+/// What the shelf is called in the file. Before it was there on Linux and macOS,
+/// "no" was written for it there without anyone choosing that.
+const SHELF: &str = if cfg!(windows) { "shelf" } else { "shelf_opens" };
+
 fn valid_value(key: &str, value: &str) -> bool {
     const BOOLS: &[&str] = &[
         "theme_snow", "theme_tree", "cover_colours", "cover_tint", "notch", "notch_split", "split_long", "show_in_fullscreen", "stretchy", "swipe_moves_one",
         "top_edge", "alerts_while_hidden", "power_alerts", "bluetooth_alerts", "hide_when_idle", "wide", "lyrics", "lyrics_beside",
         "replies", "ai_steps", "ai_step_files", "private", "connect_ai_tool", "logged_ai_tool", "third_ai_tool", "third_ai_tool_commands", "usage",
         "start_with_windows", "usage_percent", "calls", "voice_chat_offered", "pause_music_on_break", "focus_on_island",
-        "todo_on_island", "calendar_on_island", "todo_beside_calendar", "clipboard_on_island", "clipboard_save_pinned", "shelf", "shelf_copied_files", "shelf_website_icons", "launcher_on_island", "plugin_updates", "plugins_update_themselves", "bar_ai", "bar_date", "bar_clock", "bar_battery", "bar_tasks", "shortcuts", "look_for_updates", "pet_visits", "pet_after_ai", "pet_after_notifications",
+        "todo_on_island", "calendar_on_island", "todo_beside_calendar", "clipboard_on_island", "clipboard_save_pinned", SHELF, "shelf_copied_files", "shelf_website_icons", "launcher_on_island", "plugin_updates", "plugins_update_themselves", "bar_ai", "bar_date", "bar_clock", "bar_battery", "bar_tasks", "shortcuts", "look_for_updates", "pet_visits", "pet_after_ai", "pet_after_notifications",
         "todo_on_island", "bar_ai", "bar_date", "bar_clock", "bar_battery", "bar_tasks", "shortcuts",
         "github_alerts", "github_checks", "github_review_requests", "github_reviews", "github_merges",
     ];
@@ -1499,7 +1503,7 @@ mod tests {
             todo_beside: false,
             clip_card: true,
             clip_save: true,
-            shelf: !cfg!(windows),
+            shelf: false,
             shelf_copies: true,
             shelf_icons: false,
             launcher_card: false,
