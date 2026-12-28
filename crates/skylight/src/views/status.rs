@@ -456,7 +456,8 @@ impl StatusView {
                 room = x - 56.0;
             }
             if look.slim {
-                tinted(c, look.icon, (PAD + 6.0, middle), 19.0, look.tint, ink)?;
+                // Seen through, the edge of the padlock would show on its body.
+                tinted(c, look.icon, (PAD + 6.0, middle), 19.0, look.tint, if self.is_lock() { 1.0 } else { ink })?;
                 let area = (AFTER, middle - 12.0, room - AFTER, 24.0);
                 c.text.draw(c.dc, &look.title, NAME, area, &c.white(ink)?)?;
                 let note = if self.more.is_empty() { &look.note } else { &self.more };
