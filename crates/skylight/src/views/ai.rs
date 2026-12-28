@@ -678,7 +678,12 @@ impl Ai {
     }
 
     pub fn expire(&mut self, ui: &Ui) -> Result<()> {
-        self.model.expire(ai::now(), |pid| crate::sources::apps::exe(pid).is_some());
+        let open = |pid| crate::sources::apps::exe(pid).is_some();
+        // A tool that closed takes no reply. Letting go ends the program that
+        // waits for one, which would otherwise stay as long as the island does.
+        let model = &self.model;
+        self.desks.retain(|(d, _)| model.session(d.from, &d.session).and_then(|s| s.owner).is_none_or(open));
+        self.model.expire(ai::now(), open);
         let told = self.teller.told().map(|t| t.who.clone());
         if let Some(who) = told.filter(|(tool, id)| self.model.session(*tool, id).is_none()) {
             self.teller.over(&who, Instant::now());
