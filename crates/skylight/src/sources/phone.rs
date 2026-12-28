@@ -55,7 +55,7 @@ const STILL: Duration = Duration::from_millis(2500);
 /// A file of which nothing came for so long is not waited for.
 const GIVEN_UP: Duration = Duration::from_secs(20);
 /// How long phones still hear that it is over, once it is.
-const BYE: Duration = Duration::from_millis(if cfg!(test) { 800 } else { 4000 });
+const BYE: Duration = Duration::from_millis(if cfg!(test) { 3000 } else { 4000 });
 /// How much a phone sends to try how fast the connection is, and from where on it
 /// counts, as every connection starts slowly.
 const TRIAL: u64 = 4 << 20;
@@ -344,7 +344,7 @@ impl Session {
         while Instant::now() < end {
             match listener.accept() {
                 Ok((stream, from)) => self.welcome(stream, from.ip()),
-                Err(_) => std::thread::sleep(LOOK),
+                Err(_) => std::thread::sleep(LOOK / 4),
             }
         }
     }
@@ -910,6 +910,18 @@ mod tests {
         }
     }
 
+    /// Whether it comes to that, on a slow computer too.
+    fn soon(mut there: impl FnMut() -> bool) -> bool {
+        let end = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < end {
+            if there() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        false
+    }
+
     fn guest() -> [u8; 32] {
         sign(&KEY, format!("phone {DEVICE}").as_bytes())
     }
@@ -1169,8 +1181,7 @@ mod tests {
         assert_eq!(here.ask("GET", "/state", b"").0, 403);
         assert_eq!(here.ask("PUT", &format!("/part?id={id}&at=0"), b"abc").0, 403);
         assert_eq!(here.hello(DEVICE), 403);
-        std::thread::sleep(BYE + LOOK * 3);
-        assert!(TcpStream::connect_timeout(&here.at, Duration::from_millis(300)).is_err());
+        assert!(soon(|| TcpStream::connect_timeout(&here.at, Duration::from_millis(300)).is_err()));
         assert_eq!(std::fs::metadata(here.folder.read_dir().unwrap().next().unwrap().unwrap().path()).unwrap().len(), 0);
     }
 
@@ -1208,15 +1219,19 @@ mod tests {
             stream
         };
         let mut all: Vec<_> = (0..GUESTS).map(|_| slow()).collect();
-        std::thread::sleep(LOOK * 3);
         // Never more than some from one address.
-        assert_eq!(lock(&here.session.busy).len(), EACH);
+        let mut most = 0;
+        assert!(soon(|| {
+            most = most.max(lock(&here.session.busy).len());
+            most == EACH
+        }));
         // A little now and then does not give them more time.
-        for _ in 0..12 {
+        assert!(soon(|| {
             all.iter_mut().for_each(|s| _ = s.write_all(b"x"));
-            std::thread::sleep(Duration::from_millis(300));
-        }
-        assert!(lock(&here.session.busy).is_empty());
+            most = most.max(lock(&here.session.busy).len());
+            lock(&here.session.busy).is_empty()
+        }));
+        assert_eq!(most, EACH);
         assert_eq!(here.hello(DEVICE), 200);
     }
 

@@ -2525,7 +2525,10 @@ mod tests {
         // earlier partial file.
         send.send(Err(notify::Error::generic("os watcher hiccup"))).unwrap();
         thread::sleep(Duration::from_millis(20));
-        fs::write(&target, "wide = no\n").unwrap();
+        // In one step, as it may be read at any time.
+        let whole = base.join("whole.txt");
+        fs::write(&whole, "wide = no\n").unwrap();
+        fs::rename(&whole, &target).unwrap();
         let (text, _) = done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(text, "wide = no\n");
         assert_eq!(watcher.watch_calls.load(Ordering::SeqCst), 2);
