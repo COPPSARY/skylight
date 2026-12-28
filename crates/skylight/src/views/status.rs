@@ -9,7 +9,7 @@ use super::{left, Activity, Form, Pointer, PILL};
 use crate::i18n::{fill, tr, tr_ctx};
 use crate::launch::Place;
 use crate::render::icons::{self, Icon};
-use crate::render::text::{style, Align};
+use crate::render::text::{style, Align, Style};
 use crate::shape::Shape;
 use crate::sources::bluetooth::Device;
 use crate::sources::alert::Alert;
@@ -37,8 +37,11 @@ const TALL: f32 = 78.0;
 const SLIM: (f32, f32) = (300.0, PILL + 4.0);
 /// With a second thing on it.
 const SLIM_MORE: f32 = 360.0;
+/// Where the words of the thin pill start, after its icon.
+const AFTER: f32 = PAD + 22.0;
+const NAME: Style = style(15.0, 620.0, Align::Left);
+const STATE: Style = style(14.0, 500.0, Align::Right);
 /// A lock key says the least, and is gone the soonest.
-const SLIM_LOCK: f32 = 190.0;
 const GLIMPSE: Duration = Duration::from_millis(1400);
 /// An alert of an app with more letters than this gets a card.
 const SHORT: usize = 34;
@@ -245,6 +248,8 @@ pub struct StatusView {
     next: Vec<Status>,
     content: ContainerVisual,
     open: bool,
+    /// How wide a lock key is with its words.
+    lock: f32,
     /// How high its long text is, and how far down it was scrolled.
     long: f32,
     read: f32,
@@ -277,6 +282,7 @@ impl StatusView {
             next: vec![],
             content: main.content.clone(),
             open: false,
+            lock: 0.0,
             long: 0.0,
             read: 0.0,
         };
@@ -297,6 +303,11 @@ impl StatusView {
 
     /// Makes room for a long text, or for none.
     fn measure(&mut self, ui: &Ui) -> Result<()> {
+        if let Status::Lock(key, _) = self.data {
+            // As wide for one state as for the other, so it stays still between them.
+            let state = ui.text.width(tr("On"), STATE)?.max(ui.text.width(tr("Off"), STATE)?);
+            self.lock = (AFTER + ui.text.width(key, NAME)? + 18.0 + state + PAD).ceil();
+        }
         self.long = self.text().map_or(Ok(0.0), |t| ui.text.height(t, BODY, GH_WIDE - PAD * 2.0))?;
         self.read = self.read.min((self.long - READ).max(0.0));
         let tall = if self.long > 0.0 { self.size(Form::Expanded).1 } else { TALL };
@@ -408,7 +419,9 @@ impl StatusView {
         if self.open && self.is_lock() && matches!(data, Status::Lock(..)) {
             // Switched back at once, or another of them.
             self.data = data;
+            self.measure(ui)?;
             self.draw(ui)?;
+            self.place(ui)?;
             return Ok(true);
         }
         self.data = data;
@@ -444,9 +457,8 @@ impl StatusView {
             }
             if look.slim {
                 tinted(c, look.icon, (PAD + 6.0, middle), 19.0, look.tint, ink)?;
-                let area = (PAD + 22.0, middle - 12.0, room - PAD - 22.0, 24.0);
-                let name = style(15.0, 620.0, Align::Left);
-                c.text.draw(c.dc, &look.title, name, area, &c.white(ink)?)?;
+                let area = (AFTER, middle - 12.0, room - AFTER, 24.0);
+                c.text.draw(c.dc, &look.title, NAME, area, &c.white(ink)?)?;
                 let note = if self.more.is_empty() { &look.note } else { &self.more };
                 if let Some(bar) = look.bar {
                     let (x, y) = (right - BAR.0, middle - BAR.1 / 2.0);
@@ -455,9 +467,9 @@ impl StatusView {
                     room = x - 10.0;
                 }
                 if self.is_lock() {
-                    return c.text.draw(c.dc, note, style(14.0, 500.0, Align::Right), (PAD, middle - 12.0, right - PAD, 24.0), &c.white(0.55)?);
+                    return c.text.draw(c.dc, note, STATE, (PAD, middle - 12.0, right - PAD, 24.0), &c.white(0.55)?);
                 }
-                let x = area.0 + c.text.width(&look.title, name)? + 10.0;
+                let x = area.0 + c.text.width(&look.title, NAME)? + 10.0;
                 if note.is_empty() || x >= room {
                     return Ok(());
                 }
@@ -596,7 +608,7 @@ impl Activity for StatusView {
             return (card.wide(), super::device::TALL);
         }
         if self.is_lock() {
-            return (SLIM_LOCK, SLIM.1);
+            return (self.lock, SLIM.1);
         }
         match self.data.look().slim {
             true if self.more.is_empty() => SLIM,
