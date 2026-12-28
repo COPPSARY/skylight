@@ -262,6 +262,10 @@ pub const ARCH: Icon = Icon {
            C7.514 19.089 7.179 12.892 12.037 12.892 C16.894 12.892 16.559 19.089 21.751 22.607 Z",
     line: "", pen: (0.0, 0.0),
 };
+/// Mark of the fourth AI tool, from a public domain icon set.
+pub const FRAME: Icon = Icon {
+    fill: "M22 24 L2 24 L2 0 L22 0 Z M17 4.8 L7 4.8 L7 19.2 L17 19.2 Z", line: "", pen: (0.0, 0.0),
+};
 /// Marks of the AI tools, from a public domain icon set.
 pub const SPARK: Icon = Icon {
     fill: "M4.714 15.956 L9.432 13.308 L9.511 13.078 L9.432 12.95 L9.201 12.95 L8.412 12.902 L5.716 12.829 \

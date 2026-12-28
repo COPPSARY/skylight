@@ -301,7 +301,7 @@ pub struct App {
     fav_sync: FavouriteSync,
     save_trouble: Option<String>,
     watch_trouble: Option<String>,
-    disconnect_trouble: [Option<String>; 3],
+    disconnect_trouble: [Option<String>; ai::TOOLS.len()],
     custom_store: crate::custom::CustomStore,
     studio_draft: Option<crate::custom::CustomTheme>,
     /// The draft as the editor was opened.
@@ -476,7 +476,7 @@ pub fn run() -> Result<()> {
     });
     // After the island is up, so the first readings have somewhere to go.
     with(|a| {
-        for (tool, on) in [a.config.hooked, a.config.logged, a.config.agent].into_iter().enumerate() {
+        for (tool, on) in [a.config.hooked, a.config.logged, a.config.agent, a.config.plugged].into_iter().enumerate() {
             // Switched off in the file while the island was closed.
             if !on && connect::present(tool) {
                 a.let_go(tool);
@@ -710,7 +710,7 @@ impl App {
             fav_sync: FavouriteSync::default(),
             save_trouble: None,
             watch_trouble: None,
-            disconnect_trouble: [None, None, None],
+            disconnect_trouble: Default::default(),
             custom_store,
             studio_draft: None,
             studio_base: None,
@@ -3386,6 +3386,7 @@ fn tool_wanted(config: &Config, tool: usize) -> bool {
         0 => config.hooked,
         1 => config.logged,
         2 => config.agent,
+        3 => config.plugged,
         _ => false,
     }
 }
@@ -3586,8 +3587,9 @@ mod tests {
 
     #[test]
     fn external_disable_stops_tool_zero_events_and_reconnect() {
-        let enabled = Config { hooked: true, logged: true, agent: true, ..Config::default() };
-        assert!((0..3).all(|tool| tool_wanted(&enabled, tool)));
+        let enabled = Config { hooked: true, logged: true, agent: true, plugged: true, ..Config::default() };
+        assert!((0..ai::TOOLS.len()).all(|tool| tool_wanted(&enabled, tool)));
+        assert!(!tool_wanted(&Config { plugged: false, ..enabled.clone() }, 3) && !tool_wanted(&enabled, ai::TOOLS.len()));
 
         // Disabling tool 0 in settings.txt blocks incoming events immediately,
         // even if hook removal failed.

@@ -30,7 +30,7 @@ const COMPACT: f32 = 204.0;
 const TOOLS: usize = ai::TOOLS.len();
 /// Seconds after which a card at rest says how old the figures are.
 const STALE: i64 = 600;
-/// The one that keeps a log, and the one that tells no limits.
+/// The one that keeps a log, and the one that cannot wait long for a reply.
 const LOGGED: usize = 1;
 const AGENT: usize = 2;
 /// Most room one tool can need in the wide bar.
@@ -678,7 +678,12 @@ impl Ai {
     }
 
     pub fn expire(&mut self, ui: &Ui) -> Result<()> {
-        self.model.expire(ai::now(), |pid| crate::sources::apps::exe(pid).is_some());
+        let open = |pid| crate::sources::apps::exe(pid).is_some();
+        // A tool that closed takes no reply. Letting go ends the program that
+        // waits for one, which would otherwise stay as long as the island does.
+        let model = &self.model;
+        self.desks.retain(|(d, _)| model.session(d.from, &d.session).and_then(|s| s.owner).is_none_or(open));
+        self.model.expire(ai::now(), open);
         let told = self.teller.told().map(|t| t.who.clone());
         if let Some(who) = told.filter(|(tool, id)| self.model.session(*tool, id).is_none()) {
             self.teller.over(&who, Instant::now());
@@ -1198,7 +1203,7 @@ impl Ai {
             if let Some(at) = small {
                 self.small[i].place(ui, at)?;
             }
-            self.small[i].dim(!busy && i != AGENT && tool.limits.is_none_or(|l| now - l.at > OLD))?;
+            self.small[i].dim(!busy && limited(i) && tool.limits.is_none_or(|l| now - l.at > OLD))?;
             self.small[i].layer.show(ui, small.is_some())?;
             self.small[i].work(ui, small.is_some() && busy)?;
             let list = form == Form::Expanded && self.news.is_none() && self.asks.is_empty() && self.reading.is_none();
@@ -1508,13 +1513,13 @@ const PERCENT: Style = style(12.5, 650.0, Align::Center);
 /// Percentage text, where it starts, and the width of the whole gauge.
 fn gauge(ui: &Ui, numbers: bool, i: usize, tool: &Tool, now: i64) -> Result<(String, f32, f32)> {
     let number = match (numbers, tool.used(now)) {
-        _ if i == AGENT => String::new(),
+        _ if !limited(i) => String::new(),
         (false, _) => String::new(),
         (_, None) => String::new(),
         (_, Some(u)) => percent(u),
     };
     let x = 27.0 + ui.text.width(&label(i), GAUGE_NAME)?.ceil() + 4.5;
-    let wide = x + if i == AGENT { 0.0 } else if numbers { ui.text.width(&number, GAUGE_NUMBER)?.ceil() } else { DIAL * 2.0 + 4.0 } + 10.0;
+    let wide = x + if !limited(i) { 0.0 } else if numbers { ui.text.width(&number, GAUGE_NUMBER)?.ceil() } else { DIAL * 2.0 + 4.0 } + 10.0;
     Ok((number, x, wide.min(GAUGE)))
 }
 
@@ -1523,7 +1528,7 @@ fn draw_gauge(c: &Canvas, numbers: bool, i: usize, tool: &Tool, now: i64, (numbe
     let at = (14.0, PILL / 2.0);
     let used = tool.used(now);
     let phase = tool.top().and_then(|s| s.current(now));
-    let old = phase.is_none() && i != AGENT && tool.limits.is_none_or(|l| now - l.at > OLD);
+    let old = phase.is_none() && limited(i) && tool.limits.is_none_or(|l| now - l.at > OLD);
     match phase {
         Some(Phase::Waiting) => {
             badge(c, at, 8.5)?;
@@ -1532,7 +1537,7 @@ fn draw_gauge(c: &Canvas, numbers: bool, i: usize, tool: &Tool, now: i64, (numbe
         _ => {}
     }
     let shade = if old { 0.6 } else { 1.0 };
-    if !numbers && i != AGENT {
+    if !numbers && limited(i) {
         ring(c, (x + DIAL + 2.0, PILL / 2.0), DIAL, 3.2, used.unwrap_or(0.0))?;
     }
     let tint = used.filter(|u| *u >= 0.7).map_or(ink(), strain);
@@ -1676,6 +1681,11 @@ fn ring(c: &Canvas, at: (f32, f32), radius: f32, pen: f32, used: f32) -> Result<
     if used > 0.005 { c.arc(at, radius, pen, used, &c.color(tint, 1.0)?) } else { Ok(()) }
 }
 
+/// Whether a tool has limits to tell of. The others get no ring or number.
+fn limited(tool: usize) -> bool {
+    tool <= LOGGED
+}
+
 /// Tool name as the user knows it, taken from its own folder.
 fn label(tool: usize) -> String {
     ai::name(ai::TOOLS[tool])
@@ -1683,7 +1693,7 @@ fn label(tool: usize) -> String {
 
 /// One of something for each tool.
 fn each<T>(make: impl Fn(usize) -> Result<T>) -> Result<[T; TOOLS]> {
-    Ok([make(0)?, make(1)?, make(2)?])
+    Ok([make(0)?, make(1)?, make(2)?, make(3)?])
 }
 
 /// Short length of time, such as "45 s" or "2 h".

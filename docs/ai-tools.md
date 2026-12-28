@@ -33,7 +33,8 @@ follows **Alerts while hidden** in settings.
 
 When it shows depends on the tool. The hooked tool and the third tool tell each step as it begins, with one more entry
 in their settings, which is only there while this is on. It starts a small program for each step.
-The third tool waits for that program, which takes a moment; the hooked tool does not. The tool that keeps logs
+The third tool waits for that program, which takes a moment; the hooked tool does not. The fourth tool
+tells them through its plugin, and waits for nothing. The tool that keeps logs
 needs no entry, but its log is only looked at every few seconds, so there the line can come up to eight seconds late.
 
 ## Answer from the island
@@ -55,23 +56,31 @@ island lets go, which it does when you switch to that window, close the island, 
 
 What works depends on the tool:
 
-| | Hooked tool | Tool that keeps logs | Third tool |
-|---|---|---|---|
-| Usage limits | Yes | Yes | No |
-| Questions | Yes | Yes | Yes |
-| Permission | Yes | Yes | Commands, if you turn it on |
-| Replies | For an hour | While it is open | For 20 seconds, longer once you open the reply |
+| | Hooked tool | Tool that keeps logs | Third tool | Fourth tool |
+|---|---|---|---|---|
+| Usage limits | Yes | Yes | No | No |
+| Questions | Yes | Yes | Yes | Yes |
+| Permission | Yes | Yes | Commands, if you turn it on | Where its own settings ask |
+| Replies | For an hour | While it is open | For 20 seconds, longer once you open the reply | For an hour, while it is open |
 
 The third tool does not tell when it needs permission. "Approve commands here" under "AI tools" therefore
 asks before every command, even those it would run by itself. It is off until you turn it on.
 
 The third tool counts as busy while the island waits for your reply, which is why that time is short.
 
+The fourth tool asks only where its own permission settings say so. Without any, it runs commands and changes
+files without asking, and asks mostly before it reaches outside the project. To answer for more on the island,
+set those to `ask` in the tool. Its own prompt stays open too, so you can answer in either place.
+
 ## Connecting
 
 When the island opens, it asks before connecting to any new tools it finds. **Connect** adds a few
 entries to the settings of each tool on the card. First it saves a copy of each existing file beside
 it, with `.before-skylight` at the end of its name. It keeps existing connections up to date.
+
+For the fourth tool it changes no settings. It adds one plugin of its own, `plugins/skylight.js` in that
+tool's folder under `.config`, and removes it when you turn the tool off. A file of that name which is
+not Skylight's is left alone. The tool loads plugins as it starts, so restart it once after connecting.
 
 Choose **Not now** to leave those tools off. You can turn them on one at a time under **AI tools**
 in settings. If you leave the card unanswered, swipe to it on the open island or wait for the

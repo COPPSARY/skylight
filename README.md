@@ -103,7 +103,7 @@ Not published yet: the `skylight-bin` package for Arch Linux, on the AUR.
 
 > [!NOTE]
 > Skylight asks before connecting to an AI tool for the first time. If you choose **Connect**,
-> it saves a copy of the tool's settings, then adds a few entries.
+> it saves a copy of the tool's settings, then adds a few entries, or a plugin of its own.
 > [What it adds, and how to turn it off](docs/ai-tools.md#connecting).
 
 ## First steps
