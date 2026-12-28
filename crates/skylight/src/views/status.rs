@@ -1,5 +1,5 @@
-//! Charger, battery, power mode, lock keys, Bluetooth devices and what the apps
-//! of plugins tell, each with a short animation. The compositor runs all of them.
+//! Charger, battery, power mode, special keys, Bluetooth devices and what the
+//! apps of plugins tell, each with a short animation. The compositor runs all of them.
 
 use super::ai::{thumb, BODY};
 use super::device::{ring, Card};
@@ -16,6 +16,7 @@ use crate::sources::alert::Alert;
 use crate::sources::github::{self, AlertKind, PrAlert, ReviewState};
 use crate::sources::plugins;
 use crate::sources::power::{Change, TOGETHER};
+use crate::sources::switches::Change as Switch;
 use crate::ui::{ms, Layer, Ui};
 use std::time::{Duration, Instant};
 use windows::core::{Interface, Result, HSTRING};
@@ -41,7 +42,7 @@ const SLIM_MORE: f32 = 360.0;
 const AFTER: f32 = PAD + 22.0;
 const NAME: Style = style(15.0, 620.0, Align::Left);
 const STATE: Style = style(14.0, 500.0, Align::Right);
-/// A lock key says the least, and is gone the soonest.
+/// What a special key did says the least, and is gone the soonest.
 const GLIMPSE: Duration = Duration::from_millis(1400);
 /// An alert of an app with more letters than this gets a card.
 const SHORT: usize = 34;
@@ -58,8 +59,8 @@ const CELL: (f32, f32) = (21.0, 9.0);
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
     Power(Change),
-    /// Caps Lock or a key like it, and whether it is on.
-    Lock(&'static str, bool),
+    /// What a special key of the keyboard changed.
+    Switch(Switch),
     Device(Device),
     /// The same with made-up levels, to show what it looks like.
     Example(Device),
@@ -213,8 +214,20 @@ impl Status {
                 };
                 look(tr("Power mode"), tr(name), &icons::GAUGE, tint)
             }
-            Self::Lock(key, true) => Look { slim: true, ..look(key, tr("On"), &icons::LOCK, crate::theme::ink()) },
-            Self::Lock(key, false) => Look { slim: true, ..look(key, tr("Off"), &icons::UNLOCK, GREY) },
+            Self::Switch(switch) => {
+                let ink = crate::theme::ink();
+                let (now, bar) = match switch {
+                    Switch::Lock(key, true) => (look(key, tr("On"), &icons::LOCK, ink), None),
+                    Switch::Lock(key, false) => (look(key, tr("Off"), &icons::UNLOCK, GREY), None),
+                    Switch::Mic(true) => (look(tr("Microphone"), tr("Muted"), &icons::MIC_OFF, RED), None),
+                    Switch::Mic(false) => (look(tr("Microphone"), tr("On"), &icons::MIC, ink), None),
+                    Switch::Sound(_, true) => (look(tr("Volume"), tr("Muted"), &icons::SPEAKER_OFF, GREY), None),
+                    Switch::Sound(level, false) => (look(tr("Volume"), "", &icons::SPEAKER, ink), Some(*level)),
+                    Switch::Light(level) => (look(tr("Brightness"), "", &icons::SUN, ink), Some(*level)),
+                    Switch::Language(name, layout) => (look(name, layout, &icons::KEYBOARD, ink), None),
+                };
+                Look { slim: true, bar, ..now }
+            }
             // Has a card of its own.
             Self::Device(d) | Self::Example(d) => look(&d.name, "", &icons::BLUETOOTH, BLUE),
             Self::App(a) => {
@@ -248,8 +261,8 @@ pub struct StatusView {
     next: Vec<Status>,
     content: ContainerVisual,
     open: bool,
-    /// How wide a lock key is with its words.
-    lock: f32,
+    /// How wide it is with the words of a special key.
+    fit: f32,
     /// How high its long text is, and how far down it was scrolled.
     long: f32,
     read: f32,
@@ -282,7 +295,7 @@ impl StatusView {
             next: vec![],
             content: main.content.clone(),
             open: false,
-            lock: 0.0,
+            fit: 0.0,
             long: 0.0,
             read: 0.0,
         };
@@ -303,10 +316,18 @@ impl StatusView {
 
     /// Makes room for a long text, or for none.
     fn measure(&mut self, ui: &Ui) -> Result<()> {
-        if let Status::Lock(key, _) = self.data {
+        if let Status::Switch(switch) = &self.data {
             // As wide for one state as for the other, so it stays still between them.
-            let state = ui.text.width(tr("On"), STATE)?.max(ui.text.width(tr("Off"), STATE)?);
-            self.lock = (AFTER + ui.text.width(key, NAME)? + 18.0 + state + PAD).ceil();
+            let wide = |t: &str| ui.text.width(t, STATE);
+            let state = match switch {
+                Switch::Lock(..) => wide(tr("On"))?.max(wide(tr("Off"))?),
+                Switch::Mic(_) => wide(tr("On"))?.max(wide(tr("Muted"))?),
+                Switch::Sound(..) => wide(tr("Muted"))?.max(BAR.0),
+                Switch::Light(_) => BAR.0,
+                Switch::Language(_, layout) => wide(layout)?,
+            };
+            let gap = if state > 0.0 { 18.0 } else { 0.0 };
+            self.fit = (AFTER + ui.text.width(&self.data.look().title, NAME)? + gap + state + PAD).ceil().min(GH_WIDE);
         }
         self.long = self.text().map_or(Ok(0.0), |t| ui.text.height(t, BODY, GH_WIDE - PAD * 2.0))?;
         self.read = self.read.min((self.long - READ).max(0.0));
@@ -335,7 +356,7 @@ impl StatusView {
     pub fn stays(&self) -> Option<Duration> {
         // Long enough to read it. With the pointer on it, it stays anyway.
         let read = self.text().map(|t| Duration::from_millis(4000 + 55 * t.chars().count() as u64).min(Duration::from_secs(60)));
-        let glimpse = self.is_lock().then_some(GLIMPSE);
+        let glimpse = self.is_switch().then_some(GLIMPSE);
         self.device.as_ref().map(Card::stays).or(read).or(glimpse)
     }
 
@@ -356,8 +377,8 @@ impl StatusView {
         matches!(self.data, Status::GitHub(_))
     }
 
-    pub fn is_lock(&self) -> bool {
-        matches!(self.data, Status::Lock(..))
+    pub fn is_switch(&self) -> bool {
+        matches!(self.data, Status::Switch(_))
     }
 
     /// Shows something new. True when it needs an alert of its own, false when
@@ -416,8 +437,8 @@ impl StatusView {
                 return Ok(true);
             }
         }
-        if self.open && self.is_lock() && matches!(data, Status::Lock(..)) {
-            // Switched back at once, or another of them.
+        if self.open && self.is_switch() && matches!(data, Status::Switch(_)) {
+            // Switched back at once, a key held down, or another of them.
             self.data = data;
             self.measure(ui)?;
             self.draw(ui)?;
@@ -457,7 +478,7 @@ impl StatusView {
             }
             if look.slim {
                 // Seen through, the edge of the padlock would show on its body.
-                tinted(c, look.icon, (PAD + 6.0, middle), 19.0, look.tint, if self.is_lock() { 1.0 } else { ink })?;
+                tinted(c, look.icon, (PAD + 6.0, middle), 19.0, look.tint, if self.is_switch() { 1.0 } else { ink })?;
                 let area = (AFTER, middle - 12.0, room - AFTER, 24.0);
                 c.text.draw(c.dc, &look.title, NAME, area, &c.white(ink)?)?;
                 let note = if self.more.is_empty() { &look.note } else { &self.more };
@@ -467,8 +488,9 @@ impl StatusView {
                     c.pill((x, y, (BAR.0 * bar as f32 / 100.0).max(BAR.1), BAR.1), &c.white(1.0)?);
                     room = x - 10.0;
                 }
-                if self.is_lock() {
-                    return c.text.draw(c.dc, note, STATE, (PAD, middle - 12.0, right - PAD, 24.0), &c.white(0.55)?);
+                if self.is_switch() {
+                    let x = area.0 + c.text.width(&look.title, NAME)? + 18.0;
+                    return if x >= room { Ok(()) } else { c.text.draw(c.dc, note, STATE, (x, middle - 12.0, right - x, 24.0), &c.white(0.55)?) };
                 }
                 let x = area.0 + c.text.width(&look.title, NAME)? + 10.0;
                 if note.is_empty() || x >= room {
@@ -608,8 +630,8 @@ impl Activity for StatusView {
         if let Some(card) = &self.device {
             return (card.wide(), super::device::TALL);
         }
-        if self.is_lock() {
-            return (self.lock, SLIM.1);
+        if self.is_switch() {
+            return (self.fit, SLIM.1);
         }
         match self.data.look().slim {
             true if self.more.is_empty() => SLIM,
@@ -680,7 +702,7 @@ impl Activity for StatusView {
                 }
                 return;
             }
-            Status::GitHub(_) | Status::Lock(..) => return,
+            Status::GitHub(_) | Status::Switch(_) => return,
         });
     }
 }

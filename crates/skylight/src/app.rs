@@ -9,7 +9,7 @@ use crate::settings::Settings;
 use crate::shape::Shape;
 use crate::sources::levels::Levels;
 use crate::sources::voice::Trouble;
-use crate::sources::{self, ai, behind, github, locks, lyrics, media, memory, notices, plugins, power, store, Event, Pane};
+use crate::sources::{self, ai, behind, github, lyrics, media, memory, notices, plugins, power, store, switches, Event, Pane};
 use crate::render::icons;
 use crate::ui::{Layer, Ui};
 use crate::views::parts::icon;
@@ -243,7 +243,7 @@ pub struct App {
     /// Shortcuts another app already has.
     taken: Vec<String>,
     power: power::Power,
-    locks: locks::Locks,
+    switches: switches::Switches,
     /// A new power mode that was not told yet.
     held: Option<power::Change>,
     /// Memory is low, until it is well below that again.
@@ -675,7 +675,7 @@ impl App {
             edge: Edge::default(),
             usual: 0.0,
             power: power::Power::default(),
-            locks: locks::Locks::default(),
+            switches: switches::Switches::default(),
             held: None,
             tight: false,
             beat: 0,
@@ -1372,9 +1372,9 @@ impl App {
     }
 
     /// Looking a few times a second keeps the processor from resting, so only
-    /// while auto hide, the edge of the screen or the lock keys depend on it.
+    /// while auto hide, the edge of the screen or a key like Caps Lock depends on it.
     fn follow_look(&mut self) {
-        let waiting = !self.asleep() && (self.config.hide != Hide::Off || self.state.away() || (self.config.edge && self.gone()) || (self.config.locks && !self.unseen()));
+        let waiting = !self.asleep() && (self.config.hide != Hide::Off || self.state.away() || (self.config.edge && self.gone()) || (switches::asks(self.hears()) && !self.unseen()));
         let every = if waiting { LOOK } else { GLANCE };
         if every != self.looking {
             self.looking = every;
@@ -1416,12 +1416,13 @@ impl App {
         if self.asleep() == was {
             return Ok(());
         }
-        self.locks.forget();
+        self.switches.forget();
         self.watch();
         self.follow_music();
         self.follow_pet()?;
         self.follow_look();
         if was {
+            self.look_at_switches()?;
             self.look()?;
             self.measure()
         } else {
@@ -1593,6 +1594,7 @@ impl App {
                     }
                 }
                 Event::Update(news) => self.update_news(news)?,
+                Event::Switched => self.look_at_switches()?,
                 Event::Volume => {
                     if let Some(m) = &self.views.music {
                         m.volume_changed(&self.ui)?;
@@ -2199,21 +2201,27 @@ impl App {
         }
     }
 
-    /// Says when Caps Lock or a key like it was switched. It takes the place of
+    /// Which of the special keys the user wants to hear of.
+    fn hears(&self) -> switches::Want {
+        let c = &self.config;
+        switches::Want { locks: c.locks, mic: c.mics, language: c.layouts, levels: c.levels }
+    }
+
+    /// Says what a special key of the keyboard changed. It takes the place of
     /// nothing that is open, and is not worth telling later.
-    fn look_at_locks(&mut self) -> Result<()> {
-        if !self.config.locks || self.still() {
-            self.locks.forget();
+    fn look_at_switches(&mut self) -> Result<()> {
+        if self.still() {
+            self.switches.forget();
             return Ok(());
         }
-        let Some((key, on)) = self.locks.look(locks::read()) else { return Ok(()) };
-        let own = self.views.status.as_ref().is_some_and(StatusView::is_lock);
+        let Some(change) = self.switches.look(self.hears()) else { return Ok(()) };
+        let own = self.views.status.as_ref().is_some_and(StatusView::is_switch);
         let free = match self.state.view() {
             View::Expanded(Kind::Status) => own,
             View::Expanded(_) => false,
             _ => true,
         };
-        if free && !self.status_held && self.can_show_alert(Kind::Status) { self.status(Status::Lock(key, on)) } else { Ok(()) }
+        if free && !self.status_held && self.can_show_alert(Kind::Status) { self.status(Status::Switch(change)) } else { Ok(()) }
     }
 
     /// Reads memory use, and again soon while someone looks at it.
@@ -3086,7 +3094,7 @@ impl App {
                 self.start(Timer::Trim, Duration::from_secs(if often { 10 } else { 3 }));
                 self.trimming = true;
             }
-            self.look_at_locks()?;
+            self.look_at_switches()?;
             self.look()?;
         } else if id == Timer::Remind as usize {
             self.remind()?;

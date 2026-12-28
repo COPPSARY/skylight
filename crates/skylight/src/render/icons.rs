@@ -53,6 +53,9 @@ pub const SPEAKER: Icon = Icon {
     line: "M14.4 9 C16 10.7 16 13.3 14.4 15 M17.2 6.6 C20.3 9.6 20.3 14.4 17.2 17.4",
     pen: (1.6, 1.8),
 };
+pub const SPEAKER_OFF: Icon = Icon {
+    fill: "M3.5 9.8 L6.5 9.8 L10.8 6 L10.8 18 L6.5 14.2 L3.5 14.2 Z", line: "M15 9.4 L20.2 14.6 M20.2 9.4 L15 14.6", pen: (1.6, 1.8),
+};
 pub const HEADPHONES: Icon = Icon {
     fill: "M5 14 L7 14 L7 18.6 L5 18.6 Z M17 14 L19 14 L19 18.6 L17 18.6 Z",
     line: "M4.4 15 C3.4 1.8 20.6 1.8 19.6 15", pen: (2.2, 1.9),

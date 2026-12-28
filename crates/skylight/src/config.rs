@@ -153,6 +153,11 @@ pub struct Config {
     pub devices: bool,
     /// Say when Caps Lock or a key like it is switched.
     pub locks: bool,
+    /// The same for the microphone being muted, the language of the keyboard, and
+    /// the volume and brightness.
+    pub mics: bool,
+    pub layouts: bool,
+    pub levels: bool,
     /// Battery level to warn at.
     pub low: u32,
     pub memory: Memory,
@@ -302,8 +307,8 @@ impl Default for Config {
             // A Mac keeps the island below the camera or the menu bar, where an
             // app window is nearly always under it.
             hide: if cfg!(target_os = "macos") { Hide::Off } else { Hide::Apps }, edge: true, alerts: true, motion: Motion::Windows, stretchy: true, single: true, power: true, devices: true,
-            // A Mac shows Caps Lock where the user types.
-            locks: !cfg!(target_os = "macos"), low: 20, memory: Memory::Open, pet: None, pet_names: vec![], visits: true, visit_minutes: 45, visit_done: false, visit_notice: false,
+            // A Mac shows Caps Lock where the user types, and the rest well enough.
+            locks: !cfg!(target_os = "macos"), mics: true, layouts: !cfg!(target_os = "macos"), levels: !cfg!(target_os = "macos"), low: 20, memory: Memory::Open, pet: None, pet_names: vec![], visits: true, visit_minutes: 45, visit_done: false, visit_notice: false,
             hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, replies: true, steps: true, step_files: true, private: false, updates: true, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, plugged: true, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, todo_card: false, calendar_card: true, todo_beside: true, clip_card: false, clip_save: false, shelf: true, shelf_copies: false, shelf_icons: true, launcher_card: true, launcher_pins: vec![], plugin_news: true, plugin_auto: false, bar_icon: String::new(), bar_ai: true, bar_date: false, bar_clock: false, bar_battery: false, bar_tasks: false, shortcuts: true,
             keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P", "Ctrl+Alt+H", "Ctrl+Alt+K"].map(Into::into), lang: Lang::default(), font: None, favourite: None, notify: vec![], looks: vec![], discord_app: String::new(),
             github: false, github_checks: true, github_review_requests: true, github_reviews: true, github_merges: true }
@@ -604,6 +609,9 @@ impl Config {
                 "power_alerts" => c.power = on,
                 "bluetooth_alerts" => c.devices = on,
                 "lock_key_alerts" => c.locks = on,
+                "microphone_alerts" => c.mics = on,
+                "keyboard_language_alerts" => c.layouts = on,
+                "volume_and_brightness_alerts" => c.levels = on,
                 "low_battery" => c.low = number(20).clamp(5, 50),
                 "memory" => {
                     c.memory = match value {
@@ -790,8 +798,12 @@ impl Config {
              power_alerts = {}\n\
              low_battery = {}\n\
              bluetooth_alerts = {}\n\
-             # Say when Caps Lock, Num Lock or Scroll Lock is switched.\n\
+             # Say when Caps Lock, Num Lock or Scroll Lock is switched, the microphone muted,\n\
+             # the language of the keyboard switched, or the volume or brightness changed.\n\
              lock_key_alerts = {}\n\
+             microphone_alerts = {}\n\
+             keyboard_language_alerts = {}\n\
+             volume_and_brightness_alerts = {}\n\
              # Memory use: off, open (in the open island), or bar (always).\n\
              memory = {}\n\
              # A small animal on the closed bar that reacts to music and builds.\n\
@@ -827,7 +839,7 @@ impl Config {
                 Motion::On => "on",
                 Motion::Off => "off",
             },
-            yes(self.stretchy), yes(self.single), yes(self.power), self.low, yes(self.devices), yes(self.locks),
+            yes(self.stretchy), yes(self.single), yes(self.power), self.low, yes(self.devices), yes(self.locks), yes(self.mics), yes(self.layouts), yes(self.levels),
             match self.memory {
                 Memory::Off => "off",
                 Memory::Open => "open",
@@ -1385,7 +1397,7 @@ const SHELF: &str = if cfg!(windows) { "shelf" } else { "shelf_opens" };
 fn valid_value(key: &str, value: &str) -> bool {
     const BOOLS: &[&str] = &[
         "theme_snow", "theme_tree", "cover_colours", "cover_tint", "notch", "notch_split", "split_long", "show_in_fullscreen", "stretchy", "swipe_moves_one",
-        "top_edge", "alerts_while_hidden", "power_alerts", "bluetooth_alerts", "lock_key_alerts", "hide_when_idle", "wide", "lyrics", "lyrics_beside",
+        "top_edge", "alerts_while_hidden", "power_alerts", "bluetooth_alerts", "lock_key_alerts", "microphone_alerts", "keyboard_language_alerts", "volume_and_brightness_alerts", "hide_when_idle", "wide", "lyrics", "lyrics_beside",
         "replies", "ai_steps", "ai_step_files", "private", "connect_ai_tool", "logged_ai_tool", "third_ai_tool", "third_ai_tool_commands", "fourth_ai_tool", "usage",
         "start_with_windows", "usage_percent", "calls", "voice_chat_offered", "pause_music_on_break", "focus_on_island",
         "todo_on_island", "calendar_on_island", "todo_beside_calendar", "clipboard_on_island", "clipboard_save_pinned", SHELF, "shelf_copied_files", "shelf_website_icons", "launcher_on_island", "plugin_updates", "plugins_update_themselves", "bar_ai", "bar_date", "bar_clock", "bar_battery", "bar_tasks", "shortcuts", "look_for_updates", "pet_visits", "pet_after_ai", "pet_after_notifications",
@@ -1482,6 +1494,9 @@ mod tests {
             power: false,
             devices: false,
             locks: cfg!(target_os = "macos"),
+            mics: false,
+            layouts: cfg!(target_os = "macos"),
+            levels: cfg!(target_os = "macos"),
             low: 15,
             memory: Memory::Bar,
             pet: Some(Animal::RedPanda),
