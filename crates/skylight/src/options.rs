@@ -698,6 +698,15 @@ impl App {
                 if c.shelf {
                     items.push(on(tr("Keep files that I copy too"), c.shelf_copies, Pick::ShelfCopies, tr("Whenever you copy or cut files in another app")));
                     items.push(on(tr("Show icons of websites"), c.shelf_icons, Pick::ShelfIcons, tr("Asks the website of a link for its icon. It is told nothing else")));
+                    items.push(on(tr("Connect a phone"), c.shelf_phone, Pick::ShelfPhone, tr("To send files here over your own network. It scans a code on the shelf")));
+                    if c.shelf_phone {
+                        let folder = crate::sources::phone::folder(&c.phone_folder);
+                        let note = trouble.unwrap_or_else(|| folder.display().to_string());
+                        items.push(Item::Row(Row::new(tr("Save its files to"), End::More, Pick::PhoneFolder).note(note)));
+                        if !c.phone_folder.is_empty() {
+                            items.push(Item::Row(Row::new(tr("Save them to your downloads again"), End::Nothing, Pick::PhoneHome)));
+                        }
+                    }
                 }
                 items.push(Item::Hint(tr("Files stay where they are, and are only ever copied. All of it is forgotten when Skylight closes").into()));
             }
@@ -1470,6 +1479,9 @@ impl App {
             Pick::Shelf => c.shelf ^= true,
             Pick::ShelfCopies => c.shelf_copies ^= true,
             Pick::ShelfIcons => c.shelf_icons ^= true,
+            Pick::ShelfPhone => c.shelf_phone ^= true,
+            Pick::PhoneFolder => picture::choose_folder(),
+            Pick::PhoneHome => c.phone_folder.clear(),
             Pick::LauncherCard => c.launcher_card ^= true,
             Pick::BarClock => c.bar_clock ^= true,
             Pick::BarDate => c.bar_date ^= true,
@@ -1793,8 +1805,11 @@ impl App {
                 view.set_pins(&self.ui, &now.launcher_pins)?;
             }
         }
-        if (now.shelf, now.shelf_copies, now.shelf_icons) != (before.shelf, before.shelf_copies, before.shelf_icons) {
+        if (now.shelf, now.shelf_copies, now.shelf_icons, now.shelf_phone) != (before.shelf, before.shelf_copies, before.shelf_icons, before.shelf_phone) {
             self.keep_shelf()?;
+        }
+        if now.phone_folder != before.phone_folder {
+            crate::sources::phone::set_folder(crate::sources::phone::folder(&now.phone_folder));
         }
         if !now.clip_save && before.clip_save {
             self.save_clips(false);
@@ -2131,6 +2146,21 @@ impl App {
         let seen = theme.back == Back::Glass && shows;
         // A little more than the island, for springs that overshoot.
         behind.watch(seen.then(|| self.windows.on_screen(0.0, CANVAS.0, self.drawn.2 + 24.0)));
+    }
+
+    /// The user chose where the files of a phone go.
+    pub(super) fn folder_chosen(&mut self, folder: std::path::PathBuf) -> Result<()> {
+        // One that does not fit on a line of the settings file would be lost.
+        let trouble = match folder.to_str().filter(|f| !f.contains(char::is_control) && f.trim() == *f) {
+            Some(path) => {
+                self.config.phone_folder = path.into();
+                self.save_config();
+                crate::sources::phone::set_folder(folder);
+                None
+            }
+            None => Some(tr("This folder cannot be used").into()),
+        };
+        self.fill_settings(Some(Page::Shelf), trouble)
     }
 
     /// The user chose a picture for the icon on the bar.

@@ -1,0 +1,307 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>Skylight</title>
+<style>
+:root { --back: #000; --card: #1b1b1e; --ink: #fff; --soft: #a0a0a8; --line: #333338; --go: #63b3ff; --done: #4cd07d; --bad: #ff7a70; }
+@media (prefers-color-scheme: light) {
+  :root { --back: #f3f3f6; --card: #fff; --ink: #111114; --soft: #65656e; --line: #e0e0e6; --go: #0a6fd6; --done: #1b8f4b; --bad: #c9362b; }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; min-height: 100vh; background: var(--back); color: var(--ink);
+  font: 17px/1.4 system-ui, sans-serif; -webkit-text-size-adjust: 100%;
+  padding: max(28px, env(safe-area-inset-top)) 20px max(28px, env(safe-area-inset-bottom));
+}
+main { max-width: 480px; margin: 0 auto; }
+h1 { font-size: 26px; line-height: 1.2; margin: 0 0 20px; }
+p { margin: 0; }
+.soft { color: var(--soft); font-size: 15px; }
+.card { background: var(--card); border-radius: 22px; padding: 24px 20px; }
+#digits { font-size: 56px; font-weight: 700; letter-spacing: 10px; text-indent: 10px; font-variant-numeric: tabular-nums; margin: 6px 0; }
+#wait, #end { text-align: center; }
+label {
+  display: block; text-align: center; background: var(--ink); color: var(--back);
+  font-weight: 650; font-size: 19px; border-radius: 999px; padding: 17px; cursor: pointer;
+}
+label:active { opacity: .75; }
+input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+input:focus-visible + label { outline: 3px solid var(--go); outline-offset: 3px; }
+#tip { text-align: center; margin: 12px 0 22px; }
+ul { list-style: none; margin: 0; padding: 0; }
+li { background: var(--card); border-radius: 16px; padding: 14px 16px; margin-bottom: 10px; }
+.name { overflow-wrap: anywhere; font-weight: 550; }
+.bar { height: 6px; border-radius: 3px; background: var(--line); margin: 10px 0 8px; overflow: hidden; }
+.bar i { display: block; height: 100%; width: 0; background: var(--go); border-radius: 3px; }
+.done .bar { display: none; }
+.done .said { color: var(--done); }
+.bad .said { color: var(--bad); }
+a { display: block; text-align: center; color: var(--soft); font-size: 15px; margin-top: 26px; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title"></h1>
+  <section id="wait" class="card" hidden>
+    <p id="click"></p>
+    <p id="digits"></p>
+    <p id="same" class="soft"></p>
+  </section>
+  <section id="in" hidden>
+    <input id="pick" type="file" multiple>
+    <label for="pick" id="send"></label>
+    <p id="tip" class="soft"></p>
+    <ul id="list"></ul>
+    <a id="sample" href="/sample" download></a>
+  </section>
+  <section id="end" class="card" role="alert" hidden></section>
+</main>
+<script>
+"use strict";
+const WORDS = {/*words*/};
+const PIECE = 8 * 1024 * 1024;
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(go => setTimeout(go, ms));
+
+// Browsers have their own SHA-256, but not for pages that came over plain HTTP.
+const [START, ROUND] = (() => {
+  const primes = [];
+  for (let n = 2; primes.length < 64; n++) if (primes.every(p => n % p)) primes.push(n);
+  const part = x => ((x - Math.floor(x)) * 4294967296) | 0;
+  return [primes.slice(0, 8).map(p => part(Math.sqrt(p))), primes.map(p => part(Math.cbrt(p)))];
+})();
+const utf8 = text => new TextEncoder().encode(text);
+const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+const unhex = text => Uint8Array.from(text.match(/../g), b => parseInt(b, 16));
+
+function sha256(bytes) {
+  const all = new Uint8Array(((bytes.length + 72) >> 6) << 6);
+  all.set(bytes);
+  all[bytes.length] = 128;
+  const view = new DataView(all.buffer), h = START.slice(), w = new Int32Array(64);
+  view.setUint32(all.length - 8, Math.floor(bytes.length / 536870912));
+  view.setUint32(all.length - 4, bytes.length << 3);
+  const turn = (x, n) => (x >>> n) | (x << (32 - n));
+  for (let at = 0; at < all.length; at += 64) {
+    for (let i = 0; i < 64; i++) {
+      if (i < 16) { w[i] = view.getInt32(at + i * 4); continue; }
+      const a = w[i - 15], b = w[i - 2];
+      w[i] = w[i - 16] + (turn(a, 7) ^ turn(a, 18) ^ (a >>> 3)) + w[i - 7] + (turn(b, 17) ^ turn(b, 19) ^ (b >>> 10));
+    }
+    let [a, b, c, d, e, f, g, k] = h;
+    for (let i = 0; i < 64; i++) {
+      const x = (k + (turn(e, 6) ^ turn(e, 11) ^ turn(e, 25)) + ((e & f) ^ (~e & g)) + ROUND[i] + w[i]) | 0;
+      const y = ((turn(a, 2) ^ turn(a, 13) ^ turn(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+      k = g; g = f; f = e; e = (d + x) | 0; d = c; c = b; b = a; a = (x + y) | 0;
+    }
+    [a, b, c, d, e, f, g, k].forEach((v, i) => { h[i] = (h[i] + v) | 0; });
+  }
+  const out = new DataView(new ArrayBuffer(32));
+  h.forEach((v, i) => out.setInt32(i * 4, v));
+  return new Uint8Array(out.buffer);
+}
+
+function hmac(key, text) {
+  const pad = (with_, rest) => {
+    const all = new Uint8Array(64 + rest.length).fill(with_, 0, 64);
+    key.forEach((b, i) => { all[i] ^= b; });
+    all.set(rest, 64);
+    return sha256(all);
+  };
+  return pad(0x5c, pad(0x36, utf8(text)));
+}
+
+// What this page asks for, signed. Each number is used once.
+let last = 0;
+function signed(key, method, target, long, hash) {
+  last = Math.max(last + 1, Date.now());
+  const whole = target.includes("?") ? target : target + "?";
+  return last + "." + hex(hmac(key, `${method} ${whole}\n${last}\n${long}\n${hash}`));
+}
+
+class Over extends Error {}
+class Full extends Error {}
+class Closed extends Error {}
+
+function check(status, said) {
+  if (status === 403) throw new Over();
+  if (status === 507) throw new Full();
+  if (status === 503) throw new Closed();
+  if (status !== 200 && status !== 409) throw new Error(status);
+  return said;
+}
+
+async function ask(key, method, target, body = "") {
+  const bytes = utf8(body);
+  const answer = await fetch(target, {
+    method, body: method === "GET" ? undefined : bytes,
+    headers: { "X-Skylight": signed(key, method, target, bytes.length, hex(sha256(bytes))) },
+  });
+  return check(answer.status, await answer.json().catch(() => ({})));
+}
+
+// With this one the browser tells how far it is, which `fetch` does not.
+function put(key, target, piece, moved) {
+  return new Promise((good, bad) => {
+    const ask = new XMLHttpRequest();
+    ask.open("PUT", target);
+    ask.setRequestHeader("X-Skylight", signed(key, "PUT", target, piece.size, "-"));
+    ask.setRequestHeader("Content-Type", "application/octet-stream");
+    // Nothing moved for a while: the connection is dead, though nobody said so.
+    let quiet;
+    const alive = () => { clearTimeout(quiet); quiet = setTimeout(() => ask.abort(), 20000); };
+    ask.upload.onprogress = e => { alive(); moved(e.loaded); };
+    ask.onloadend = () => {
+      clearTimeout(quiet);
+      try { good(check(ask.status, JSON.parse(ask.responseText || "{}"))); } catch (e) { bad(e); }
+    };
+    alive();
+    ask.send(piece);
+  });
+}
+
+function show(which) {
+  for (const id of ["wait", "in", "end"]) $(id).hidden = id !== which;
+}
+
+function end(text) {
+  $("end").textContent = text;
+  show("end");
+}
+
+const size = n => {
+  const units = ["B", "KB", "MB", "GB"];
+  let i = 0;
+  while (n >= 1000 && i < 3) { n /= 1000; i++; }
+  return (i && n < 100 ? n.toFixed(1) : Math.round(n)) + " " + units[i];
+};
+
+// The files, one after another.
+const queue = [];
+let key, sending = false;
+
+function row(file) {
+  const line = document.createElement("li"), name = document.createElement("p");
+  const bar = document.createElement("div"), fill = document.createElement("i"), said = document.createElement("p");
+  name.className = "name";
+  name.textContent = file.name;
+  bar.className = "bar";
+  bar.append(fill);
+  said.className = "said soft";
+  said.textContent = WORDS.waiting;
+  line.append(name, bar, said);
+  $("list").prepend(line);
+  const say = (kind, text) => { line.className = kind; said.textContent = text; };
+  const at = n => {
+    fill.style.width = (file.size ? n / file.size * 100 : 100) + "%";
+    say("", `${size(n)} / ${size(file.size)}`);
+  };
+  return { file, say, at, stuck: false };
+}
+
+const mark = f => `${f.name}\n${f.size}\n${f.lastModified}`;
+
+async function send(item) {
+  let tries = 0, best = -1;
+  while (true) {
+    const { file } = item;
+    try {
+      const about = JSON.stringify({ name: file.name, size: file.size, date: file.lastModified });
+      let { id, have, there } = await ask(key, "POST", "/start", about);
+      // It came, but this page did not hear of it.
+      if (there) return item.say("done", WORDS.done);
+      while (have < file.size) {
+        if (have > best) { best = have; tries = 0; }
+        item.at(have);
+        const from = have;
+        ({ have } = await put(key, `/part?id=${id}&at=${from}`, file.slice(from, from + PIECE), n => item.at(Math.min(from + n, file.size))));
+      }
+      await ask(key, "POST", `/done?id=${id}`);
+      return item.say("done", WORDS.done);
+    } catch (e) {
+      if (e instanceof Over) throw e;
+      if (e instanceof Full) return item.say("bad", WORDS.full);
+      if (e instanceof Closed) return item.say("bad", WORDS.folder);
+      if (++tries > 6) {
+        // The computer answers, so it is the file that this page lost hold of.
+        if (await ask(key, "GET", "/state").then(() => true, () => false)) {
+          item.stuck = true;
+          return item.say("bad", WORDS.pick);
+        }
+        tries = 6;
+      }
+      item.say("", WORDS.again);
+      await sleep(Math.min(500 * 2 ** tries, 8000));
+    }
+  }
+}
+
+async function work() {
+  if (sending) return;
+  sending = true;
+  try {
+    for (let item; (item = queue.find(q => !q.begun)); ) {
+      item.begun = true;
+      await send(item);
+    }
+  } catch (e) {
+    if (!(e instanceof Over)) throw e;
+    end(WORDS.over);
+  } finally {
+    sending = false;
+  }
+}
+
+$("pick").onchange = () => {
+  for (const file of $("pick").files) {
+    const stuck = queue.find(q => q.stuck && mark(q.file) === mark(file));
+    if (stuck) Object.assign(stuck, { file, stuck: false, begun: false });
+    else queue.push(row(file));
+  }
+  $("pick").value = "";
+  work();
+};
+
+async function main() {
+  $("title").textContent = WORDS.title;
+  $("click").textContent = WORDS.wait;
+  $("same").textContent = WORDS.same;
+  $("send").textContent = WORDS.send;
+  $("tip").textContent = WORDS.open;
+  $("sample").textContent = WORDS.sample;
+  const code = location.hash.slice(1);
+  if (!/^[0-9a-f]{32}$/.test(code)) return end(WORDS.over);
+
+  // Stays the same when the page is loaded again.
+  let device;
+  try { device = sessionStorage.getItem(code); } catch {}
+  if (!device) {
+    device = hex(crypto.getRandomValues(new Uint8Array(16)));
+    try { sessionStorage.setItem(code, device); } catch {}
+  }
+  key = hmac(unhex(code), "phone " + device);
+  $("digits").textContent = String(new DataView(hmac(key, "digits").buffer).getUint32(0) % 10000).padStart(4, "0");
+
+  let known = false, lost = 0;
+  while (true) {
+    try {
+      const said = known ? await ask(key, "GET", "/state") : await ask(unhex(code), "POST", "/hello", JSON.stringify({ device }));
+      known = true;
+      lost = 0;
+      show(said.in ? "in" : "wait");
+      await sleep(said.in ? 3000 : 1000);
+    } catch (e) {
+      if (e instanceof Over) return end(WORDS.over);
+      if (++lost > 4 && !sending) end(WORDS.lost);
+      await sleep(2000);
+    }
+  }
+}
+main();
+</script>
+</body>
+</html>

@@ -23,6 +23,10 @@ pub(super) fn sealed(data: &[u8], lock: bool) -> windows::core::Result<Vec<u8>> 
 }
 use sys::{keep, kept, picture, random, thread_setup, Pipe, Wake};
 pub(super) use sys::sha256;
+/// Fills it with random bytes that nobody can guess.
+pub(super) fn chance(bytes: &mut [u8]) {
+    random(bytes);
+}
 
 /// This app as registered with the chat service. Not a secret. The service only
 /// lets in its testers, so others can use an app of their own.

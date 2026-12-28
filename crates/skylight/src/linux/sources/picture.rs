@@ -22,6 +22,20 @@ pub(super) fn ask(theme: bool) -> Result<PathBuf> {
     let mut other = Command::new("kdialog");
     let k_filter = format!("{kinds}|{pictures}");
     other.args(["--title", pick_title, "--getopenfilename", ".", &k_filter]);
+    chosen(zenity, other)
+}
+
+pub(super) fn ask_folder() -> Result<PathBuf> {
+    let title = tr("Choose a folder");
+    let mut zenity = Command::new("zenity");
+    zenity.args(["--file-selection", "--directory", &format!("--title={title}")]);
+    let mut other = Command::new("kdialog");
+    other.args(["--title", title, "--getexistingdirectory", "."]);
+    chosen(zenity, other)
+}
+
+/// Shows one of them, and waits for what is chosen there.
+fn chosen(mut zenity: Command, mut other: Command) -> Result<PathBuf> {
     // Whichever of them the desktop comes with.
     let (first, then) = if crate::kde::session() { (&mut other, &mut zenity) } else { (&mut zenity, &mut other) };
     let done = first.output().or_else(|_| then.output())?;

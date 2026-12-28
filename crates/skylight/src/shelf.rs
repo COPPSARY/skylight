@@ -1,7 +1,9 @@
 //! The shelf on the island: when it opens, and what is done with what is on it.
 
 use super::*;
+use crate::sources::phone;
 use crate::sources::shelf::{self as things, News, Thing};
+use crate::views::phone::Press;
 use crate::views::shelf::Shelf;
 use crate::views::shelf::Want;
 
@@ -18,9 +20,11 @@ impl App {
     pub(super) fn keep_shelf(&mut self) -> Result<()> {
         if !self.config.shelf {
             crate::catch::stop();
+            phone::stop();
             self.hauling = false;
             if let Some(view) = &mut self.views.shelf {
                 view.change(&self.ui, |list| list.remove(|_| true))?;
+                view.offer(&self.ui, false)?;
             }
             self.state.set_ready(Kind::Shelf, false);
             // Closes it, should it be open.
@@ -30,6 +34,12 @@ impl App {
         if self.views.shelf.is_none() {
             self.views.shelf = Some(Shelf::new(&self.ui, &self.main, &self.bubble)?);
         }
+        if !self.config.shelf_phone {
+            phone::stop();
+        }
+        if let Some(view) = &mut self.views.shelf {
+            view.offer(&self.ui, self.config.shelf_phone)?;
+        }
         self.picture_things();
         self.state.set_ready(Kind::Shelf, true);
         self.follow_shelf();
@@ -37,9 +47,9 @@ impl App {
         Ok(())
     }
 
-    /// On the closed island only while something is on it.
+    /// On the closed island only while something is on it, or on its way there.
     fn follow_shelf(&mut self) {
-        let any = self.views.shelf.as_ref().is_some_and(|v| !v.items().is_empty());
+        let any = self.views.shelf.as_ref().is_some_and(|v| !v.items().is_empty() || v.phone().progress().is_some());
         self.state.set_live(Kind::Shelf, any && self.config.shelf);
     }
 
@@ -117,6 +127,42 @@ impl App {
         }
     }
 
+    /// Whether the island stays open, for a phone that is about to come in.
+    pub(super) fn dialing(&self) -> bool {
+        self.state.view() == View::Expanded(Kind::Shelf) && self.views.shelf.as_ref().is_some_and(|v| v.phone().waits())
+    }
+
+    pub(super) fn phoned(&mut self, news: phone::News) -> Result<()> {
+        // It may have been on its way when this was switched off.
+        if !self.config.shelf || !self.config.shelf_phone {
+            return Ok(());
+        }
+        match news {
+            phone::News::Arrived(path) => self.put(vec![Thing::File(path)], false),
+            phone::News::Stage(stage) => {
+                let Some(view) = &mut self.views.shelf else { return Ok(()) };
+                let knocks = view.phoned(&self.ui, stage)?;
+                self.shelf_changed()?;
+                if knocks { self.alert(Kind::Shelf) } else { Ok(()) }
+            }
+        }
+    }
+
+    fn dial(&mut self, press: Press) {
+        match press {
+            Press::Start => phone::start(phone::folder(&self.config.phone_folder)),
+            Press::Permit => phone::permit(phone::folder(&self.config.phone_folder)),
+            Press::LetIn => phone::let_in(),
+            Press::Stop => phone::stop(),
+            Press::Copy => {
+                if let Some(phone::Stage::Code(address)) = self.views.shelf.as_ref().and_then(|v| v.phone().stage.as_ref()) {
+                    crate::window::copy(self.windows.input, address);
+                }
+            }
+            Press::Back => {}
+        }
+    }
+
     /// Adds these and shows them for a moment.
     fn put(&mut self, all: Vec<Thing>, leaving: bool) -> Result<()> {
         let Some(view) = &mut self.views.shelf else { return Ok(()) };
@@ -144,6 +190,10 @@ impl App {
             Some(Want::Drag(some)) => {
                 self.dragging = crate::drag::start_things(self.windows.input, some);
                 self.stocked = None;
+            }
+            Some(Want::Phone(press)) => {
+                self.dial(press);
+                return self.shelf_changed();
             }
             None => {}
         }

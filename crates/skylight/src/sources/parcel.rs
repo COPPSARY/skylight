@@ -3,6 +3,7 @@
 
 use super::shelf::Thing;
 use std::io::Write;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -30,7 +31,11 @@ pub fn safe(name: &str) -> String {
     let odd = |c: char| c.is_control() || "<>:\"|?*".contains(c);
     let clean: String = last.chars().map(|c| if odd(c) { '_' } else { c }).collect();
     let clean = clean.trim_matches([' ', '.']);
-    if clean.is_empty() { "File".into() } else { clean.chars().take(150).collect() }
+    let clean: String = if clean.is_empty() { "File".into() } else { clean.chars().take(150).collect() };
+    // Windows keeps these for devices, whatever comes after the dot.
+    let stem = clean.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let port = |s: &str| s.len() == 4 && (s.starts_with("COM") || s.starts_with("LPT")) && s.ends_with(|c: char| c.is_ascii_digit());
+    if ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str()) || port(&stem) { format!("_{clean}") } else { clean }
 }
 
 /// A new folder for each time, so that names can stay as they are.
@@ -44,15 +49,22 @@ pub fn room() -> Option<PathBuf> {
     Some(folder)
 }
 
-/// Writes a new file, and never over another one.
-pub fn put(folder: &Path, name: &str, bytes: &[u8]) -> Option<PathBuf> {
+/// Makes a new file, and never over another one.
+pub fn free(folder: &Path, name: &str) -> Option<(PathBuf, File)> {
     let mut path = folder.join(name);
     let mut turn = 2;
     while path.exists() {
         path = folder.join(format!("{turn} {name}"));
         turn += 1;
     }
-    std::fs::File::create_new(&path).and_then(|mut f| f.write_all(bytes)).ok()?;
+    let file = File::create_new(&path).ok()?;
+    Some((path, file))
+}
+
+/// Writes these into a new file.
+pub fn put(folder: &Path, name: &str, bytes: &[u8]) -> Option<PathBuf> {
+    let (path, mut file) = free(folder, name)?;
+    file.write_all(bytes).ok()?;
     Some(path)
 }
 
@@ -113,6 +125,7 @@ mod tests {
         for (name, good) in [
             ("a.png", "a.png"), ("..\\..\\evil.exe", "evil.exe"), ("../../evil", "evil"), ("C:\\x\\y.txt", "y.txt"),
             ("a:b?.txt", "a_b_.txt"), ("..", "File"), ("", "File"), (" .x. ", "x"),
+            ("nul", "_nul"), ("Con.tar.gz", "_Con.tar.gz"), ("COM1 .txt", "_COM1 .txt"), ("console.log", "console.log"), ("com10", "com10"),
         ] {
             assert_eq!(safe(name), good, "{name}");
         }

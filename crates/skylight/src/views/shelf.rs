@@ -3,6 +3,7 @@
 
 use super::parts::{color, icon, tinted, title, title_style};
 use super::peek::{self, Peek, Spot};
+use super::phone::{self, Panel, Press};
 use super::touch::Bead;
 use super::{left, Activity, Column, Form, Pointer, EXPANDED_WIDTH as W, PILL};
 use crate::i18n::{fill, tr};
@@ -11,6 +12,7 @@ use crate::render::text::{style, Align};
 use crate::shape::Shape;
 use crate::sources::favicon;
 use crate::sources::peek::Peeked;
+use crate::sources::phone::Stage;
 use crate::sources::shelf::{Item, List, Thing, Thumb};
 use crate::ui::{ms, Canvas, Kept, Layer, Ui};
 use std::time::{Duration, Instant};
@@ -38,6 +40,8 @@ pub const FOOT: f32 = 16.0;
 const COMPACT: f32 = 118.0;
 /// The button that clears it all: its top, height, and the room beside its text.
 const CLEAR: (f32, f32, f32) = (11.0, 26.0, 13.0);
+/// Room for the button that connects a phone, right of that.
+const PHONE: f32 = 36.0;
 /// Half the side of the small buttons on a tile.
 const NEAR: f32 = 11.0;
 /// A tile that was taken off has faded after this.
@@ -68,6 +72,7 @@ pub enum Want {
     Copy(Vec<Thing>),
     Drag(Vec<Thing>),
     Open(Thing),
+    Phone(Press),
 }
 
 /// Whether something is on its way.
@@ -130,6 +135,9 @@ pub struct Shelf {
     landing: Option<(Option<(f32, f32)>, usize)>,
     /// A closer look at one of them, in place of all.
     peek: Option<Peek>,
+    /// What there is to see of a phone, and whether one can be connected.
+    phone: Panel,
+    phones: bool,
 }
 
 /// What a tile shows. It is only drawn again when that changes.
@@ -361,6 +369,8 @@ impl Shelf {
             sure: false,
             clear: 0.0,
             peek: None,
+            phone: Panel::default(),
+            phones: false,
         };
         me.card.visual.SetOffset(ui.v3((left(W), 0.0)))?;
         me.pill.visual.SetOffset(ui.v3((left(COMPACT), 0.0)))?;
@@ -380,10 +390,56 @@ impl Shelf {
         let all = tall(self.items().len());
         match self.haul {
             _ if self.peek.is_some() => peek::TALL,
+            Haul::None if self.phone.shown => phone::TALL,
             Haul::None => all,
             // Never smaller than it was, so what is above it stays above it.
             _ => all.max(WIDE_OPEN),
         }
+    }
+
+    /// Whether what is on it is seen, and nothing in its place.
+    fn plain(&self) -> bool {
+        self.haul == Haul::None && self.peek.is_none() && !self.phone.shown
+    }
+
+    /// Whether phones can be connected here.
+    pub fn offer(&mut self, ui: &Ui, on: bool) -> Result<()> {
+        if self.phones == on {
+            return Ok(());
+        }
+        (self.phones, self.phone) = (on, Panel::default());
+        self.draw(ui)
+    }
+
+    /// News of the phone. True if the user has to see it.
+    pub fn phoned(&mut self, ui: &Ui, stage: Stage) -> Result<bool> {
+        let knocks = self.phone.set(stage);
+        if knocks {
+            self.peek = None;
+        }
+        self.draw(ui)?;
+        Ok(knocks)
+    }
+
+    pub fn phone(&self) -> &Panel {
+        &self.phone
+    }
+
+    /// Centre of the button that connects a phone.
+    fn dial(&self) -> (f32, f32) {
+        let y = if self.items().is_empty() { EMPTY / 2.0 } else { CLEAR.0 + CLEAR.1 / 2.0 };
+        (self.wide - PAD - 11.0, y)
+    }
+
+    fn pressed_phone(&mut self, ui: &Ui, x: f32, y: f32) -> Result<bool> {
+        let width = self.wide;
+        let Some((press, area)) = self.phone.at(width, x, y) else { return Ok(false) };
+        if press != Press::Back {
+            self.bead.press_on(ui, (left(width) + area.0, area.1, area.2, area.3))?;
+        }
+        self.want = self.phone.press(press).map(Want::Phone);
+        self.draw(ui)?;
+        Ok(true)
     }
 
     /// Looks closer at one of them.
@@ -450,7 +506,7 @@ impl Shelf {
 
     /// New ones arrived, which are the first now.
     pub fn arrived(&mut self, ui: &Ui) -> Result<()> {
-        (self.from, self.peek) = (0, None);
+        (self.from, self.peek, self.phone.shown) = (0, None, false);
         // What was dropped is seen to land.
         let fell = self.landing.take().is_some();
         self.draw(ui)?;
@@ -509,6 +565,11 @@ impl Shelf {
         self.items().iter().filter(these).map(|i| i.what.clone()).collect()
     }
 
+    /// Where the button that clears it all ends.
+    fn end(&self) -> f32 {
+        self.wide - PAD - if self.phones { PHONE } else { 0.0 }
+    }
+
     /// The tile at this place, and where it is.
     fn at(&self, x: f32, y: f32) -> Option<(u64, Area)> {
         let shown = self.items().iter().skip(self.from * COLS).take(ROWS * COLS);
@@ -520,12 +581,18 @@ impl Shelf {
         match self.form {
             Form::Expanded => self.draw_card(ui),
             Form::Compact => self.pill.redraw(ui, |c| {
-                icon(c, &icons::SHELF, (PILL / 2.0 + 2.0, PILL / 2.0), 19.0, 0.85)?;
+                let comes = self.phone.progress();
+                icon(c, if comes.is_some() { &icons::PHONE } else { &icons::SHELF }, (PILL / 2.0 + 2.0, PILL / 2.0), 19.0, 0.85)?;
                 let area = (PILL + 4.0, 0.0, COMPACT - PILL - 18.0, PILL);
-                c.text.draw(c.dc, &count(n), style(14.0, 600.0, Align::Right), area, &c.white(0.95)?)
+                let said = comes.map_or_else(|| count(n), |p| format!("{}%", (p * 100.0) as u32));
+                c.text.draw(c.dc, &said, style(14.0, 600.0, Align::Right), area, &c.white(0.95)?)
             }),
             _ => self.bubble.redraw(ui, |c| {
                 icon(c, &icons::SHELF, (PILL / 2.0 - 1.0, PILL / 2.0 + 1.0), 18.0, 0.85)?;
+                // A phone may send the first one just now.
+                if n == 0 {
+                    return Ok(());
+                }
                 let at = (PILL - 11.0, 11.5);
                 c.disc(at, 6.6, &c.white(1.0)?);
                 let area = (at.0 - 8.0, at.1 - 6.6, 16.0, 13.2);
@@ -537,13 +604,21 @@ impl Shelf {
 
     fn draw_card(&mut self, ui: &Ui) -> Result<()> {
         let (n, width) = (self.items().len(), self.wide);
-        let clears = self.haul == Haul::None && self.peek.is_none() && self.items().iter().any(|i| !i.pinned);
-        self.clear = self.eraser.set(ui, width - PAD, clears, self.sure)?;
+        let clears = self.plain() && self.items().iter().any(|i| !i.pinned);
+        self.clear = self.eraser.set(ui, self.end(), clears, self.sure)?;
         let named = ui.text.width(tr("Shelf"), title_style())?;
         self.card.resize(ui, (width, self.high()))?;
         self.card.redraw(ui, |c| {
             if let Some((peek, item)) = self.peek.as_ref().and_then(|p| Some((p, self.list.get(p.id)?))) {
                 return peek.draw(ui, c, item, width, n > 1);
+            }
+            if self.haul == Haul::None && self.phone.shown {
+                return self.phone.draw(ui, c, width);
+            }
+            if self.phones && self.plain() {
+                // Lit while one is connected.
+                let (tint, ink) = if self.phone.runs() { (BLUE, 1.0) } else { (crate::theme::ink(), 0.75) };
+                tinted(c, &icons::PHONE, self.dial(), 19.0, tint, ink)?;
             }
             if n > 0 && self.haul == Haul::None { self.draw_more(c, n, width) } else { Ok(()) }
         })?;
@@ -556,7 +631,7 @@ impl Shelf {
     /// Everything but the tiles, each where it is now or on its way there.
     fn lay_parts(&mut self, ui: &Ui, named: f32) -> Result<()> {
         let (n, width, high, still) = (self.items().len(), self.wide, self.high(), self.still);
-        let (hauls, open) = (self.haul != Haul::None, self.haul == Haul::None && self.peek.is_none());
+        let (hauls, open) = (self.haul != Haul::None, self.plain());
         for (part, high) in [(&mut self.head, HEAD), (&mut self.intro, EMPTY)] {
             part.layer.resize(ui, (width, high))?;
         }
@@ -574,7 +649,7 @@ impl Shelf {
                 c.text.draw(c.dc, &said, style(12.5, 520.0, Align::Left), (PAD + 12.0 + named, 14.5, 130.0, 20.0), &c.white(0.5)?)
             })?;
         } else if open {
-            self.intro.layer.redraw(ui, |c| self.draw_empty(c, width))?;
+            self.intro.layer.redraw(ui, |c| self.draw_empty(c))?;
         }
         let (zoom, time) = WORDS;
         self.head.set(ui, open && n > 0, (0.0, 0.0), zoom, time, still)?;
@@ -601,7 +676,7 @@ impl Shelf {
         for (_, tile) in self.gone.extract_if(.., |g| g.0.elapsed() > FADED) {
             on.Remove(&tile.root)?;
         }
-        let shown: Vec<(u64, Area)> = if self.peek.is_none() && self.haul == Haul::None {
+        let shown: Vec<(u64, Area)> = if self.plain() {
             let some = self.items().iter().skip(self.from * COLS).take(ROWS * COLS).enumerate();
             some.map(|(i, item)| (item.id, tile(i, self.wide))).collect()
         } else {
@@ -670,11 +745,11 @@ impl Shelf {
     }
 
     /// Nothing is on it: a tray, with words beside it as on other cards.
-    fn draw_empty(&self, c: &Canvas, width: f32) -> Result<()> {
+    fn draw_empty(&self, c: &Canvas) -> Result<()> {
         let at = (PAD + THUMB / 2.0, EMPTY / 2.0);
         c.card(back(at), ROUND, &c.white(0.1)?);
         icon(c, &icons::SHELF, at, 25.0, 0.6)?;
-        let w = width - WORDS_X - PAD;
+        let w = self.end() - WORDS_X;
         c.text.draw(c.dc, tr("Shelf"), style(16.0, 620.0, Align::Left), (WORDS_X, 17.0, w, 24.0), &c.white(1.0)?)?;
         let said = tr("Drag files, links or pictures onto the island");
         c.text.draw(c.dc, said, style(14.0, 450.0, Align::Left), (WORDS_X, 40.0, w, 20.0), &c.white(0.6)?)
@@ -751,9 +826,18 @@ impl Shelf {
         if self.peek.is_some() {
             return self.pressed_peek(ui, x, y);
         }
-        let width = self.wide;
+        if self.phone.shown {
+            return self.pressed_phone(ui, x, y);
+        }
+        let dial = self.dial();
+        if self.phones && (x - dial.0).abs() <= PHONE / 2.0 && (y - dial.1).abs() <= PHONE / 2.0 {
+            self.sure = false;
+            self.want = self.phone.open().then_some(Want::Phone(Press::Start));
+            self.draw(ui)?;
+            return Ok(true);
+        }
         let sure = std::mem::take(&mut self.sure);
-        let clear = (width - PAD - self.clear, CLEAR.0 - 4.0, self.clear, CLEAR.1 + 8.0);
+        let clear = (self.end() - self.clear, CLEAR.0 - 4.0, self.clear, CLEAR.1 + 8.0);
         if self.clear > 0.0 && holds(clear, x, y) {
             // The first press only asks.
             if sure {
@@ -978,7 +1062,7 @@ impl Activity for Shelf {
                     }
                     return Ok(true);
                 }
-                let under = self.at(x, y).map(|t| t.0).filter(|_| self.peek.is_none());
+                let under = self.at(x, y).map(|t| t.0).filter(|_| self.plain());
                 if under != self.under {
                     self.under = under;
                     self.draw(ui)?;
@@ -996,6 +1080,9 @@ impl Activity for Shelf {
     }
 
     fn scroll(&mut self, ui: &Ui, by: f32) -> Result<bool> {
+        if self.phone.shown {
+            return Ok(false);
+        }
         if let Some(peek) = &mut self.peek {
             let moved = peek.scroll(by);
             if moved {

@@ -1577,6 +1577,8 @@ impl App {
                     }
                 }
                 Event::Shelf(news) => self.shelf(news)?,
+                Event::Phone(news) => self.phoned(news)?,
+                Event::PhoneFolder(folder) => self.folder_chosen(folder)?,
                 Event::Launcher(news) => {
                     if let Some(view) = &mut self.views.launcher {
                         view.news(&self.ui, news)?;
@@ -3042,7 +3044,7 @@ impl App {
             self.open_now()?;
         } else if id == Timer::Close as usize {
             // A slider being dragged keeps the island open.
-            if !self.pressed && !self.hover && !self.typing() {
+            if !self.pressed && !self.hover && !self.typing() && !self.dialing() {
                 self.stop(Timer::Close);
                 self.parked = os::pointer();
                 self.state.close();
@@ -3100,7 +3102,7 @@ impl App {
             self.refresh()?;
         } else if id == Timer::Alert as usize {
             // While being read or waiting for an answer, look again shortly.
-            if self.hover || self.typing() || self.views.ai.as_ref().is_some_and(Ai::has_asks) {
+            if self.hover || self.typing() || self.dialing() || self.views.ai.as_ref().is_some_and(Ai::has_asks) {
                 if self.hover {
                     self.errand.forget();
                 }

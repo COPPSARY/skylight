@@ -24,6 +24,22 @@ pub(super) fn ask(theme: bool) -> Result<PathBuf> {
             pszSpec: if theme { w!("*.skytheme") } else { w!("*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.heic;*.avif") },
         }])?;
         dialog.SetTitle(&title)?;
+        chosen(&dialog)
+    }
+}
+
+pub(super) fn ask_folder() -> Result<PathBuf> {
+    unsafe {
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        dialog.SetOptions(dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)?;
+        dialog.SetTitle(&HSTRING::from(tr("Choose a folder")))?;
+        chosen(&dialog)
+    }
+}
+
+/// Shows it, and waits for what is chosen there.
+unsafe fn chosen(dialog: &IFileOpenDialog) -> Result<PathBuf> {
+    unsafe {
         dialog.Show(None)?;
         let name = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
         let path = PathBuf::from(name.to_string()?);
