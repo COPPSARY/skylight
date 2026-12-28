@@ -14,6 +14,7 @@
 #![allow(private_bounds)]
 
 pub mod board;
+pub mod catching;
 pub mod cf;
 pub mod dragging;
 mod comp;

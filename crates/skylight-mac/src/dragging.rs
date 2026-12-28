@@ -9,6 +9,7 @@ use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, AnyProtocol, Bool, ClassBuilder, Sel};
 use objc2::{class, msg_send, sel};
 use objc2_foundation::NSString;
+use std::path::Path;
 use std::sync::OnceLock;
 
 pub enum What<'a> {
@@ -16,6 +17,7 @@ pub enum What<'a> {
     Text(&'a str, Option<&'a str>),
     /// A PNG, and what its file is to be called.
     Picture(&'a [u8], &'a str),
+    File(&'a Path),
 }
 
 static DONE: OnceLock<fn()> = OnceLock::new();
@@ -26,24 +28,42 @@ const SIDE: f64 = 96.0;
 /// Drags it from where the pointer is, with the button held down. `done` is
 /// called when it is over. False if it cannot be.
 pub fn start(window: HWND, what: What, done: fn()) -> bool {
+    start_all(window, vec![what], done)
+}
+
+/// The same for several things at once.
+pub fn start_all(window: HWND, all: Vec<What>, done: fn()) -> bool {
     let _ = DONE.set(done);
     let Some((view, event)) = host::pressed_view(window) else { return false };
     unsafe {
-        let (writer, image) = match what {
-            What::Text(text, link) => (text_writer(text, link), symbol(if link.is_some() { "link" } else { "doc.plaintext" })),
-            What::Picture(png, name) => (promise(png, name), picture(png)),
-        };
-        let item: Allocated<AnyObject> = msg_send![class!(NSDraggingItem), alloc];
-        let item: Object = msg_send![item, initWithPasteboardWriter: &*writer];
-        let at = host::within(&view, &event);
-        let size = image.as_ref().map_or(CGSize { width: 32.0, height: 32.0 }, |i| {
-            let size: CGSize = msg_send![&**i, size];
-            fit(size)
-        });
-        let origin = CGPoint { x: at.x - size.width / 2.0, y: at.y - size.height / 2.0 };
-        let shown = image.as_ref().map_or(std::ptr::null(), Retained::as_ptr);
-        let _: () = msg_send![&*item, setDraggingFrame: CGRect { origin, size }, contents: shown];
-        let items: Object = msg_send![class!(NSArray), arrayWithObject: &*item];
+        let items: Object = msg_send![class!(NSMutableArray), array];
+        for (i, what) in all.into_iter().enumerate() {
+            let (writer, image) = match what {
+                What::Text(text, link) => (text_writer(text, link), symbol(if link.is_some() { "link" } else { "doc.plaintext" })),
+                What::Picture(png, name) => (promise(png, name), picture(png)),
+                What::File(path) => match board::url_of(path) {
+                    Some(url) => (url, icon(path)),
+                    None => continue,
+                },
+            };
+            let item: Allocated<AnyObject> = msg_send![class!(NSDraggingItem), alloc];
+            let item: Object = msg_send![item, initWithPasteboardWriter: &*writer];
+            let at = host::within(&view, &event);
+            let size = image.as_ref().map_or(CGSize { width: 32.0, height: 32.0 }, |i| {
+                let size: CGSize = msg_send![&**i, size];
+                fit(size)
+            });
+            // A little apart, so that it can be seen that there are several.
+            let off = i.min(4) as f64 * 5.0;
+            let origin = CGPoint { x: at.x - size.width / 2.0 + off, y: at.y - size.height / 2.0 + off };
+            let shown = image.as_ref().map_or(std::ptr::null(), Retained::as_ptr);
+            let _: () = msg_send![&*item, setDraggingFrame: CGRect { origin, size }, contents: shown];
+            let _: () = msg_send![&*items, addObject: &*item];
+        }
+        let count: usize = msg_send![&*items, count];
+        if count == 0 {
+            return false;
+        }
         let session: Option<Object> = msg_send![&*view, beginDraggingSessionWithItems: &*items, event: &*event, source: &*view];
         session.is_some()
     }
@@ -69,6 +89,13 @@ unsafe fn picture(png: &[u8]) -> Option<Object> {
     unsafe {
         let image: Allocated<AnyObject> = msg_send![class!(NSImage), alloc];
         msg_send![image, initWithData: board::object(&board::data(png))]
+    }
+}
+
+unsafe fn icon(path: &Path) -> Option<Object> {
+    unsafe {
+        let workspace: Object = msg_send![class!(NSWorkspace), sharedWorkspace];
+        msg_send![&*workspace, iconForFile: &*NSString::from_str(path.to_str()?)]
     }
 }
 
