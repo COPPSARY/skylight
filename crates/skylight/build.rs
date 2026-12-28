@@ -14,7 +14,7 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/app.ico");
     println!("cargo:rerun-if-changed=app.manifest");
     let folder = std::env::var("CARGO_MANIFEST_DIR").unwrap();
-    let rc = versioned_rc(&folder, "assets/app.ico", "skylight.exe", "Skylight", true);
+    let rc = versioned_rc(&folder, "assets/app.ico", "skylight", "skylight.exe", "Skylight", true);
     embed_resource::compile(&rc, embed_resource::NONE).manifest_optional().unwrap();
     // The Microsoft linker merges this with its own manifest. Other linkers
     // take the copy written into the resource script above.
@@ -26,10 +26,16 @@ fn main() {
 
 /// A resource script with the icon, when there is one, and the version Windows
 /// shows for the file. Without that version an unsigned program looks unfinished.
-fn versioned_rc(folder: &str, icon: &str, file: &str, description: &str, manifest: bool) -> std::path::PathBuf {
+fn versioned_rc(folder: &str, icon: &str, name: &str, file: &str, description: &str, manifest: bool) -> std::path::PathBuf {
     let version = std::env::var("CARGO_PKG_VERSION").unwrap();
-    let mut numbers: Vec<&str> = version.split('.').collect();
+    // rc.exe and windres want four numbers. A suffix such as -beta or +build is not one.
+    let core = version.split(['-', '+']).next().unwrap_or("0");
+    let mut numbers: Vec<&str> = core.split('.').collect();
     numbers.resize(4, "0");
+    let numbers: Vec<String> = numbers.into_iter().map(|part| {
+        let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.is_empty() { "0".into() } else { digits }
+    }).collect();
     let icon_line = if icon.is_empty() {
         String::new()
     } else {
@@ -54,12 +60,12 @@ BEGIN\n\
     BEGIN\n\
       VALUE \"CompanyName\", \"COPPSARY\"\n\
       VALUE \"FileDescription\", \"{description}\"\n\
-      VALUE \"FileVersion\", \"{version}\"\n\
-      VALUE \"InternalName\", \"{file}\"\n\
+      VALUE \"FileVersion\", \"{core}\"\n\
+      VALUE \"InternalName\", \"{name}\"\n\
       VALUE \"LegalCopyright\", \"Copyright (c) 2026 The Skylight authors\"\n\
       VALUE \"OriginalFilename\", \"{file}\"\n\
       VALUE \"ProductName\", \"Skylight\"\n\
-      VALUE \"ProductVersion\", \"{version}\"\n\
+      VALUE \"ProductVersion\", \"{core}\"\n\
     END\n\
   END\n\
   BLOCK \"VarFileInfo\"\n\

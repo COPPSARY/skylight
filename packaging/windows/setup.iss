@@ -52,9 +52,8 @@ Source: "{#Built}\skylight-hook.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Built}\sky.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}\licenses"; DestName: "skylight-license.txt"; Flags: ignoreversion
 Source: "..\..\crates\skylight\assets\*-font-license.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
-; Kept in the install folder only while the old name is removed, not dropped in the temporary folder.
-Source: "old-name.ps1"; DestDir: "{app}"; Flags: ignoreversion
-Source: "path.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "old-name.ps1"; Flags: dontcopy
+Source: "path.ps1"; Flags: dontcopy
 
 [Icons]
 Name: "{userprograms}\{#App}"; Filename: "{app}\skylight.exe"
@@ -70,6 +69,10 @@ Filename: "{app}\skylight.exe"; Flags: nowait; Check: WizardSilent and WasOpen
 [UninstallRun]
 ; Takes our entries out of the AI tools' settings, and ends the voice chat sign-in.
 Filename: "{app}\skylight.exe"; Parameters: "--disconnect"; RunOnceId: "Disconnect"; Flags: runhidden
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{localappdata}\Skylight-update"
+Type: filesandordirs; Name: "{localappdata}\Skylight-setup"
 
 [Code]
 const
@@ -145,19 +148,42 @@ begin
     Result := 'Skylight is still open. Please quit it with a right-click on the island, then try again.';
 end;
 
+procedure ClearStage(Stage: String);
+begin
+  DeleteFile(Stage + '\old-name.ps1');
+  DeleteFile(Stage + '\path.ps1');
+  RemoveDir(Stage);
+end;
+
 { Takes away the install from when the app was called Dynamic Islet.
-  The script runs from the install folder, and the window is left visible. }
+  The scripts are extracted only then, staged beside the install folder, and removed afterwards. }
 procedure TakeOldName;
 var
   Code: Integer;
-  Folder: String;
+  Stage, Hook: String;
 begin
-  Folder := ExpandConstant('{app}');
-  if DirExists(ExpandConstant('{localappdata}\DynamicIslet')) then
-    Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + Folder + '\old-name.ps1" -Hook "' + Folder + '\skylight-hook.exe"',
-      Folder, SW_SHOWNORMAL, ewWaitUntilTerminated, Code);
-  DeleteFile(Folder + '\old-name.ps1');
-  DeleteFile(Folder + '\path.ps1');
+  Stage := ExpandConstant('{localappdata}\Skylight-setup');
+  ClearStage(Stage);
+  if not DirExists(ExpandConstant('{localappdata}\DynamicIslet')) then
+    Exit;
+  if not CreateDir(Stage) then
+    RaiseException('The old Dynamic Islet install could not be removed.');
+  ExtractTemporaryFile('old-name.ps1');
+  ExtractTemporaryFile('path.ps1');
+  if not FileCopy(ExpandConstant('{tmp}\old-name.ps1'), Stage + '\old-name.ps1', False) or
+     not FileCopy(ExpandConstant('{tmp}\path.ps1'), Stage + '\path.ps1', False) then
+  begin
+    ClearStage(Stage);
+    RaiseException('The old Dynamic Islet install could not be removed.');
+  end;
+  Hook := ExpandConstant('{app}\skylight-hook.exe');
+  if not Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + Stage + '\old-name.ps1" -Hook "' + Hook + '"',
+    Stage, SW_SHOWNORMAL, ewWaitUntilTerminated, Code) or (Code <> 0) then
+  begin
+    ClearStage(Stage);
+    RaiseException('The old Dynamic Islet install could not be removed.');
+  end;
+  ClearStage(Stage);
 end;
 
 procedure SetPath(Add: Boolean);

@@ -83,7 +83,7 @@ Either way, what it added to other tools' settings goes too.
 | What you see | What to do |
 |---|---|
 | The setup says Skylight is still open | Right-click the island, choose **Quit**, and try again |
-| Windows Defender quarantines the program | The downloads are unsigned. Check the file against the checksum, then [ask Microsoft to look at it](https://www.microsoft.com/wdsi/filesubmission) and [tell us](https://github.com/COPPSARY/skylight/issues) the name of the alert |
+| Windows Defender quarantines the program | The downloads are unsigned. A matching checksum does not clear the alert. Check the file, then send it to [Microsoft Security Intelligence](https://www.microsoft.com/wdsi/filesubmission) as a false positive, and [tell us](https://github.com/COPPSARY/skylight/issues) the name of the alert |
 | The island is gone | It hides over app windows. Rest the pointer on the middle of the top edge, or press Ctrl+Alt+I. **Auto hide** is under **Island** in the settings |
 | An update was not installed | The version you had is kept. Click **Open page**, download the setup and open it |
 | `sky` is not found | Open a new terminal. In the setup, its box has to be ticked |

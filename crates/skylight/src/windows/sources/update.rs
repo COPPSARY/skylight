@@ -17,8 +17,26 @@ pub fn installed() -> bool {
     true
 }
 
+/// The user's local application folder. Never a relative path: an empty
+/// `LOCALAPPDATA` would otherwise put the setup in the current folder.
+fn local_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        let path = PathBuf::from(dir);
+        if path.is_absolute() {
+            return path;
+        }
+    }
+    if let Some(profile) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+        let path = PathBuf::from(profile).join("AppData").join("Local");
+        if path.is_absolute() {
+            return path;
+        }
+    }
+    std::env::temp_dir()
+}
+
 fn home() -> PathBuf {
-    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Skylight")
+    local_dir().join("Skylight")
 }
 
 fn same(a: &Path, b: &Path) -> bool {
@@ -26,9 +44,10 @@ fn same(a: &Path, b: &Path) -> bool {
     plain(a) == plain(b)
 }
 
-/// The user's own folder. The temporary folder is writable by other programs.
+/// Beside the install folder, not inside it, and not in the temporary folder
+/// that other programs can write to.
 pub fn folder() -> PathBuf {
-    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Skylight").join("update")
+    local_dir().join("Skylight-update")
 }
 
 pub fn sum(file: &Path) -> Result<String> {
@@ -102,9 +121,48 @@ mod tests {
     }
 
     #[test]
-    fn the_setup_is_kept_out_of_the_temporary_folder() {
+    fn the_setup_is_kept_out_of_the_install_and_temporary_folders() {
         let folder = folder();
-        assert!(folder.ends_with(r"Skylight\update"));
-        assert!(!folder.starts_with(std::env::temp_dir()));
+        assert!(folder.is_absolute());
+        assert!(folder.ends_with("Skylight-update"));
+        assert!(!folder.starts_with(home()));
+        if std::env::var_os("LOCALAPPDATA").is_some_and(|v| !v.is_empty()) {
+            assert!(!folder.starts_with(std::env::temp_dir()));
+        }
+    }
+
+    #[test]
+    fn the_update_folder_stays_absolute_without_local_app_data() {
+        let saved_local = std::env::var_os("LOCALAPPDATA");
+        let saved_profile = std::env::var_os("USERPROFILE");
+        unsafe {
+            std::env::set_var("LOCALAPPDATA", "");
+        }
+        let empty = folder();
+        unsafe {
+            std::env::remove_var("LOCALAPPDATA");
+        }
+        let unset = folder();
+        unsafe {
+            std::env::remove_var("LOCALAPPDATA");
+            std::env::remove_var("USERPROFILE");
+        }
+        let nowhere = folder();
+        unsafe {
+            match saved_local {
+                Some(value) => std::env::set_var("LOCALAPPDATA", value),
+                None => std::env::remove_var("LOCALAPPDATA"),
+            }
+            match saved_profile {
+                Some(value) => std::env::set_var("USERPROFILE", value),
+                None => std::env::remove_var("USERPROFILE"),
+            }
+        }
+        assert!(empty.is_absolute(), "{empty:?}");
+        assert!(unset.is_absolute(), "{unset:?}");
+        assert!(nowhere.is_absolute(), "{nowhere:?}");
+        assert!(empty.ends_with("Skylight-update"));
+        assert!(unset.ends_with("Skylight-update"));
+        assert!(nowhere.ends_with("Skylight-update"));
     }
 }
