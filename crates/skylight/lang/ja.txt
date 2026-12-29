@@ -241,6 +241,7 @@ Frosted = フロスト
 General = 一般
 General Information = 一般情報
 Get it = 入手
+Getting Python, which it needs = 必要な Python を取得しています
 Getting Skylight {} = Skylight {} を取得中
 Getting {}. The island opens again by itself = {} を取得中です。アイランドは自動で再開します
 GitHub did not answer. Try again later = GitHub から応答がありません。後でお試しください

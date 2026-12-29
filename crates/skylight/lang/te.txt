@@ -242,6 +242,7 @@ Frosted = ఫ్రాస్టెడ్
 General = సాధారణం
 General Information = సాధారణ సమాచారం
 Get it = పొందండి
+Getting Python, which it needs = దీనికి అవసరమైన Python పొందుతోంది
 Getting Skylight {} = Skylight {} పొందుతోంది
 Getting {}. The island opens again by itself = {} పొందుతోంది. ఐలాండ్ తనంతట తానే మళ్ళీ తెరుచుకుంటుంది
 GitHub did not answer. Try again later = GitHub స్పందించలేదు. తర్వాత ప్రయత్నించండి

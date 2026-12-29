@@ -244,6 +244,7 @@ Frosted = កញ្ចក់អ័ព្ទ
 General = ទូទៅ
 General Information = General Information
 Get it = យក
+Getting Python, which it needs = "កំពុង\u{200b}ទាញយក Python ដែល\u{200b}វា\u{200b}ត្រូវការ"
 Getting Skylight {} = កំពុងទាញយក Skylight {}
 Getting {}. The island opens again by itself = "កំពុង\u{200b}ទាញយក {}។ កោះនឹង\u{200b}បើកឡើងវិញ\u{200b}ដោយខ្លួនឯង"
 GitHub did not answer. Try again later = "GitHub មិនឆ្លើយតបទេ។ សូមព្យាយាម\u{200b}ម្តងទៀត\u{200b}ពេលក្រោយ"
