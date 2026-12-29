@@ -1,5 +1,4 @@
-//! A glass dock for Windows. It is a plugin that comes with Skylight, which starts
-//! and ends it.
+//! A glass dock for Windows. Skylight starts and stops it when the plugin is enabled.
 
 #![cfg(windows)]
 

@@ -24,6 +24,8 @@ impl App {
     /// Once a minute, so the first look is a minute after the start, and the
     /// next one comes with a new day.
     pub(super) fn look_for_updates(&mut self) -> Result<()> {
+        // The dock has no card to trigger a check for plugin updates.
+        store::due(self.config.plugin_news, self.config.plugin_auto);
         // A download in progress still needs the folder. Otherwise the first
         // minute is late enough that the setup or installer is done with it,
         // including when the user has turned automatic updates off.

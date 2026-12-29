@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
-description = "The dock for Windows, a plugin that comes with Skylight. Empty on other systems."
+description = "An optional dock plugin for Skylight on Windows. Empty on other systems."
 
 [target.'cfg(windows)'.dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }

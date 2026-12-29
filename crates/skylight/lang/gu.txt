@@ -484,7 +484,6 @@ Round buds = ગોળ ઇયરબડ્સ
 Run `gh auth login` in a terminal to sign in = સાઇન ઇન કરવા માટે ટર્મિનલમાં `gh auth login` ચલાવો
 Running = ચાલી રહ્યું છે
 Runs {command} = {command} ચલાવે છે
-Comes with Skylight = Skylight સાથે આવે છે
 It keeps closing. Turn it off and on to try again = તે વારંવાર બંધ થાય છે. ફરી પ્રયાસ કરવા માટે તેને બંધ કરીને ચાલુ કરો
 Save = સાચવો
 Save Changes = Save Changes

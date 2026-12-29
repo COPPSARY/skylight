@@ -483,7 +483,6 @@ Round buds = 丸型イヤホン
 Run `gh auth login` in a terminal to sign in = サインインするにはターミナルで `gh auth login` を実行してください
 Running = 実行中
 Runs {command} = {command} を実行
-Comes with Skylight = Skylight に付属
 It keeps closing. Turn it off and on to try again = 何度も終了しています。オフにしてからオンにして、もう一度お試しください
 Save = 保存
 Save Changes = Save Changes

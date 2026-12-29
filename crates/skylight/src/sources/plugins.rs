@@ -57,7 +57,7 @@ const GRACE: Duration = Duration::from_millis(1500);
 /// What the dock is called among the plugins.
 pub const DOCK: &str = "skylight-dock";
 /// The same for Skylight Control, which looks after the laptop.
-const CONTROL: &str = "skylight-control";
+pub(super) const CONTROL: &str = "skylight-control";
 /// Longest command that fits in the settings, where the user agrees to it.
 pub(super) const SHOWN: f32 = 60.0;
 /// What this system is called in a manifest.
@@ -272,12 +272,7 @@ pub(super) fn words(v: &Value) -> Option<Vec<String>> {
 fn agreed(file: &Path) -> Agreed {
     let read = fs::read(file).ok().and_then(|t| serde_json::from_slice::<Value>(&t).ok());
     let all = read.as_ref().and_then(Value::as_object).into_iter().flatten();
-    let mut all: Agreed = all.filter_map(|(id, command)| Some((id.clone(), words(command)?))).collect();
-    // The file stays as it is until the user changes something, for an older version that reads it too.
-    if let Some(new) = control().and_then(|c| c.plugin.ok()).filter(|p| inherits(&all, &p.command)) {
-        all.insert(CONTROL.into(), new.command);
-    }
-    all
+    all.filter_map(|(id, command)| Some((id.clone(), words(command)?))).collect()
 }
 
 fn agree(file: &Path, all: &Agreed) -> io::Result<()> {
@@ -407,73 +402,40 @@ struct Found {
     plugin: Result<Plugin, &'static str>,
 }
 
-/// The dock, which comes with the island for Windows. Its program is beside this one.
-#[cfg(windows)]
+/// The dock that was built together with this program, to try it out. Everybody else
+/// installs it from the list.
+#[cfg(all(windows, debug_assertions))]
 fn dock() -> Option<Found> {
-    static LOGO: OnceLock<Option<Logo>> = OnceLock::new();
     let folder = std::env::current_exe().ok()?.parent()?.to_path_buf();
     if !folder.join("skylight-dock.exe").is_file() {
         return None;
     }
     let text = include_bytes!("../../../skylight-dock/plugin.json");
-    let logo = LOGO.get_or_init(|| picture::logo_in(include_bytes!("../../../skylight-dock/assets/logo.png")).map(Arc::new)).clone();
+    let logo = picture::logo_in(include_bytes!("../../../skylight-dock/assets/logo.png")).map(Arc::new);
     let (name, plugin) = manifest(DOCK, &folder, text);
-    let about = About { version: env!("CARGO_PKG_VERSION").into(), ..about(&json(text).ok()?) };
     let plugin = plugin.map(|p| Plugin { logo: logo.clone(), stays: true, ..p });
-    Some(Found { id: DOCK.into(), name, about, logo, plugin })
+    Some(Found { id: DOCK.into(), name, about: about(&json(text).ok()?), logo, plugin })
 }
 
-#[cfg(not(windows))]
+#[cfg(not(all(windows, debug_assertions)))]
 fn dock() -> Option<Found> {
     None
 }
 
-/// Skylight Control, which is a program of its own with another license. All of it is
-/// in one folder beside this program, which it tells about itself.
-#[cfg(windows)]
-fn control() -> Option<Found> {
-    control_in(&std::env::current_exe().ok()?.with_file_name("control"))
-}
-
-#[cfg(windows)]
-fn control_in(folder: &Path) -> Option<Found> {
-    if !folder.join("skylight-control.exe").is_file() {
-        return None;
-    }
-    let text = fs::read(folder.join("plugin.json")).ok()?;
-    let logo = logo(folder);
-    let (name, plugin) = manifest(CONTROL, folder, &text);
-    let plugin = plugin.map(|p| Plugin { logo: logo.clone(), stays: true, ..p });
-    Some(Found { id: CONTROL.into(), name, about: about(&json(&text).ok()?), logo, plugin })
-}
-
-#[cfg(not(windows))]
-fn control() -> Option<Found> {
-    None
-}
-
-/// What comes with the island.
-fn ours() -> impl Iterator<Item = Found> {
-    dock().into_iter().chain(control())
-}
-
-/// Whether it comes with the island, so nobody else made it.
-pub(super) fn built_in(id: &str) -> bool {
-    [DOCK, CONTROL].contains(&id) && ours().any(|p| p.id == id)
-}
-
-/// Every plugin there is. No other can take the place of one that comes with the island.
+/// Every plugin there is. The dock and Skylight Control stay on and talk with the island,
+/// but only if they came from the list. Nobody else can do that by taking their name.
 fn everything() -> Vec<Found> {
-    let mut all: Vec<_> = ours().collect();
-    let others: Vec<_> = find(&folder()).into_iter().filter(|p| all.iter().all(|o| o.id != p.id)).collect();
-    all.extend(others);
+    let mut all: Vec<_> = dock().into_iter().collect();
+    for mut p in find(&folder()) {
+        if all.iter().any(|a| a.id == p.id) {
+            continue;
+        }
+        if let Some(plugin) = p.plugin.as_mut().ok().filter(|_| store::brought(&p.id)) {
+            plugin.stays = true;
+        }
+        all.push(p);
+    }
     all
-}
-
-/// The app Skylight Control had a plugin here that only printed its card. Whoever used that
-/// one uses the one that comes with the island now, and not both.
-fn inherits(agreed: &Agreed, command: &[String]) -> bool {
-    agreed.get(CONTROL).is_some_and(|old| old != command && old.len() == 2 && old[1] == "card")
 }
 
 /// Every plugin in `folder`.
@@ -684,6 +646,9 @@ fn stay(plugin: &Plugin, stop: &Arc<Stop>, line: &Arc<link::Line>, hear: impl Fn
     // Where it keeps what it remembers.
     if let Some(home) = Config::path().parent() {
         command.env("SKYLIGHT_DIR", home);
+    }
+    if let Ok(me) = std::env::current_exe() {
+        command.env("SKYLIGHT_EXE", me);
     }
     let mut child = match stop.start(&mut command, Group::alone) {
         Ok(child) => child,
@@ -1106,6 +1071,24 @@ pub fn off(id: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Ends one that stays on, as its program is another one now. The next `sync` starts it again.
+pub(super) fn let_go(id: &str) {
+    let Some(host) = HOST.get() else { return };
+    host.lock().all.retain(|job| {
+        let other = job.plugin.id != id || !job.plugin.stays;
+        if !other {
+            job.halt();
+        }
+        other
+    });
+    host.changed.notify_all();
+}
+
+/// Skylight Control is about to be removed from this folder.
+pub(super) fn farewell(folder: &Path) {
+    sys::farewell(folder);
+}
+
 /// Whether it is switched on.
 pub fn runs(id: &str) -> bool {
     HOST.get().is_some_and(|h| h.lock().all.iter().any(|j| j.plugin.id == id))
@@ -1135,8 +1118,7 @@ pub fn list() -> Vec<Listed> {
             let trouble = HOST.get().filter(|_| on).and_then(|h| {
                 h.lock().all.iter().find(|j| j.plugin.id == id)?.trouble.as_ref().map(Trouble::say)
             });
-            let own = p.stays.then(|| tr("Comes with Skylight").into());
-            let note = trouble.or(own).unwrap_or_else(|| fill(tr("Runs {command}"), &[("command", &shown(&p.command))]));
+            let note = trouble.unwrap_or_else(|| fill(tr("Runs {command}"), &[("command", &shown(&p.command))]));
             Listed { id, name, about, logo, on, command: Some(p.command), settings, alone: false, note, mark, act: act.clone(), offered }
         }
         Err(why) => Listed { id, name, about, logo, on: false, command: None, settings: vec![], alone: false, note: tr(why).into(), mark, act: act.clone(), offered },
@@ -1294,31 +1276,12 @@ mod tests {
         assert_eq!(host.lock().staying, 0, "it ended by itself");
     }
 
-    #[cfg(windows)]
     #[test]
-    fn control_is_there_if_its_folder_is() {
-        let folder = temp("control");
-        assert!(control_in(&folder).is_none());
-        fs::write(folder.join("plugin.json"), r#"{"name": "Skylight Control", "version": "1.2", "command": ["skylight-control.exe", "--plugin"]}"#).unwrap();
-        assert!(control_in(&folder).is_none(), "without its program");
-        fs::write(folder.join("skylight-control.exe"), "").unwrap();
-        let found = control_in(&folder).unwrap();
-        let plugin = found.plugin.unwrap();
-        assert_eq!((found.id.as_str(), found.about.version.as_str(), plugin.stays), (CONTROL, "1.2", true));
-        // Nobody can put another program in its place by naming one that is looked up.
-        assert_eq!(Path::new(prepared(&plugin).get_program()), folder.join("skylight-control.exe"));
-    }
-
-    #[test]
-    fn whoever_used_the_card_of_control_uses_the_new_one() {
-        let new: Vec<String> = ["skylight-control.exe", "--plugin"].map(String::from).to_vec();
-        let had = |words: &[&str]| Agreed::from([(CONTROL.to_string(), words.iter().map(|w| w.to_string()).collect())]);
-        assert!(inherits(&had(&["../../../../Local/SkylightControl/skylight-control.exe", "card"]), &new));
-        // Never used, switched off, or done already.
-        assert!(!inherits(&Agreed::new(), &new));
-        assert!(!inherits(&had(&["skylight-control.exe", "--plugin"]), &new));
-        // Something else that has its name.
-        assert!(!inherits(&had(&["python", "main.py"]), &new));
+    fn a_program_that_stays_is_never_looked_up_elsewhere() {
+        let folder = temp("own");
+        let p = Plugin { command: vec!["skylight-dock.exe".into()], stays: true, ..prints(&folder, "p") };
+        assert_eq!(Path::new(prepared(&p).get_program()), folder.join("skylight-dock.exe"));
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[cfg(windows)]

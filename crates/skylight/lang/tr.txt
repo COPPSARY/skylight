@@ -495,7 +495,6 @@ Round, cut straight across, or cut on two sides = Yuvarlak, düz kesik veya iki 
 Run `gh auth login` in a terminal to sign in = Oturum açmak için terminalde `gh auth login` çalıştırın
 Running = Çalışıyor
 Runs {command} = Çalıştırdığı komut: {command}
-Comes with Skylight = Skylight ile birlikte gelir
 It keeps closing. Turn it off and on to try again = Sürekli kapanıyor. Yeniden denemek için kapatıp açın
 Save = Kaydet
 Save Changes = Save Changes

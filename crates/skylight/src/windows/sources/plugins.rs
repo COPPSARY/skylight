@@ -4,9 +4,12 @@ use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command};
-use windows::core::PCWSTR;
+use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::JobObjects::*;
+use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_ANY};
+use windows::Win32::System::Threading::WaitForSingleObject;
+use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
 
 /// No window of its own flashes up.
 pub(super) fn prepare(command: &mut Command) {
@@ -17,6 +20,36 @@ pub(super) fn prepare(command: &mut Command) {
 /// Lets a program bring its window forward, which only the one the user is in can allow.
 pub(super) fn may_come_forward(pid: u32) {
     let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid) };
+}
+
+/// On some laptops Skylight Control has a helper with administrator rights. It goes too,
+/// for which Windows asks, unless the app Skylight Control is there and needs it.
+pub(super) fn farewell(folder: &Path) {
+    const HELPER: &str = "skylight-control-helper.exe";
+    let key = w!("SYSTEM\\CurrentControlSet\\Services\\SkylightControlHelper");
+    let there = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key, w!("ImagePath"), RRF_RT_ANY, None, None, None) }.is_ok();
+    let app = std::env::var_os("LOCALAPPDATA").is_some_and(|l| Path::new(&l).join("SkylightControl\\skylight-control.exe").exists());
+    if !there || app {
+        return;
+    }
+    // The folder is gone before the user has answered.
+    let own = std::env::temp_dir().join(format!("skylight-{}", std::process::id()));
+    let copy = own.join(HELPER);
+    if std::fs::create_dir_all(&own).and_then(|()| std::fs::copy(folder.join(HELPER), &copy)).is_err() {
+        return;
+    }
+    std::thread::spawn(move || unsafe {
+        let file = HSTRING::from(copy.as_os_str());
+        let mut ask = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+            lpVerb: w!("runas"), lpFile: PCWSTR(file.as_ptr()), lpParameters: w!("--remove"), ..Default::default()
+        };
+        if ShellExecuteExW(&mut ask).is_ok() && !ask.hProcess.is_invalid() {
+            WaitForSingleObject(ask.hProcess, 30_000);
+            let _ = CloseHandle(ask.hProcess);
+        }
+        let _ = std::fs::remove_dir_all(own);
+    });
 }
 
 /// Writes a file that only this user of this PC can read.
