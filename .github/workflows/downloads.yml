@@ -118,11 +118,16 @@ jobs:
           wait-for-completion-timeout-in-seconds: 7200
       - name: All of them are signed
         if: env.POLICY
+        timeout-minutes: 10
         run: |
           Copy-Item target\signed-setup\SkylightSetup.exe target -Force
           Expand-Archive target\skylight.zip target\unpacked
-          $files = @(Get-Item target\SkylightSetup.exe, target\skylight-dock.exe) + @(Get-ChildItem target\unpacked -Filter *.exe)
-          if ($files.Count -ne 5) { throw "There are $($files.Count) files to look at, not 5." }
+          # What the setup installs has to be signed too, and it has to work after all this.
+          $setup = Start-Process target\SkylightSetup.exe '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS=""' -Wait -PassThru
+          if ($setup.ExitCode) { throw "The signed setup stopped with $($setup.ExitCode)." }
+          $files = @(Get-Item target\SkylightSetup.exe, target\skylight-dock.exe) + @(Get-ChildItem target\unpacked -Filter *.exe) +
+              @(Get-Item "$env:LOCALAPPDATA\Skylight\*" -Include skylight.exe, skylight-hook.exe, sky.exe)
+          if ($files.Count -ne 8) { throw "There are $($files.Count) files to look at, not 8." }
           foreach ($f in $files) {
               $signature = Get-AuthenticodeSignature $f.FullName
               "$($f.Name): $($signature.Status), $($signature.SignerCertificate.Subject)"
