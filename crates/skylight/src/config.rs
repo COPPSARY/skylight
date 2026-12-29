@@ -310,15 +310,10 @@ impl Default for Config {
         Self { theme: Theme::default(), active_custom: None, cover_colours: false, cover_tint: false, cover_tint_strength: crate::theme::COVER_TINT_DEFAULT, notch: false, notch_split: false, split_long: false, settings_black: 100, fullscreen: false,
             // A Mac keeps the island below the camera or the menu bar, where an
             // app window is nearly always under it.
-<<<<<<< HEAD
             hide: if cfg!(target_os = "macos") { Hide::Off } else { Hide::Apps }, edge: true, alerts: true, motion: Motion::Windows, stretchy: true, single: true, power: true, devices: true,
             // A Mac shows Caps Lock where the user types, and the rest well enough.
             locks: !cfg!(target_os = "macos"), mics: true, layouts: !cfg!(target_os = "macos"), levels: !cfg!(target_os = "macos"), low: 20, memory: Memory::Open, pet: None, pet_names: vec![], visits: true, visit_minutes: 45, visit_done: false, visit_notice: false,
-            hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, replies: true, steps: true, step_files: true, private: false, updates: true, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, plugged: true, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, todo_card: false, calendar_card: true, todo_beside: true, clip_card: false, clip_save: false, shelf: true, shelf_copies: false, shelf_icons: true, launcher_card: true, launcher_pins: vec![], plugin_news: true, plugin_auto: false, bar_icon: String::new(), bar_ai: true, bar_date: false, bar_clock: false, bar_battery: false, bar_tasks: false, shortcuts: true,
-=======
-            hide: if cfg!(target_os = "macos") { Hide::Off } else { Hide::Apps }, edge: true, alerts: true, motion: Motion::Windows, stretchy: true, single: true, power: true, devices: true, low: 20, memory: Memory::Open, pet: None, pet_names: vec![], visits: true, visit_minutes: 45, visit_done: false, visit_notice: false,
             hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, replies: true, steps: true, step_files: true, private: false, updates: true, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, plugged: true, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, todo_card: false, calendar_card: true, todo_beside: true, clip_card: false, clip_save: false, shelf: true, shelf_copies: false, shelf_icons: true, shelf_phone: false, phone_folder: String::new(), launcher_card: true, launcher_pins: vec![], plugin_news: true, plugin_auto: false, bar_icon: String::new(), bar_ai: true, bar_date: false, bar_clock: false, bar_battery: false, bar_tasks: false, shortcuts: true,
->>>>>>> origin/main
             keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P", "Ctrl+Alt+H", "Ctrl+Alt+K"].map(Into::into), lang: Lang::default(), font: None, favourite: None, notify: vec![], looks: vec![], discord_app: String::new(),
             github: false, github_checks: true, github_review_requests: true, github_reviews: true, github_merges: true }
     }
