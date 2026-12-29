@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The artifact configuration "programs" of the project "skylight" at SignPath.
+  SignPath does not read this file: paste it there again after a change.
+
+  The programs, signed before they are packed, so that the installed ones are signed too.
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file-set product-name="Skylight" product-version="${version}">
+      <include path="skylight.exe" />
+      <include path="skylight-hook.exe" />
+      <include path="sky.exe" />
+      <include path="skylight-dock.exe" />
+      <for-each>
+        <authenticode-sign />
+      </for-each>
+    </pe-file-set>
+  </zip-file>
+</artifact-configuration>
