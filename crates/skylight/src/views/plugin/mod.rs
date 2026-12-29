@@ -320,8 +320,9 @@ impl Plugins {
             layer.visual.SetOffset(ui.v3((left(w), 0.0)))?;
             main.content.Children()?.InsertAtTop(&layer.visual)?;
         }
-        let all = card.visual.Children()?;
-        let bead = Bead::new(ui, &card.visual.cast()?)?;
+        let container = card.visual.cast::<ContainerVisual>()?;
+        let all = container.Children()?;
+        let bead = Bead::new(ui, &container)?;
         bead.based(left(W));
         let head = layer((W, HEADING))?;
         head.visual.SetOffset(ui.v3((0.0, HEAD)))?;
@@ -648,7 +649,7 @@ impl Plugins {
         if self.ring_at == at {
             return Ok(());
         }
-        let all = self.card.visual.Children()?;
+        let all = self.card.visual.cast::<ContainerVisual>()?.Children()?;
         if self.ring_at.is_some() {
             all.Remove(&self.ring.visual)?;
         }
