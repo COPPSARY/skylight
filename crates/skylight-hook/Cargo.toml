@@ -9,3 +9,6 @@ description = "What AI tools call to reach the island, and the sky command for b
 
 [dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }
+
+[build-dependencies]
+embed-resource = "3"
