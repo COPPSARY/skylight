@@ -241,6 +241,7 @@ Frosted = Παγωμένο
 General = Γενικά
 General Information = Γενικές πληροφορίες
 Get it = Λήψη
+Getting Python, which it needs = Λήψη της Python, που χρειάζεται
 Getting Skylight {} = Λήψη του Skylight {}
 Getting {}. The island opens again by itself = Λήψη του {}. Το νησί ανοίγει μόνο του ξανά
 GitHub did not answer. Try again later = Το GitHub δεν απάντησε. Δοκιμάστε αργότερα

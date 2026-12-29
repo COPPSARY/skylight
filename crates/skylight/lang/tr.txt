@@ -242,6 +242,7 @@ Frosted = Buzlu
 General = Genel
 General Information = General Information
 Get it = Edin
+Getting Python, which it needs = Gereken Python alınıyor
 Getting Skylight {} = Skylight {} indiriliyor
 Getting {}. The island opens again by itself = {} indiriliyor. Ada kendiliğinden yeniden açılır
 GitHub did not answer. Try again later = GitHub yanıt vermedi. Daha sonra yeniden deneyin

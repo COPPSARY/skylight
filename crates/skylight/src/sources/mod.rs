@@ -33,6 +33,16 @@ pub mod launcher;
 pub mod pins;
 pub mod plugins;
 pub mod power;
+/// Python for plugins, where the system may come without it.
+#[cfg(windows)]
+#[path = "../windows/sources/python.rs"]
+pub mod python;
+#[cfg(not(windows))]
+pub mod python {
+    pub fn is(_: &str) -> bool { false }
+    pub fn own(_: &str) -> Option<std::path::PathBuf> { None }
+    pub fn bring() -> std::io::Result<()> { Err(std::io::ErrorKind::Unsupported.into()) }
+}
 pub mod reel;
 pub mod run;
 pub mod parcel;

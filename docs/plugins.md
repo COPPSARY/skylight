@@ -24,7 +24,7 @@ Skylight runs the program now and then, reads the card it prints, and draws it i
 
 1. In the settings, under **Plugins**, click **Browse plugins**.
 2. Click **Install** beside one. That turns it on as well. The line below its name says what it runs and what it needs,
-   such as [Python](https://www.python.org). **Get it** opens the website of an app that adds itself.
+   such as [Python](https://www.python.org), which Skylight gets by itself on Windows if it is missing. **Get it** opens the website of an app that adds itself.
 3. The island opens on its card.
 
 All plugins share one page. Swipe sideways on the open island to find it, click **Plugins** in the quick settings, or press
@@ -349,7 +349,8 @@ The settings say below its name why a plugin failed. To see more, run its comman
 
 | It says | What to do |
 |---|---|
-| Could not start | The program is not installed, or not found. Try its command in a new terminal |
-| Failed with code … | The program ended with an error. Code 9009 on Windows means Python is not installed |
+| Could not start | The program is not installed, or not found. Restart Skylight after installing it |
+| Getting Python, which it needs | Windows comes without Python. Skylight gets the small one from [python.org](https://www.python.org) once, for plugins only, and keeps it in its own folder |
+| Failed with code … | The program ended with an error |
 | What it printed is not a card | It has to print one JSON object and nothing else |
 | Its command is too long to show here | Put the command in a script, and run that |

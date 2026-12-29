@@ -242,6 +242,7 @@ Frosted = உறைபனி
 General = பொது
 General Information = பொதுத் தகவல்
 Get it = பெறு
+Getting Python, which it needs = இதற்குத் தேவையான Python பெறப்படுகிறது
 Getting Skylight {} = Skylight {} பெறப்படுகிறது
 Getting {}. The island opens again by itself = {} பெறப்படுகிறது. ஐலேண்ட் தானாக மீண்டும் திறக்கும்
 GitHub did not answer. Try again later = GitHub பதிலளிக்கவில்லை. பின்னர் முயற்சிக்கவும்

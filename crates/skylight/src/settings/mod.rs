@@ -1083,10 +1083,12 @@ impl Settings {
             }
         }
         self.at = Some(aim.at);
+        // An open list lies over the rows below it, and closes with this.
+        let covered = self.unfolded.is_some();
         let pick = if meant && self.aimed(aim.at) == (aim.area, aim.what.clone()) { self.act(aim.at) } else { None };
         // The words beside a switch do nothing.
         let down = self.down_to(aim.at.1);
-        let words = aim.what.is_none() && self.placed().any(|(_, item, r)| r.contains(&down) && matches!(item, Item::Row(_)) && switch_area(item, &r).is_some());
+        let words = aim.what.is_none() && self.placed().any(|(_, item, r)| r.contains(&down) && idle(item, &r, covered));
         let pick = pick.filter(|_| !words || aim.at.0 < SIDE);
         self.at = Some(here);
         if pick.is_none() && aim.turns.is_some() {
@@ -1596,9 +1598,24 @@ impl Settings {
 
 }
 
+/// Whether a press on this row, beside its switch, does nothing.
+fn idle(item: &Item, r: &Range<f32>, covered: bool) -> bool {
+    !covered && matches!(item, Item::Row(_)) && switch_area(item, r).is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_option_that_lies_over_a_switch_counts() {
+        let row = Item::Row(Row::new("Clock", End::Switch(true), Pick::Quiet));
+        let place = 100.0..100.0 + row.height();
+        // Its words do nothing, but the list that is open over them does.
+        assert!(idle(&row, &place, false));
+        assert!(!idle(&row, &place, true));
+        assert!(!idle(&Item::Row(Row::new("More", End::More, Pick::Quiet)), &place, false));
+    }
 
     #[test]
     fn the_sidebar_ends_at_the_windows_edge() {

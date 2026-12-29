@@ -93,8 +93,9 @@ pub enum Slide {
     Rest,
     /// The glass of the settings window.
     Black,
-    /// A setting of the plugin on show, by its place in the list.
-    Plugin(u8),
+    /// A setting of the plugin on show, by the `mark` of its id. Its place in the
+    /// list changes when the plugin is updated while its page is open.
+    Plugin(u32),
 }
 
 /// Settings with a few values.
@@ -117,7 +118,7 @@ pub enum Which {
     Shape(u8),
     Tone(u8),
     /// As with `Slide`.
-    Plugin(u8),
+    Plugin(u32),
 }
 
 /// What the name being typed is for.

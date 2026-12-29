@@ -203,6 +203,7 @@ until you turn it on. [What to know before you do](docs/plugins.md#is-it-safe)
 **Browsing plugins.** When you open "Browse plugins", Skylight gets the public list, the logos, and what you install
 from GitHub. While something from the list is installed and on, it gets the list once a day to look for new versions. Turn that off
 in the settings. As with any download, GitHub sees your internet address. Nothing else is sent.
+On a Windows PC without Python, a plugin that needs it makes Skylight download the small one from python.org once.
 
 **Lyrics.** Synced lyrics send the song title, artist and length to an online lyrics
 service. Turn them off in the settings, or in the Windows setup. Titles from a web

@@ -5,7 +5,7 @@
 
 use super::ai::visible;
 use super::clips::What as Copied;
-use super::{link, picture, post, store, Event};
+use super::{link, picture, post, python, store, Event};
 use crate::config::Config;
 use crate::i18n::{fill, tr};
 use crate::views::menu::Pick;
@@ -234,9 +234,20 @@ enum Trouble {
     Junk,
     /// One that should stay on ended, again and again.
     Ended,
+    /// The PC has no Python, and whether it is on its way.
+    Python(bool),
 }
 
 impl Trouble {
+    fn start(program: &str, e: &io::Error) -> Self {
+        if e.kind() == io::ErrorKind::NotFound && python::is(program) { Self::Python(false) } else { Self::Start(e.to_string()) }
+    }
+
+    /// Windows has a stand-in for Python that only leads to its shop, and ends with this code.
+    fn ended(program: &str, code: Option<i32>) -> Self {
+        if code == Some(9009) && python::is(program) { Self::Python(false) } else { Self::Code(code) }
+    }
+
     fn say(&self) -> String {
         match self {
             Self::Start(e) => fill(tr("Could not start: {e}"), &[("e", e)]),
@@ -246,6 +257,8 @@ impl Trouble {
             Self::Code(None) => tr("Failed").into(),
             Self::Junk => tr("What it printed is not a card").into(),
             Self::Ended => tr("It keeps closing. Turn it off and on to try again").into(),
+            Self::Python(true) => tr("Getting Python, which it needs").into(),
+            Self::Python(false) => fill(tr("{} was not installed. Download it yourself"), &[("", &"Python")]),
         }
     }
 }
@@ -535,7 +548,7 @@ fn prepared(plugin: &Plugin) -> Command {
     // A bare name is looked up as usual, and a path starts at the plugin. One
     // that comes with the island is never looked for elsewhere.
     let here = plugin.stays || program.components().count() > 1;
-    let mut command = Command::new(if here { plugin.folder.join(program) } else { program.into() });
+    let mut command = Command::new(if here { plugin.folder.join(program) } else { python::own(&plugin.command[0]).unwrap_or(program.into()) });
     command.args(&plugin.command[1..]).current_dir(&plugin.folder);
     command.env("SKYLIGHT_PLUGIN_ID", &plugin.id).env("SKYLIGHT_PLUGIN_DIR", &plugin.folder);
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -568,7 +581,7 @@ fn output(plugin: &Plugin, action: Option<&Click>, stop: &Stop, limit: Duration)
         command.env("SKYLIGHT_SETTINGS", Value::Object(knobs::values(&plugin.id, &plugin.settings)).to_string());
     }
     let start = Instant::now();
-    let mut child = stop.start(&mut command, Group::of).map_err(|e| Trouble::Start(e.to_string()))?;
+    let mut child = stop.start(&mut command, Group::of).map_err(|e| Trouble::start(&plugin.command[0], &e))?;
     if let Some(mut stdin) = child.stdin.take() {
         let input = json!({
             "id": plugin.id,
@@ -622,7 +635,7 @@ fn output(plugin: &Plugin, action: Option<&Click>, stop: &Stop, limit: Duration)
         return Err(Trouble::Much);
     }
     if !status.success() {
-        return Err(Trouble::Code(status.code()));
+        return Err(Trouble::ended(&plugin.command[0], status.code()));
     }
     let text = std::mem::take(&mut *text.lock().unwrap_or_else(|e| e.into_inner()));
     Ok(text)
@@ -820,7 +833,13 @@ impl Host {
                 job.doing |= action.is_some();
                 // Its own thread, so a slow one holds up no other.
                 thread::spawn(move || {
-                    let came = run(&plugin, action.as_ref(), &stop, me.limit);
+                    let mut came = run(&plugin, action.as_ref(), &stop, me.limit);
+                    if matches!(came, Err(Trouble::Python(_))) {
+                        me.waits(stamp);
+                        if python::bring().is_ok() {
+                            came = run(&plugin, action.as_ref(), &stop, me.limit);
+                        }
+                    }
                     me.ran(stamp, came);
                 });
             }
@@ -831,6 +850,16 @@ impl Host {
             };
         }
         jobs.awake = false;
+    }
+
+    /// It has to wait for Python, and says so.
+    fn waits(&self, stamp: u64) {
+        let mut jobs = self.lock();
+        let Some(job) = jobs.all.iter_mut().find(|j| j.stamp == stamp) else { return };
+        let trouble = Trouble::Python(true);
+        let what = What::Failed(trouble.say(), true);
+        job.trouble = Some(trouble);
+        (self.tell)(News { id: job.plugin.id.clone(), stamp, what, answers: false });
     }
 
     fn ran(&self, stamp: u64, came: Result<Option<Card>, Trouble>) {
@@ -1645,6 +1674,18 @@ mod tests {
         assert_eq!(said.matches("begin").count(), 1, "{said}");
         assert_eq!(said.lines().count(), 2, "{said}");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_missing_python_is_named() {
+        let gone = io::Error::from(io::ErrorKind::NotFound);
+        if cfg!(windows) {
+            assert_eq!(Trouble::ended("python", Some(9009)), Trouble::Python(false));
+            assert_eq!(Trouble::start("python3", &gone), Trouble::Python(false));
+        }
+        assert_eq!(Trouble::ended("node", Some(9009)), Trouble::Code(Some(9009)));
+        assert!(matches!(Trouble::start("node", &gone), Trouble::Start(_)));
+        assert_eq!(Trouble::ended("python", Some(1)), Trouble::Code(Some(1)));
     }
 
     #[test]
