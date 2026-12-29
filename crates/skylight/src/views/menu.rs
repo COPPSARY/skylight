@@ -238,6 +238,10 @@ pub enum Pick {
     Tool(usize),
     /// Ask here before each command of the third tool.
     Commands,
+    /// Ask here before each command of Cursor.
+    CursorCommands,
+    /// Ask here before each command of Grok.
+    GrokCommands,
     Replies,
     /// What the AI tools are doing, and in which file.
     Steps,

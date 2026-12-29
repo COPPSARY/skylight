@@ -2,6 +2,7 @@
 
 use super::Version;
 use crate::autostart;
+use std::ffi::OsString;
 use std::fs;
 use std::io::{Error, Read, Result};
 use std::path::{Path, PathBuf};
@@ -17,8 +18,32 @@ pub fn installed() -> bool {
     true
 }
 
+/// The user's local application folder. Never a relative path: an empty
+/// `LOCALAPPDATA` would otherwise put the setup in the current folder.
+fn local_dir() -> PathBuf {
+    local_dir_from(std::env::var_os("LOCALAPPDATA"), std::env::var_os("USERPROFILE"))
+}
+
+/// Same folder, from the values a process was given. Tests pass those values
+/// in, so they do not change the environment other tests are reading.
+fn local_dir_from(local_app_data: Option<OsString>, user_profile: Option<OsString>) -> PathBuf {
+    if let Some(dir) = local_app_data.filter(|v| !v.is_empty()) {
+        let path = PathBuf::from(dir);
+        if path.is_absolute() {
+            return path;
+        }
+    }
+    if let Some(profile) = user_profile.filter(|v| !v.is_empty()) {
+        let path = PathBuf::from(profile).join("AppData").join("Local");
+        if path.is_absolute() {
+            return path;
+        }
+    }
+    std::env::temp_dir()
+}
+
 fn home() -> PathBuf {
-    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Skylight")
+    local_dir().join("Skylight")
 }
 
 fn same(a: &Path, b: &Path) -> bool {
@@ -26,8 +51,10 @@ fn same(a: &Path, b: &Path) -> bool {
     plain(a) == plain(b)
 }
 
+/// Beside the install folder, not inside it, and not in the temporary folder
+/// that other programs can write to.
 pub fn folder() -> PathBuf {
-    std::env::temp_dir().join("skylight-update")
+    local_dir().join("Skylight-update")
 }
 
 pub fn sum(file: &Path) -> Result<String> {
@@ -98,5 +125,38 @@ mod tests {
         let at = Path::new(r"C:\Users\a\AppData\Local\Skylight");
         assert!(in_path(r"C:\x;c:\users\a\appdata\local\skylight\;D:\y", at));
         assert!(!in_path(r"C:\x;C:\Users\a\AppData\Local\Skylight2", at) && !in_path("", at));
+    }
+
+    #[test]
+    fn the_setup_is_kept_out_of_the_install_and_temporary_folders() {
+        let folder = folder();
+        assert!(folder.is_absolute());
+        assert!(folder.ends_with("Skylight-update"));
+        assert!(!folder.starts_with(home()));
+        if std::env::var_os("LOCALAPPDATA").is_some_and(|v| !v.is_empty()) {
+            assert!(!folder.starts_with(std::env::temp_dir()));
+        }
+    }
+
+    #[test]
+    fn the_update_folder_stays_absolute_without_local_app_data() {
+        let local = OsString::from(r"C:\Users\a\AppData\Local");
+        let profile = OsString::from(r"C:\Users\a");
+        let beside = PathBuf::from(r"C:\Users\a\AppData\Local");
+        let temp = std::env::temp_dir();
+        assert_eq!(local_dir_from(Some(local), Some(profile.clone())), beside);
+        for local in [None, Some(OsString::new()), Some(OsString::from("AppData\\Local"))] {
+            let dir = local_dir_from(local, Some(profile.clone()));
+            assert_eq!(dir, beside);
+            assert!(dir.is_absolute(), "{dir:?}");
+        }
+        for profile in [None, Some(OsString::new()), Some(OsString::from("Users\\a"))] {
+            for local in [None, Some(OsString::new()), Some(OsString::from("relative"))] {
+                let dir = local_dir_from(local, profile.clone());
+                assert_eq!(dir, temp);
+                assert!(dir.is_absolute(), "{dir:?}");
+                assert!(dir.join("Skylight-update").ends_with("Skylight-update"));
+            }
+        }
     }
 }

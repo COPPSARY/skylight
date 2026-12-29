@@ -19,9 +19,11 @@ const NAME: usize = 255;
 /// The kind of a tool call, and the file it is about. None for calls that would
 /// tell the user nothing.
 pub fn step(tool: &str, input: &Value) -> Option<(&'static str, Option<String>)> {
-    let file = || ["file_path", "notebook_path", "TargetFile", "AbsolutePath"].iter().find_map(|k| name(input[*k].as_str()?));
+    let file = || ["file_path", "notebook_path", "TargetFile", "AbsolutePath", "path", "filePath", "target_file", "targetFile"]
+        .iter()
+        .find_map(|k| name(input[*k].as_str()?));
     Some(match tool {
-        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => (EDIT, file()),
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "Delete" => (EDIT, file()),
         "write_to_file" | "replace_file_content" | "multi_replace_file_content" => (EDIT, file()),
         "Read" | "view_file" => (READ, file()),
         "Bash" | "PowerShell" | "Shell" | "run_command" => {
@@ -52,6 +54,20 @@ pub fn plugged(tool: &str) -> &str {
         // These two are asked about, but are no tools.
         "external_directory" => "Outside folder",
         "doom_loop" => "Repeated call",
+        other => other,
+    }
+}
+
+/// The names of Grok in the words of the first tool. Others stay.
+pub fn grok(tool: &str) -> &str {
+    match tool {
+        "run_terminal_command" | "Bash" => "Shell",
+        "read_file" | "Read" => "Read",
+        "search_replace" | "Edit" | "Write" | "MultiEdit" => "Edit",
+        "grep" | "Grep" => "Grep",
+        "list_dir" | "Glob" | "ListDir" => "Glob",
+        "web_search" | "WebSearch" => "WebSearch",
+        "spawn_subagent" | "Task" => "Task",
         other => other,
     }
 }
@@ -137,7 +153,11 @@ mod test {
         assert_eq!(is("WebFetch", json!({ "url": "https://secret" })), Some((PAGE, None)));
         // Without a path it is still an edit, and what is not known says nothing.
         assert_eq!(is("Edit", json!({})), Some((EDIT, None)));
+        assert_eq!(is("Delete", json!({ "path": "/secret/gone.rs" })), Some((EDIT, Some("gone.rs".into()))));
+        assert_eq!(is("Read", json!({ "target_file": "/secret/main.go" })), Some((READ, Some("main.go".into()))));
         assert_eq!(is("mcp__mail__send", json!({ "to": "secret" })), None);
+        assert_eq!(grok("run_terminal_command"), "Shell");
+        assert_eq!(is(grok("search_replace"), json!({ "filePath": "/secret/a.rs" })), Some((EDIT, Some("a.rs".into()))));
     }
 
     #[test]
