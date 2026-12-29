@@ -4,6 +4,15 @@
 #                                 Nobody sees it until someone publishes it.
 #   Push to `build-downloads`,    only builds them, to try. They are at the
 #   or "Run workflow"             bottom of the run's page.
+#
+# SignPath signs the Windows files, once these are set in the repository. Until then
+# they are left unsigned. docs/signing.md tells how to set it up.
+#
+#   SIGNPATH_ORGANIZATION_ID  variable: the ID of the organization at SignPath
+#   SIGNPATH_API_TOKEN        secret: the token of its CI user
+#   SIGNPATH_RELEASE_POLICY   variable: release-signing, once SignPath has put the real
+#                             certificate there. Without it, tags are left unsigned, and
+#                             only the other builds are signed, with the test certificate.
 name: Downloads
 
 on:
@@ -24,26 +33,121 @@ jobs:
   version:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: The tag is the version in Cargo.toml
-        if: github.ref_type == 'tag'
+      - id: version
+        name: The tag is the version in Cargo.toml
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::The tag is $GITHUB_REF_NAME but Cargo.toml says $version"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          [ "$GITHUB_REF_TYPE" != tag ] || [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::The tag is $GITHUB_REF_NAME but Cargo.toml says $version"; exit 1; }
 
   windows:
     needs: version
     runs-on: windows-2025
-    timeout-minutes: 45
+    # Most of it is for the two times that someone has to approve the signing.
+    timeout-minutes: 300
+    env:
+      # The policy at SignPath that signs this build. Empty when nothing does.
+      POLICY: ${{ vars.SIGNPATH_ORGANIZATION_ID && (github.ref_type == 'tag' && vars.SIGNPATH_RELEASE_POLICY || github.ref_type != 'tag' && 'test-signing') || '' }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - if: '!env.POLICY'
+        run: echo "::notice::SignPath is not set up for this build, so the Windows files are not signed."
+        shell: bash
       - run: cargo fetch --locked
-      - run: packaging\windows\package.ps1
+      - run: packaging\windows\package.ps1 -Programs
+        shell: powershell
+        timeout-minutes: 45
+
+      # The programs first, so that the setup and the zip have signed ones in them.
+      - id: programs
+        if: env.POLICY
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-programs
+          path: target/programs/*.exe
+          if-no-files-found: error
+      - name: Sign the programs
+        if: env.POLICY
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: skylight
+          signing-policy-slug: ${{ env.POLICY }}
+          artifact-configuration-slug: programs
+          github-artifact-id: ${{ steps.programs.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(needs.version.outputs.version) }}
+          output-artifact-directory: target/signed
+          # Someone has to approve it at SignPath first.
+          wait-for-completion-timeout-in-seconds: 7200
+      - name: Pack them
+        run: packaging\windows\package.ps1 -From $(if ($env:POLICY) { 'target\signed' } else { 'target\programs' })
+        shell: powershell
+        timeout-minutes: 15
+
+      - id: setup
+        if: env.POLICY
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-setup
+          path: target/SkylightSetup.exe
+          if-no-files-found: error
+      - name: Sign the setup
+        if: env.POLICY
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: skylight
+          signing-policy-slug: ${{ env.POLICY }}
+          artifact-configuration-slug: setup
+          github-artifact-id: ${{ steps.setup.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(needs.version.outputs.version) }}
+          output-artifact-directory: target/signed-setup
+          # Someone has to approve it at SignPath first.
+          wait-for-completion-timeout-in-seconds: 7200
+      - if: env.POLICY
+        run: Copy-Item target\signed-setup\SkylightSetup.exe target -Force
+        shell: powershell
+      - name: The setup installs
+        timeout-minutes: 10
+        run: |
+          # An update from the app leaves the settings alone, and only /LYRICS=no turns lyrics off.
+          $settings = "$env:APPDATA\Skylight\settings.txt"
+          $line = @()
+          foreach ($more in '', '/LYRICS=no', '') {
+              $setup = Start-Process target\SkylightSetup.exe "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS=`"`" $more" -Wait -PassThru
+              if ($setup.ExitCode) { throw "The setup stopped with $($setup.ExitCode)." }
+              $line += if (Test-Path $settings) { (Get-Content $settings | Where-Object { $_ }) -join '; ' } else { 'none' }
+          }
+          "Settings after each: $($line -join ' | ')"
+          if (($line -join '|') -cne 'none|lyrics = no|lyrics = no') { throw 'The setup changed the settings when it should not, or did not when it should.' }
+        shell: powershell
+      - name: All of them are signed
+        if: env.POLICY
+        run: |
+          Expand-Archive target\skylight.zip target\unpacked
+          # What the setup installed has to be signed too.
+          $files = @(Get-Item target\SkylightSetup.exe, target\skylight-dock.exe) + @(Get-ChildItem target\unpacked -Filter *.exe) +
+              @(Get-Item "$env:LOCALAPPDATA\Skylight\*" -Include skylight.exe, skylight-hook.exe, sky.exe)
+          if ($files.Count -ne 8) { throw "There are $($files.Count) files to look at, not 8." }
+          foreach ($f in $files) {
+              $signature = Get-AuthenticodeSignature $f.FullName
+              "$($f.Name): $($signature.Status), $($signature.SignerCertificate.Subject)"
+              if (-not $signature.SignerCertificate -or $signature.Status -eq 'HashMismatch') { throw "$($f.Name) is not signed." }
+              # Windows does not trust the certificate for testing.
+              if ($env:GITHUB_REF_TYPE -eq 'tag' -and $signature.Status -ne 'Valid') { throw "Windows does not trust $($f.Name)." }
+          }
         shell: powershell
       - uses: actions/upload-artifact@v7
         with:
@@ -101,6 +205,8 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: files
+          # Not the ones that were sent to be signed.
+          pattern: "{windows,skylight-*}"
           merge-multiple: true
       - name: All files are there
         run: |
