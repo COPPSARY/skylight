@@ -32,6 +32,7 @@ Update it with `winget upgrade COPPSARY.Skylight`, or from the island.
 
 1. Download [SkylightSetup.exe](https://github.com/COPPSARY/skylight/releases/latest/download/SkylightSetup.exe) and open it.
 2. Windows may warn you, because the programs are not signed. Choose **More info**, then **Run anyway**.
+   Signing them [is being set up](../README.md#code-signing-policy).
 3. Choose whether it opens when you sign in, and whether to add the `sky` command to terminals.
 
 ### With scripts

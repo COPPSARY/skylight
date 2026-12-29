@@ -64,7 +64,8 @@ For a release, GitHub does all three:
 
 1. Set the new `version` in `Cargo.toml`, and merge that.
 2. Push a tag with the same number, such as `v1.2.3`. The [Downloads](../.github/workflows/downloads.yml)
-   workflow builds the files and puts them in a draft release, with their checksums.
+   workflow builds the files and puts them in a draft release, with their checksums. Once
+   [signing](signing.md) is set up, someone has to approve the Windows files twice.
 3. Write what is new, try the files, and publish the draft.
 4. If the dock changed, offer the new one: in [skylight-plugins](https://github.com/COPPSARY/skylight-plugins), run
    `python release.py skylight-dock v<version>` and open a pull request.

@@ -218,6 +218,18 @@ and sign in once with `gh auth login`; Skylight reuses that existing session and
 reads, prints or stores a GitHub token. Results stay in memory, and clicking an alert opens the pull
 request, review, or check run in your browser.
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
+[SignPath Foundation](https://signpath.org). This is for the Windows downloads, and still being set up: until it is
+done, they are not signed.
+
+- Committers and reviewers: [members of COPPSARY](https://github.com/orgs/COPPSARY/people)
+- Approvers: [owners of COPPSARY](https://github.com/orgs/COPPSARY/people?query=role%3Aowner)
+- Privacy policy: [what Skylight sends, and how to turn it off](#privacy)
+
+[How the downloads are signed](docs/signing.md)
+
 ## Build
 
 You need [Rust](https://rustup.rs), and:
