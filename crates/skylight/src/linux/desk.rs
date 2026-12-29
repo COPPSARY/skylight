@@ -60,6 +60,7 @@ fn kwin() -> bool {
 
 /// Follows the windows from now on.
 pub fn start() {
+    crate::caelestia::watch();
     if hyprland::session() {
         return hyprland::watch(keep);
     }
