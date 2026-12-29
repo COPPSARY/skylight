@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.8.11"
+version = "0.8.12"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/COPPSARY/skylight"
@@ -33,6 +33,10 @@ opt-level = 3
 
 # The devices on the island turn in 3D for two seconds, on all systems.
 [profile.release.package.skylight-model]
+opt-level = 3
+
+# Blurs and bends what is behind the glass, up to 60 times a second.
+[profile.release.package.skylight-lens]
 opt-level = 3
 
 [profile.release.package.skylight-compose]

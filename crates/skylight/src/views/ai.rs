@@ -503,7 +503,7 @@ impl Ai {
             cheered: false,
             widths: [0.0; TOOLS],
             col: Column::card(),
-            keys: [Bead::button(ui, &on)?, Bead::button(ui, &on)?],
+            keys: [Bead::button(ui, &on, false)?, Bead::button(ui, &on, false)?],
             held: None,
         };
         let put = main.content.Children()?;

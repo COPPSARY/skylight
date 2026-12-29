@@ -16,6 +16,9 @@ unicode-segmentation = "1"
 skylight-hook = { path = "../skylight-hook" }
 # Plays an animated background.
 gif = { version = "0.14", default-features = false, features = ["std"] }
+# Reads what the browser of a phone asks for, and draws the code it scans.
+httparse = "1"
+qrcodegen = "1.8"
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.101"
@@ -56,6 +59,9 @@ features = [
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
     "Win32_Devices_Bluetooth",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_NetworkManagement_WindowsFirewall",
     "Win32_Networking_WinHttp",
     "Win32_Networking_WinSock",
     "Win32_Security",
@@ -94,6 +100,8 @@ features = [
 ]
 
 [target.'cfg(windows)'.dependencies]
+# The other systems blur what is behind glass by themselves.
+skylight-lens = { path = "../skylight-lens" }
 windows-core = "0.101"
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -101,6 +109,7 @@ windows-core = "0.101"
 skylight-mac = { path = "../skylight-mac" }
 block2 = "0.6"
 objc2 = "0.6"
+libc = "0.2"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSGeometry", "objc2-core-foundation"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

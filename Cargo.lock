@@ -1081,6 +1081,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ea015e6c901a4b227b5ac92585b059d1720fe90df351638af4557da4823a5aca"
 
 [[package]]
+name = "qrcodegen"
+version = "1.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4339fc7a1021c9c1621d87f5e3505f2805c8c105420ba2f2a4df86814590c142"
+
+[[package]]
 name = "quick-error"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1365,23 +1371,26 @@ checksum = "54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e"
 
 [[package]]
 name = "skylight"
-version = "0.8.11"
+version = "0.8.12"
 dependencies = [
  "block2",
  "embed-resource",
  "fontdb",
  "gif",
+ "httparse",
  "image",
  "libc",
  "notify",
  "objc2",
  "objc2-foundation",
+ "qrcodegen",
  "resvg",
  "rustybuzz",
  "serde_json",
  "sha2",
  "skylight-compose",
  "skylight-hook",
+ "skylight-lens",
  "skylight-mac",
  "skylight-model",
  "tiny-skia",
@@ -1399,21 +1408,25 @@ dependencies = [
 
 [[package]]
 name = "skylight-compose"
-version = "0.8.11"
+version = "0.8.12"
 dependencies = [
  "tiny-skia",
 ]
 
 [[package]]
 name = "skylight-hook"
-version = "0.8.11"
+version = "0.8.12"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
+name = "skylight-lens"
+version = "0.8.12"
+
+[[package]]
 name = "skylight-mac"
-version = "0.8.11"
+version = "0.8.12"
 dependencies = [
  "block2",
  "objc2",
@@ -1422,7 +1435,7 @@ dependencies = [
 
 [[package]]
 name = "skylight-model"
-version = "0.8.11"
+version = "0.8.12"
 
 [[package]]
 name = "slab"

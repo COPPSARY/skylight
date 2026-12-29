@@ -116,7 +116,7 @@ impl Voice {
             pill: ui.layer((COMPACT, PILL), |_| Ok(()))?,
             card,
             loud: Slider::new(ui, LOUD)?,
-            keys: [Bead::button(ui, &on)?, Bead::button(ui, &on)?],
+            keys: [Bead::button(ui, &on, false)?, Bead::button(ui, &on, false)?],
             from: left(W),
             sound: None,
             grab: false,

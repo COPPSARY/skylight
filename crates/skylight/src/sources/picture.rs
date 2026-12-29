@@ -114,6 +114,16 @@ pub fn choose_custom_image(store_dir: PathBuf) {
     });
 }
 
+/// Lets the user choose where the files of a phone go, and posts it.
+pub fn choose_folder() {
+    std::thread::spawn(move || {
+        os::ready(true);
+        if let Ok(folder) = os::ask_folder() {
+            post(Event::PhoneFolder(folder));
+        }
+    });
+}
+
 /// Lets the user choose a shared theme, and reads it in the background.
 pub fn choose_custom_theme(store_dir: PathBuf) {
     std::thread::spawn(move || {
