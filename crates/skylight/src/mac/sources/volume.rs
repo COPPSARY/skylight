@@ -12,10 +12,10 @@ pub struct Output {
 }
 
 /// The volume of all channels together.
-const VOLUME: Address = address(b"vmvc", OUTPUT);
-const MUTE: Address = address(b"mute", OUTPUT);
+pub(super) const VOLUME: Address = address(b"vmvc", OUTPUT);
+pub(super) const MUTE: Address = address(b"mute", OUTPUT);
 /// Devices with no volume of their own answer to each channel.
-const LEFT: Address = Address { element: 1, ..address(b"volm", OUTPUT) };
+pub(super) const LEFT: Address = Address { element: 1, ..address(b"volm", OUTPUT) };
 const RIGHT: Address = Address { element: 2, ..address(b"volm", OUTPUT) };
 const WATCHED: [Address; 2] = [VOLUME, MUTE];
 

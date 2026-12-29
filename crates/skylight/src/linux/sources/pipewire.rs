@@ -46,7 +46,7 @@ fn number(v: &Value) -> Option<u32> {
     v.as_u64().or_else(|| v.as_str()?.parse().ok()).map(|n| n as u32)
 }
 
-fn read(all: &Value) -> Graph {
+pub fn read(all: &Value) -> Graph {
     let all = all.as_array().map(Vec::as_slice).unwrap_or_default();
     let kind = |o: &Value, what: &str| o["type"].as_str().is_some_and(|t| t.ends_with(what));
     let pid = |p: &Value| number(&p["application.process.id"]).or_else(|| number(&p["pipewire.sec.pid"]));
