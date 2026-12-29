@@ -1,8 +1,9 @@
 //! Something tall in a low place. It is made of bands, and only those that can be
 //! seen are drawn, with a few more above and below. So a long list costs little.
 
-use crate::motion::{Layer, Ui, CALM};
+use crate::motion::{Layer, Ui};
 use crate::render::Canvas;
+use crate::scroll::Scroll;
 use std::collections::HashMap;
 use std::ops::Range;
 use windows::core::Result;
@@ -18,7 +19,7 @@ pub struct Bands {
     /// Where each band begins, and how high it is.
     all: Vec<(f32, f32)>,
     there: HashMap<usize, (Layer, ContainerVisual)>,
-    pub scrolled: f32,
+    pub scroll: Scroll,
 }
 
 /// The bands of which some is between two heights.
@@ -26,6 +27,11 @@ fn between(all: &[(f32, f32)], from: f32, to: f32) -> Range<usize> {
     let first = all.iter().position(|b| b.0 + b.1 > from).unwrap_or(all.len());
     let last = all.iter().rposition(|b| b.0 < to).map_or(0, |l| l + 1);
     first..last.max(first)
+}
+
+/// What comes by on the way from one place to another, with a little more at both ends.
+fn way(now: f32, to: f32, high: f32) -> (f32, f32) {
+    (now.min(to) - high * 0.6, now.max(to) + high * 1.6)
 }
 
 impl Bands {
@@ -36,7 +42,7 @@ impl Bands {
         root.SetSize(ui.v2((at.2, at.3)))?;
         root.SetClip(&ui.c.CreateInsetClip()?)?;
         root.Children()?.InsertAtTop(&inner)?;
-        Ok(Self { root, inner, at, all: vec![], there: HashMap::new(), scrolled: 0.0 })
+        Ok(Self { root, inner, at, all: vec![], there: HashMap::new(), scroll: Scroll::default() })
     }
 
     /// What is in it now. All of it is drawn anew.
@@ -47,7 +53,7 @@ impl Bands {
             (y - h, h)
         }).collect();
         self.forget()?;
-        self.scroll(ui, self.scrolled).map(|_| ())
+        self.go(ui, self.scroll.to(), false).map(|_| ())
     }
 
     pub fn forget(&mut self) -> Result<()> {
@@ -60,31 +66,29 @@ impl Bands {
     }
 
     /// Goes there, as far as there is something. True if that is another place.
-    pub fn scroll(&mut self, ui: &Ui, to: f32) -> Result<bool> {
-        let to = to.clamp(0.0, (self.tall() - self.at.3).max(0.0));
-        let moved = std::mem::replace(&mut self.scrolled, to) != to;
-        if moved {
-            ui.spring(&self.inner, "Offset.Y", -ui.px(to).round(), CALM)?;
-        }
-        Ok(moved)
+    pub fn go(&mut self, ui: &Ui, to: f32, finger: bool) -> Result<bool> {
+        let most = self.tall() - self.at.3;
+        self.scroll.go(ui, &self.inner, to, most, finger)
     }
 
     /// Where to scroll to, so that a place in it can be seen.
     pub fn reach(&self, (_, y, _, h): Area) -> f32 {
         const AIR: f32 = 8.0;
-        self.scrolled.max(y + h + AIR - self.at.3).min((y - AIR).max(0.0))
+        self.scroll.to().max(y + h + AIR - self.at.3).min((y - AIR).max(0.0))
     }
 
-    /// The part of a place in it that is seen, in DIPs from the corner of the pane.
-    pub fn seen(&self, (x, y, w, h): Area) -> Area {
-        let top = self.at.1 + y - self.scrolled;
+    /// The part of a place in it that is seen while it is scrolled to `at`, in DIPs from
+    /// the corner of the pane.
+    pub fn seen(&self, (x, y, w, h): Area, at: f32) -> Area {
+        let top = self.at.1 + y - at;
         let (from, to) = (top.max(self.at.1), (top + h).min(self.at.1 + self.at.3));
         // Nobody can point at one that is out of sight.
         if to <= from { (0.0, -9000.0, 0.0, 0.0) } else { (self.at.0 + x, from, w, to - from) }
     }
 
     pub fn near(&self) -> Range<usize> {
-        between(&self.all, self.scrolled - self.at.3 * 0.6, self.scrolled + self.at.3 * 1.6)
+        let (from, to) = way(self.scroll.now(), self.scroll.to(), self.at.3);
+        between(&self.all, from, to)
     }
 
     /// Draws those that came near, and lets go of those that are far now.
@@ -149,5 +153,21 @@ mod tests {
         assert_eq!(between(&all, -500.0, 10.0), 0..1);
         assert_eq!(between(&all, 4400.0, 9000.0), 48..50);
         assert!(between(&[], 0.0, 500.0).is_empty());
+    }
+
+    /// However fast it goes, nothing on the way is missing.
+    #[test]
+    fn all_that_comes_by_is_drawn() {
+        let all: Vec<(f32, f32)> = (0..50).map(|i| (i as f32 * 90.0, 90.0)).collect();
+        for (now, to) in [(0.0, 3000.0), (3000.0, 0.0), (900.0, 900.0)] {
+            let (a, b) = way(now, to, 400.0);
+            let drawn = between(&all, a, b);
+            let mut at = now.min(to);
+            while at <= now.max(to) {
+                let seen = between(&all, at, at + 400.0);
+                assert!(drawn.start <= seen.start && drawn.end >= seen.end, "{now} {to} {at}");
+                at += 50.0;
+            }
+        }
     }
 }

@@ -38,6 +38,8 @@ pub enum Ask {
     Set(Map<String, Value>),
     /// What it shows on the island. Not for the dock, which is a window of its own.
     Card(Value),
+    /// It did what was clicked on that card, or why it did not.
+    Done(Option<String>),
     /// Its page in the settings.
     Settings,
     /// The user does not want it any more.
@@ -58,6 +60,7 @@ impl Ask {
             "alert" => Self::Alert(alert::parse(&v["alert"])?),
             "set" => Self::Set(v["is"].as_object()?.clone()),
             "card" if v["card"].is_object() => Self::Card(v["card"].clone()),
+            "done" => Self::Done(v["trouble"].as_str().map(|t| super::plugins::plain(t, 160)).filter(|t| !t.is_empty())),
             "settings" => Self::Settings,
             "off" => Self::Off,
             _ => return None,
@@ -101,11 +104,15 @@ impl Line {
         self.changed.notify_all();
     }
 
-    /// A button was used that belongs to the dock.
-    pub fn click(&self, action: &str) {
+    /// A button was used that belongs to the dock, or something on a card was set to this.
+    pub fn click(&self, action: &str, to: Option<&Value>) {
         let mut state = self.lock();
-        if state.once.len() < WAITING {
-            state.once.push_back(json!({ "do": action }));
+        let line = to.map_or_else(|| json!({ "do": action }), |to| json!({ "do": action, "value": to }));
+        // A slider that moves may say more than is read. Only its newest value counts.
+        if let Some(last) = state.once.back_mut().filter(|last| to.is_some() && last["do"] == action) {
+            *last = line;
+        } else if state.once.len() < WAITING {
+            state.once.push_back(line);
             self.changed.notify_all();
         }
     }
@@ -229,7 +236,7 @@ mod tests {
             line.tell("timer", json!(n));
         }
         line.tell("theme", json!("glass"));
-        line.click("undo");
+        line.click("undo", None);
         let (send, get) = channel();
         let writer = std::thread::spawn({
             let line = line.clone();
@@ -249,7 +256,7 @@ mod tests {
     fn a_dock_that_does_not_read_holds_up_nothing() {
         let line = Line::default();
         for n in 0..1000 {
-            line.click("undo");
+            line.click("undo", None);
             line.tell("timer", json!(n));
         }
         let state = line.lock();

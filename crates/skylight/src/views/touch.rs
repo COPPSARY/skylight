@@ -458,10 +458,9 @@ impl Thumb {
             ui.spring_v3(&self.root, "Offset", ui.v3((x, y)))?;
             return ui.spring_v2(&self.outline, "Size", ui.v2((w, h)));
         }
-        self.root.StopAnimation(&"Offset".into())?;
-        self.outline.StopAnimation(&"Size".into())?;
-        self.root.SetOffset(ui.v3((x, y)))?;
-        self.outline.SetSize(ui.v2((w, h)))
+        // Not only set, as it may still be on its way elsewhere.
+        ui.put(&self.root, ui.v3((x, y)))?;
+        ui.put_size(&self.outline, ui.v2((w, h)))
     }
 
     /// A finger takes it at this place, across or down.

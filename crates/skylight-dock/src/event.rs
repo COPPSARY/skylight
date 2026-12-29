@@ -28,6 +28,8 @@ pub enum Event {
     Voices(Vec<crate::voices::Voice>),
     /// A shortcut of Windows that the dock answers.
     Shortcut(crate::keys::Shortcut),
+    /// A shortcut that may switch the keyboard was pressed.
+    Typing,
     /// A dock on another screen changed what is kept, or ended.
     Pins,
     Other,

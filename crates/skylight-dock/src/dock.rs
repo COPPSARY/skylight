@@ -101,12 +101,19 @@ pub enum Timer {
     Shine,
     /// Memory that drawing took goes back, once a panel is open or gone.
     Light,
+    /// Something scrolls, or just stopped.
+    Scrolled,
+    /// Whether the keyboard is another one after a shortcut.
+    Listen,
 }
+
+/// When the keyboard is looked at after a shortcut, each after the one before.
+const LISTENS: [u32; 5] = [50, 60, 90, 200, 400];
 
 impl Timer {
     pub fn from(id: usize) -> Option<Self> {
         use Timer::*;
-        [Look, Clock, Rest, Hover, Bounce, Leaving, Badges, Panel, Away, Begin, Hold, Tongue, Quick, Folded, Ring, Swell, Rested, Still, Watch, Slid, Long, Awake, Shine, Light].into_iter().find(|t| *t as usize == id)
+        [Look, Clock, Rest, Hover, Bounce, Leaving, Badges, Panel, Away, Begin, Hold, Tongue, Quick, Folded, Ring, Swell, Rested, Still, Watch, Slid, Long, Awake, Shine, Light, Scrolled, Listen].into_iter().find(|t| *t as usize == id)
     }
 }
 
@@ -223,6 +230,10 @@ pub struct Dock {
     part: Option<Part>,
     /// What is typed in now.
     tongue: tongue::Keyboard,
+    /// What the window in front was typed in when it was last looked at.
+    typed_in: tongue::Keyboard,
+    /// How often it is still looked at after a shortcut.
+    listens: usize,
     press: Option<Press>,
     panel: Option<Panel>,
     quick: quick::Quick,
@@ -291,7 +302,7 @@ impl Dock {
             layout: Layout::new(&[], config.size, Room { scale, most: 1.0, wide: 1000.0, taken: 0.0, air: 0.0, shift: 0.0 }), config, slots: vec![], leaving: vec![], apps: vec![],
             desk: Desk::default(), buttons: vec![], names: HashMap::new(), asked: HashSet::new(), numbers: HashMap::new(),
             helper: Helper::default(), status: status::read(), full: false, front: None, starting: HashMap::new(),
-            badges_read: None, voices: vec![], jobs: vec![], waiting: HashSet::new(), behind, shot: None, look, skin: None, focus: None, inside: None, over: None, part: None, tongue: tongue::now(), press: None,
+            badges_read: None, voices: vec![], jobs: vec![], waiting: HashSet::new(), behind, shot: None, look, skin: None, focus: None, inside: None, over: None, part: None, tongue: tongue::now(), typed_in: tongue::now(), listens: 0, press: None,
             panel: None, quick: Default::default(), shelf: Default::default(), asking: Default::default(), away: 0, haul: false, keeps: false, folders: false, undo: None, size: Default::default(), gone: vec![], ready: false, covered: false, aside: false,
             screen: stage::screen(), base: 0,
         };
@@ -744,6 +755,7 @@ impl Dock {
             }
             Event::Status => self.tell_status(),
             Event::Shortcut(s) => self.shortcut(s),
+            Event::Typing => self.hearken(),
             Event::Told(about, is) => match about.as_str() {
                 "settings" => self.reload(&is),
                 "theme" => {
@@ -956,6 +968,12 @@ impl Dock {
         if v["quick"].is_object() {
             return self.told_quick(&v);
         }
+        if v["modes"].is_object() {
+            return self.told_mode(&v["modes"]);
+        }
+        if let Some(name) = v["joined"].as_str() {
+            return self.told_joined(name, v["ok"].as_bool() == Some(true), v["key"].as_bool() == Some(true));
+        }
         if v["nets"].is_array() {
             return self.told_nets(&v);
         }
@@ -1067,6 +1085,31 @@ impl Dock {
         self.tell_status()
     }
 
+    /// Looks whether the window in front is typed in something else than before. One that
+    /// still says the same says nothing, as it can be late.
+    fn listen(&mut self) -> Result<()> {
+        let now = tongue::now();
+        if now == 0 || std::mem::replace(&mut self.typed_in, now) == now {
+            return Ok(());
+        }
+        self.spoken(now)
+    }
+
+    /// After a shortcut that may switch the keyboard, for which Windows takes a moment.
+    fn hearken(&mut self) -> Result<()> {
+        self.listens = LISTENS.len();
+        self.start(Timer::Listen, LISTENS[0]);
+        Ok(())
+    }
+
+    fn listen_again(&mut self) -> Result<()> {
+        self.listens = self.listens.saturating_sub(1);
+        if self.listens > 0 {
+            self.start(Timer::Listen, LISTENS[LISTENS.len() - self.listens]);
+        }
+        self.listen()
+    }
+
     fn speak_in(&mut self, to: tongue::Keyboard) -> Result<()> {
         let front = self.front.unwrap_or_else(desk::front);
         if tongue::switch(front, to).is_err() {
@@ -1112,6 +1155,8 @@ impl Dock {
         if self.config.replace && !self.aside && self.ready && !bar::hidden() {
             bar::hide(self.config.screens);
         }
+        // Someone may have clicked it in Windows.
+        self.listen()?;
         self.tell_status()
     }
 
@@ -1125,7 +1170,8 @@ impl Dock {
             Timer::Clock => self.tick(),
             Timer::Look => self.look(),
             Timer::Rest => {
-                if !self.helper.rest() {
+                // It would take the joining of a network with it.
+                if !self.joining() && !self.helper.rest() {
                     self.stop(Timer::Rest);
                     self.let_go();
                 }
@@ -1161,6 +1207,7 @@ impl Dock {
                 }
                 Ok(())
             }
+            Timer::Scrolled => self.scrolled(),
             Timer::Swell => self.swell(),
             Timer::Rested => self.rested(),
             Timer::Still => self.still(),
@@ -1189,7 +1236,11 @@ impl Dock {
                 self.opened()
             }
             Timer::Away => self.stray(),
-            Timer::Tongue => self.spoken(tongue::now()),
+            Timer::Tongue => {
+                self.typed_in = tongue::now();
+                self.spoken(self.typed_in)
+            }
+            Timer::Listen => self.listen_again(),
             Timer::Hold => {
                 if self.press.is_some() {
                     return self.may_join();
@@ -1309,7 +1360,8 @@ impl Dock {
             }
             EVENT_SYSTEM_FOREGROUND => {
                 self.note_front();
-                self.tongue = Some(tongue::now()).filter(|k| *k != 0).unwrap_or(self.tongue);
+                self.typed_in = tongue::now();
+                self.tongue = Some(self.typed_in).filter(|k| *k != 0).unwrap_or(self.tongue);
                 self.dress()?;
                 self.tell_status()?;
                 self.soon(Timer::Look, 60);
@@ -2310,6 +2362,9 @@ impl Dock {
         stage::watch_leave(p.window);
         p.over(&self.ui, Some(at))?;
         let to = match p.hit(at) { Some(Hit::Row(i) | Hit::Close(i)) => Some(i), _ => None };
+        if p.moves() > 0 {
+            return Ok(());
+        }
         // What the keys picked stays while the pointer is on nothing.
         if to.is_some() || matches!(p.kind, Kind::Shots(_)) {
             p.select(&self.ui, to)?;
@@ -2422,6 +2477,9 @@ impl Dock {
     }
 
     pub fn typed(&mut self, c: char) -> Result<()> {
+        if self.typed_key(c)? {
+            return Ok(());
+        }
         if let Some(b) = self.quick.board.as_mut().filter(|_| !c.is_control()) {
             return b.typed(&self.ui, Some(c)).map(|_| ());
         }

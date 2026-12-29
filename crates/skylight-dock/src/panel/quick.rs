@@ -10,13 +10,15 @@ mod edit;
 mod top;
 
 use crate::behind::Shot;
-use crate::capsule::{self, Part, Parts};
+use crate::capsule::{self, Part, Parts, Word};
+use crate::doing::Doing;
 use crate::glass::{deep, Glass, Look, SECOND};
 use crate::motion::{color, Layer, Rgb, Ui, CALM};
 use crate::panel::piece::{self, face, Piece, Tile};
-use crate::parts::{pixels, Area, More, Round, Slider, Thumb, SIGN};
+use crate::parts::{over, pixels, Area, More, Ring, Round, Slider, Thumb, SIGN};
 use crate::render::text::{style, Align, Style};
 use crate::render::Canvas;
+use crate::scroll::{finger, Scroll};
 use crate::stage;
 use crate::status::Status;
 use crate::stretch::Form;
@@ -53,10 +55,13 @@ pub const COVER: f32 = 58.0;
 const HEAD: f32 = 60.0;
 const ENTRY: f32 = 44.0;
 const TITLE: f32 = 30.0;
+/// How long a slider takes that the wheel or a key moves.
+const GLIDE: u64 = 160;
 const WHAT: Style = style(15.5, 640.0, Align::Left);
 const TEXT: Style = style(13.5, 500.0, Align::Left);
 const KIND: Style = style(12.0, 620.0, Align::Left);
 const NOTE: Style = style(12.0, 480.0, Align::Right);
+const JOIN: Style = style(13.0, 600.0, Align::Center);
 const SMALL: Style = style(12.5, 480.0, Align::Left);
 const BLUE: [Rgb; 2] = [(0.30, 0.76, 1.0), (0.0, 0.40, 0.75)];
 
@@ -75,6 +80,8 @@ pub enum List {
     Screens,
     Awake,
     Timer,
+    /// The power modes of Windows.
+    Power,
     /// The buttons of a plugin.
     Card(String),
 }
@@ -86,7 +93,14 @@ pub enum Do {
     Open(&'static str),
     List(List),
     Back,
+    /// A network, by its name.
     Join(String),
+    /// Asks for the password of one, shows what was typed, or joins with it.
+    Key(String),
+    KeySeen,
+    KeyUse,
+    /// One of the power modes, by its number.
+    Mode(usize),
     Speaker(String),
     Level(Slide, f32),
     /// How loud an app is, by its program.
@@ -182,6 +196,12 @@ pub struct Known {
     pub wifi: Option<bool>,
     pub name: Option<String>,
     pub blue: Option<bool>,
+    /// What they are doing right now.
+    pub wifi_does: Option<Doing>,
+    pub blue_does: Option<Doing>,
+    /// The power mode, and the one that Windows was asked for.
+    pub mode: Option<usize>,
+    pub mode_to: Option<usize>,
     /// The Bluetooth device in use.
     pub near: Option<String>,
     pub air: Option<bool>,
@@ -327,6 +347,8 @@ pub struct Line {
     pub note: String,
     pub sign: char,
     pub on: bool,
+    /// A ring turns in the place of its sign.
+    pub busy: bool,
     pub kind: LineKind,
     pub act: Do,
 }
@@ -340,14 +362,159 @@ pub enum LineKind {
     Voice(f32, String),
     /// With how bright it is, and which monitor it is.
     Shine(f32, String),
+    /// Where the password of the network above it is typed.
+    Key(Secret),
+}
+
+/// A password while it is typed.
+#[derive(Clone, Default, PartialEq)]
+pub struct Secret {
+    pub net: String,
+    pub text: String,
+    /// Whether it can be read, and not only how long it is.
+    pub seen: bool,
+    /// What was wrong with it.
+    pub note: &'static str,
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret")
+    }
+}
+
+impl Secret {
+    /// Takes a letter, if there can be such a one in it.
+    pub fn put(&mut self, c: char) {
+        self.note = match c {
+            ' '..='~' if self.text.len() < 64 => {
+                self.text.push(c);
+                ""
+            }
+            ' '..='~' => "That is too long",
+            // Such as while the keyboard is on another language.
+            _ => "Only English letters",
+        };
+    }
+
+    /// What is seen of it. The end, if there is no room for all.
+    fn shows(&self, most: usize) -> String {
+        let from = self.text.len().saturating_sub(most);
+        if self.seen { self.text[from..].into() } else { "\u{2022}".repeat(self.text.len() - from) }
+    }
+}
+
+/// The parts of a row for a password: the field, its eye and the button.
+fn field((x, y, w, h): Area) -> [Area; 3] {
+    let (from, high, join) = (x + 10.0, h - 10.0, 58.0);
+    let end = x + w - 6.0 - join;
+    [(from, y + 5.0, end - 8.0 - from, high), (end - 8.0 - 32.0, y + 5.0, 32.0, high), (end, y + 5.0, join, high)]
+}
+
+fn write_key(ui: &Ui, c: &Canvas, k: &Secret, at: Area, ink: Rgb, hue: Rgb) -> Result<()> {
+    let (full, soft) = (c.color(ink, 0.95)?, c.color(ink, SECOND)?);
+    let [on, eye, join] = field(at);
+    c.card(on, 10.0, &c.color(ink, 0.10)?);
+    let room = eye.0 - on.0 - 16.0;
+    let mut most = 64;
+    let mut text = k.shows(most);
+    let mut wide = ui.text.width(&text, TEXT)?;
+    while wide > room && most > 1 {
+        most = most.min(text.chars().count()) - 1;
+        text = k.shows(most);
+        wide = ui.text.width(&text, TEXT)?;
+    }
+    if text.is_empty() {
+        ui.text.draw(c.dc, "Password", TEXT, (on.0 + 18.0, on.1, room, on.3), &soft)?;
+    } else {
+        ui.text.draw(c.dc, &text, TEXT, (on.0 + 12.0, on.1, room + 8.0, on.3), &full)?;
+    }
+    c.card((on.0 + 12.0 + wide, on.1 + on.3 / 2.0 - 8.0, 1.5, 16.0), 0.7, &c.color(hue, 1.0)?);
+    ui.text.sign(c.dc, if k.seen { '\u{ed1a}' } else { '\u{e7b3}' }, 14.0, eye, &soft)?;
+    let ready = crate::ask::wifi::fits(&k.text);
+    c.card(join, 10.0, &if ready { c.color(hue, 1.0)? } else { c.color(ink, 0.10)? });
+    ui.text.draw(c.dc, "Join", JOIN, join, &if ready { c.color(over(hue), 1.0)? } else { soft })
 }
 
 pub fn line(text: &str, sign: char, act: Do) -> Line {
-    Line { text: text.into(), note: String::new(), sign, on: false, kind: LineKind::Entry, act }
+    Line { text: text.into(), note: String::new(), sign, on: false, busy: false, kind: LineKind::Entry, act }
 }
 
 pub fn title(text: &str) -> Line {
     Line { kind: LineKind::Title, ..line(text, ' ', Do::Nothing) }
+}
+
+/// One that says what goes on.
+pub fn works(text: &str) -> Line {
+    Line { busy: true, ..title(text) }
+}
+
+/// Draws an entry, or a title, from its own corner.
+fn write(ui: &Ui, c: &Canvas, line: &Line, (x, h): (f32, f32), ink: Rgb, hue: Rgb) -> Result<()> {
+    let (full, soft, w) = (c.color(ink, 0.95)?, c.color(ink, SECOND)?, WIDE - x * 2.0);
+    match &line.kind {
+        LineKind::Key(k) => write_key(ui, c, k, (x, 0.0, w, h), ink, hue),
+        LineKind::Title => {
+            let more = if line.busy { 24.0 } else { 0.0 };
+            ui.text.draw(c.dc, &line.text, KIND, (x + 10.0 + more, 4.0, w - 20.0 - more, h - 4.0), &soft)
+        }
+        LineKind::Voice(..) | LineKind::Shine(..) => Ok(()),
+        LineKind::Entry => {
+            if !line.busy {
+                ui.text.sign(c.dc, line.sign, 16.0, (x + 10.0, 0.0, 20.0, h), &full)?;
+            }
+            let end = if line.on { 34.0 } else { 14.0 };
+            let note = if line.note.is_empty() { 0.0 } else { ui.text.width(&line.note, NOTE)?.ceil() + 12.0 };
+            ui.text.draw(c.dc, &line.text, TEXT, (x + 42.0, 0.0, w - 42.0 - end - note, h), &full)?;
+            ui.text.draw(c.dc, &line.note, NOTE, (x + w - end - note, 0.0, note, h), &soft)?;
+            if line.on {
+                ui.text.sign(c.dc, '\u{e73e}', 13.0, (x + w - 30.0, 0.0, 20.0, h), &c.color(hue, 1.0)?)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// An entry as it is drawn. It moves as a whole when others come before it.
+struct Row {
+    layer: Layer,
+    ring: Option<Ring>,
+}
+
+impl Row {
+    fn new(ui: &Ui) -> Result<Self> {
+        Ok(Self { layer: ui.blank((WIDE, 10.0))?, ring: None })
+    }
+
+    /// `melt` is for one that is seen already and says something else now.
+    fn draw(&mut self, ui: &Ui, line: &Line, at: Area, ink: Rgb, hue: Rgb, melt: bool) -> Result<()> {
+        if matches!(line.kind, LineKind::Voice(..) | LineKind::Shine(..)) {
+            return Ok(());
+        }
+        let (size, x) = ((WIDE, at.3), at.0);
+        let draw = |c: &Canvas| write(ui, c, line, (x, at.3), ink, hue);
+        if melt { self.layer.melt(ui, size, draw)? } else { self.layer.redraw(ui, size, draw)? }
+        if let Some(old) = self.ring.take() {
+            self.layer.visual.Children()?.Remove(&old.0)?;
+        }
+        if line.busy {
+            let down = if line.kind == LineKind::Title { 2.0 } else { 0.0 };
+            let ring = Ring::new(ui, ink, (x + 20.0, at.3 / 2.0 + down))?;
+            self.layer.visual.Children()?.InsertAtTop(&ring.0)?;
+            self.ring = Some(ring);
+        }
+        Ok(())
+    }
+}
+
+/// Which entry each one was before, so that it stays the same one wherever it goes.
+fn again(old: &[Line], new: &[Line]) -> Vec<Option<usize>> {
+    let mut taken = vec![false; old.len()];
+    new.iter().map(|n| {
+        let same = |o: &Line| o.text == n.text && std::mem::discriminant(&o.kind) == std::mem::discriminant(&n.kind);
+        let found = old.iter().enumerate().position(|(i, o)| !taken[i] && same(o));
+        found.inspect(|i| taken[*i] = true)
+    }).collect()
 }
 
 /// Where the entries go below each other, and how high they are together.
@@ -381,6 +548,9 @@ enum What {
     Turn,
     Line(usize),
     Voice(usize),
+    /// Shows a password, and joins with it.
+    Eye,
+    Join,
     /// While the grid is changed: takes one off, or changes its width.
     Remove(usize),
     Size(usize),
@@ -467,13 +637,15 @@ struct Open {
     turn: Option<Round>,
     /// Everything below its upper end, which scrolls.
     inner: ContainerVisual,
-    body: Layer,
+    rows: Vec<Row>,
+    /// The colours they are drawn in, and the name above them.
+    drawn: Option<(Rgb, Rgb, String)>,
     thumb: Thumb,
     lines: Vec<Line>,
     boxes: Vec<Area>,
     voices: Vec<(usize, Slider)>,
     tall: f32,
-    scrolled: f32,
+    scroll: Scroll,
     leaving: bool,
 }
 
@@ -489,6 +661,7 @@ struct Held {
 /// The status items, which belong to it while it is open.
 struct Items {
     layer: Layer,
+    word: Word,
     parts: Parts,
     wide: f32,
     pad: f32,
@@ -513,7 +686,7 @@ pub struct Board {
     /// What scrolls in what is seen of the grid.
     view: ContainerVisual,
     inner: ContainerVisual,
-    scrolled: f32,
+    scroll: Scroll,
     /// What fades away, and where it is taken off from then.
     gone: Vec<(VisualCollection, ContainerVisual)>,
     settings: Round,
@@ -585,7 +758,7 @@ impl Board {
             let layer = ui.blank((10.0, capsule::TALL))?;
             layer.fade(ui, true, 1)?;
             main.front.Children()?.InsertAtTop(&layer.visual)?;
-            items = Some(Items { layer, parts: vec![], wide: 0.0, pad, form });
+            items = Some(Items { word: Word::new(ui, &layer)?, layer, parts: vec![], wide: 0.0, pad, form });
         }
         let home = home.map(|(r, ..)| {
             ((r.left - area.left + around) as f32, (r.top - top + around) as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32)
@@ -613,7 +786,7 @@ impl Board {
         let thumb = Thumb::new(ui, 14.0)?;
         root.Children()?.InsertAtTop(&thumb.root)?;
         let mut me = Self {
-            window, _target: target, main, song, tall, plan, all, shown, cells: vec![], view, inner, scrolled: 0.0, gone: vec![], settings, pencil,
+            window, _target: target, main, song, tall, plan, all, shown, cells: vec![], view, inner, scroll: Scroll::default(), gone: vec![], settings, pencil,
             edit: None, list: None, thumb, known, scale: s, area, home, items, dark: true, look: None, shot: None, shown_yet: false, before: None,
             held: None, lit: None,
         };
@@ -643,7 +816,7 @@ impl Board {
 
     /// Where something in the grid is on the pane now.
     fn on_grid(&self, (x, y, w, h): Area) -> Area {
-        (PAD + x, self.plan.grid + y - self.scrolled, w, h)
+        (PAD + x, self.plan.grid + y - self.scroll.now(), w, h)
     }
 
     /// Puts everything where it belongs now. The lower end stays.
@@ -702,7 +875,7 @@ impl Board {
             self.song.sheet.group.SetOffset(Vector3 { x: 0.0, y: high, z: 0.0 })?;
         }
         self.move_drawer(ui)?;
-        self.scroll_grid(ui, 0.0)
+        self.scroll_grid(ui, 0.0, false)
     }
 
     /// Only takes clicks from `top` on, in pixels of the screen. The window itself is
@@ -714,12 +887,33 @@ impl Board {
         unsafe { SetWindowRgn(self.window, Some(CreateRectRgn(0, from, w, h)), false) };
     }
 
-    fn scroll_grid(&mut self, ui: &Ui, by: f32) -> Result<()> {
-        let to = (self.scrolled + by).clamp(0.0, (self.plan.whole - self.plan.seen).max(0.0));
-        if std::mem::replace(&mut self.scrolled, to) != to {
-            ui.spring(&self.inner, "Offset.Y", -ui.px(to).round(), CALM)?;
+    fn scroll_grid(&mut self, ui: &Ui, by: f32, finger: bool) -> Result<()> {
+        self.scroll.go(ui, &self.inner, self.scroll.to() + by, self.plan.whole - self.plan.seen, finger).map(|_| ())
+    }
+
+    /// The milliseconds until nothing scrolls any more.
+    pub fn moves(&self) -> u32 {
+        [Some(&self.scroll), self.list.as_ref().map(|l| &l.scroll), self.edit.as_ref().map(|e| &e.scroll)].into_iter().flatten().map(Scroll::left).max().unwrap_or(0)
+    }
+
+    /// Lights up what comes below the pointer.
+    pub fn settle(&mut self, ui: &Ui, at: (i32, i32)) -> Result<()> {
+        if self.held.is_some() || !self.holds(at) {
+            return Ok(());
         }
-        Ok(())
+        let what = self.at(self.within(at)).map(|s| s.what);
+        self.lift(ui, what)
+    }
+
+    /// How far something still goes until it rests, down.
+    fn ahead(&self, what: What) -> f32 {
+        let scroll = match what {
+            What::Line(_) | What::Voice(_) => self.list.as_ref().map(|l| &l.scroll),
+            What::Extra(_) => self.edit.as_ref().map(|e| &e.scroll),
+            What::Cell(_) | What::Slide(_) | What::More(_) | What::Remove(_) | What::Size(_) => Some(&self.scroll),
+            _ => None,
+        };
+        scroll.map_or(0.0, |s| s.now() - s.to())
     }
 
     /// Comes up once the glass has something to show, or soon after.
@@ -876,6 +1070,7 @@ impl Board {
         let s = &self.known.status;
         let (parts, wide) = capsule::plan(ui, s, i.pad, i.form)?;
         i.layer.redraw(ui, (wide, capsule::TALL), |c| capsule::paint(ui, c, s, &parts, ink, i.form))?;
+        i.word.show(ui, s, &parts, ink)?;
         let around = (AROUND * self.scale).round();
         let right = (self.area.right - self.area.left) as f32 + around;
         let low = (self.area.bottom - upper) as f32 + around;
@@ -932,7 +1127,7 @@ impl Board {
             to.Children()?.InsertAtTop(&l.visual)?;
             Ok(l)
         };
-        let (body, head) = (layer(&inner)?, layer(&words)?);
+        let head = layer(&words)?;
         head.visual.SetOffset(ui.v3((AROUND, AROUND + self.plan.top)))?;
         let top = self.plan.top;
         let small = |sign, x| Round::new(ui, (sign, 13.0), far((x, top + 14.0, 32.0, 32.0)));
@@ -956,8 +1151,8 @@ impl Board {
             ui.spring(&at, what, v, 0.86)?;
         }
         self.list = Some(Open {
-            which, group, at, fill: (fill, brush), head, from, back, turn, inner, body, thumb, lines: vec![], boxes: vec![], voices: vec![],
-            tall: 0.0, scrolled: 0.0, leaving: false,
+            which, group, at, fill: (fill, brush), head, from, back, turn, inner, rows: vec![], drawn: None, thumb, lines: vec![], boxes: vec![], voices: vec![],
+            tall: 0.0, scroll: Scroll::default(), leaving: false,
         });
         self.draw_list(ui, 1)
     }
@@ -1002,11 +1197,46 @@ impl Board {
     }
 
     /// What is in the list now.
-    pub fn fill(&mut self, ui: &Ui, lines: Vec<Line>) -> Result<()> {
+    pub fn fill(&mut self, ui: &Ui, lines: Vec<Line>) -> Result<bool> {
+        let (ink, hue) = (self.ink(), self.hue());
         let held = self.held.as_ref().map(|h| h.what);
-        let Some(l) = self.list.as_mut().filter(|l| l.lines != lines && !matches!(held, Some(What::Voice(_)))) else { return Ok(()) };
-        l.lines = lines;
+        let Some(l) = self.list.as_mut().filter(|l| l.lines != lines && !matches!(held, Some(What::Voice(_)))) else { return Ok(false) };
+        let old = std::mem::replace(&mut l.lines, lines);
+        let was = std::mem::take(&mut l.boxes);
         (l.boxes, l.tall) = below(&l.lines);
+        let mut rows: Vec<Option<Row>> = std::mem::take(&mut l.rows).into_iter().map(Some).collect();
+        let mut fresh = 0;
+        for ((line, at), from) in l.lines.iter().zip(&l.boxes).zip(again(&old, &l.lines)) {
+            let y = ui.px(at.1).round();
+            if let Some((i, mut row)) = from.and_then(|i| Some((i, rows[i].take()?))) {
+                let (o, n) = (&old[i], line);
+                if let (LineKind::Key(a), LineKind::Key(b)) = (&o.kind, &n.kind) {
+                    // Letters are there at once, or typing would feel slow.
+                    if a != b {
+                        row.draw(ui, line, *at, ink, hue, false)?;
+                    }
+                } else if (&o.note, o.on, o.busy, o.sign) != (&n.note, n.on, n.busy, n.sign) {
+                    row.draw(ui, line, *at, ink, hue, true)?;
+                }
+                if was[i].1 != at.1 {
+                    ui.spring(&row.layer.visual, "Offset.Y", y, CALM)?;
+                }
+                l.rows.push(row);
+                continue;
+            }
+            let mut row = Row::new(ui)?;
+            row.draw(ui, line, *at, ink, hue, false)?;
+            row.layer.visual.SetOffset(Vector3 { x: 0.0, y, z: 0.0 })?;
+            l.inner.Children()?.InsertAtTop(&row.layer.visual)?;
+            // Those further down are out of sight anyway.
+            ui.enter(&row.layer.visual, y, (fresh * 24).min(240))?;
+            fresh += 1;
+            l.rows.push(row);
+        }
+        for row in rows.into_iter().flatten() {
+            row.layer.fade(ui, false, 120)?;
+            self.gone.push((l.inner.Children()?, row.layer.visual.cast()?));
+        }
         for (_, s) in l.voices.drain(..) {
             l.inner.Children()?.Remove(&s.root)?;
         }
@@ -1015,11 +1245,16 @@ impl Board {
                 let (x, y, w, h) = l.boxes[i];
                 let s = Slider::new(ui, (x + 4.0, y + 3.0, w - 8.0, h - 6.0), 13.0)?;
                 l.inner.Children()?.InsertAtTop(&s.root)?;
+                if old.is_empty() {
+                    s.root.SetOpacity(0.0)?;
+                    ui.ease(&s.root, "Opacity", 1.0, 260)?;
+                }
                 l.voices.push((i, s));
             }
         }
         self.draw_list(ui, 1)?;
-        self.scroll(ui, 0.0)
+        self.scroll(ui, 0.0, false)?;
+        Ok(true)
     }
 
     fn draw_list(&mut self, ui: &Ui, time: u64) -> Result<()> {
@@ -1032,37 +1267,27 @@ impl Board {
             List::Screens => ("Brightness", ""),
             List::Awake => ("Keep awake", ""),
             List::Timer => ("Focus timer", ""),
+            List::Power => ("Power mode", ""),
             List::Card(id) => (self.known.cards.iter().find(|c| c.id == *id).map_or("", |c| &c.name), ""),
         };
         l.back.dress(ui, ink, false)?;
+        let does = if what == "blue" { &self.known.blue_does } else { &self.known.wifi_does };
         if let Some(t) = &mut l.turn {
+            t.work(matches!(does, Some(Doing::TurnOn | Doing::TurnOff)));
             t.dress(ui, ink, self.known.on(what))?;
         }
         l.thumb.ink(ink)?;
         l.fill.1.SetColor(color(ink, 1.0))?;
         // Only its upper end, so that nothing large is drawn for a few words.
-        l.head.redraw(ui, (WIDE, HEAD), |c| ui.text.draw(c.dc, name, WHAT, (58.0, 0.0, 200.0, HEAD), &c.color(ink, 0.95)?))?;
-        let (lines, boxes) = (&l.lines, &l.boxes);
-        l.body.redraw(ui, (WIDE, l.tall.max(1.0)), |c: &Canvas| {
-            let (full, soft) = (c.color(ink, 0.95)?, c.color(ink, SECOND)?);
-            for (line, (x, y, w, h)) in lines.iter().zip(boxes) {
-                match line.kind {
-                    LineKind::Title => ui.text.draw(c.dc, &line.text, KIND, (x + 10.0, y + 4.0, w - 20.0, h - 4.0), &soft)?,
-                    LineKind::Voice(..) | LineKind::Shine(..) => {}
-                    LineKind::Entry => {
-                        ui.text.sign(c.dc, line.sign, 16.0, (x + 10.0, *y, 20.0, *h), &full)?;
-                        let end = if line.on { 34.0 } else { 14.0 };
-                        let note = if line.note.is_empty() { 0.0 } else { ui.text.width(&line.note, NOTE)?.ceil() + 12.0 };
-                        ui.text.draw(c.dc, &line.text, TEXT, (x + 42.0, *y, w - 42.0 - end - note, *h), &full)?;
-                        ui.text.draw(c.dc, &line.note, NOTE, (x + w - end - note, *y, note, *h), &soft)?;
-                        if line.on {
-                            ui.text.sign(c.dc, '\u{e73e}', 13.0, (x + w - 30.0, *y, 20.0, *h), &c.color(hue, 1.0)?)?;
-                        }
-                    }
+        let drawn = Some((ink, hue, name.to_string()));
+        if l.drawn != drawn {
+            l.head.redraw(ui, (WIDE, HEAD), |c| ui.text.draw(c.dc, name, WHAT, (58.0, 0.0, 200.0, HEAD), &c.color(ink, 0.95)?))?;
+            if l.drawn.replace((ink, hue, name.into())).is_some() {
+                for ((row, line), at) in l.rows.iter_mut().zip(&l.lines).zip(&l.boxes) {
+                    row.draw(ui, line, *at, ink, hue, false)?;
                 }
             }
-            Ok(())
-        })?;
+        }
         for (i, s) in &mut l.voices {
             match l.lines[*i].kind {
                 LineKind::Voice(level, _) => s.go(ui, ink, Self::sound_sign(level, level <= 0.0), &l.lines[*i].text, level, time)?,
@@ -1073,15 +1298,22 @@ impl Board {
         Ok(())
     }
 
+    /// Scrolls to where a password is typed, with the network above it.
+    pub fn reveal(&mut self, ui: &Ui) -> Result<()> {
+        let high = self.tall - self.plan.top - HEAD - 8.0;
+        let Some(l) = &self.list else { return Ok(()) };
+        let Some(i) = l.lines.iter().position(|l| matches!(l.kind, LineKind::Key(_))) else { return Ok(()) };
+        let ((_, y, _, h), to) = (l.boxes[i], l.scroll.to());
+        let by = (y - ENTRY - to).min(0.0) + (y + h + 6.0 - high - to).max(0.0);
+        self.lift(ui, None)?;
+        self.scroll(ui, by, false)
+    }
+
     /// Moves a list by so many DIPs.
-    pub fn scroll(&mut self, ui: &Ui, by: f32) -> Result<()> {
+    pub fn scroll(&mut self, ui: &Ui, by: f32, finger: bool) -> Result<()> {
         let high = self.tall - self.plan.top - HEAD - 8.0;
         let Some(l) = &mut self.list else { return Ok(()) };
-        let to = (l.scrolled + by).clamp(0.0, (l.tall - high).max(0.0));
-        if std::mem::replace(&mut l.scrolled, to) != to {
-            ui.spring(&l.inner, "Offset.Y", -ui.px(to).round(), CALM)?;
-        }
-        Ok(())
+        l.scroll.go(ui, &l.inner, l.scroll.to() + by, l.tall - high, finger).map(|_| ())
     }
 
     // ---- What is pointed at ----
@@ -1097,10 +1329,15 @@ impl Board {
         if let Some(l) = self.list.as_ref().filter(|l| !l.leaving) {
             all.push(own(&l.back, What::Back));
             all.extend(l.turn.iter().map(|t| own(t, What::Turn)));
+            let now = |b: &Area| (b.0, b.1 + self.plan.top + HEAD - l.scroll.now(), b.2, b.3);
+            if let Some((_, b)) = l.lines.iter().zip(&l.boxes).find(|(l, _)| matches!(l.kind, LineKind::Key(_))) {
+                let [_, eye, join] = field(now(b));
+                all.extend([spot(eye, 10.0, What::Eye), spot(join, 10.0, What::Join)]);
+            }
             all.extend(l.lines.iter().zip(&l.boxes).enumerate().filter_map(|(i, (line, b))| {
-                let at = (b.0, b.1 + self.plan.top + HEAD - l.scrolled, b.2, b.3);
+                let at = now(b);
                 match line.kind {
-                    LineKind::Title => None,
+                    LineKind::Title | LineKind::Key(_) => None,
                     LineKind::Voice(..) | LineKind::Shine(..) => Some(spot(at, 13.0, What::Voice(i))),
                     LineKind::Entry => Some(spot(at, 13.0, What::Line(i))),
                 }
@@ -1130,7 +1367,7 @@ impl Board {
     /// Whether something is scrolled out of sight at this height.
     fn hidden(&self, what: What, y: f32) -> bool {
         match what {
-            What::Line(_) | What::Voice(_) => !(self.plan.top + HEAD..self.tall - 8.0).contains(&y),
+            What::Line(_) | What::Voice(_) | What::Eye | What::Join => !(self.plan.top + HEAD..self.tall - 8.0).contains(&y),
             What::Cell(_) | What::Slide(_) | What::More(_) | What::Remove(_) | What::Size(_) =>
                 !(self.plan.grid - 4.0..self.plan.grid + self.plan.seen + 4.0).contains(&y),
             What::Extra(_) => self.unseen(y),
@@ -1188,7 +1425,7 @@ impl Board {
         if let Some((r, part, _)) = to.and_then(|w| self.button(w)) {
             r.hover_part(ui, Some(part))?;
         }
-        let wide = self.spots().into_iter().find(|s| Some(s.what) == to && matches!(s.what, What::Song | What::Now(_) | What::Part(_) | What::Remove(_) | What::Size(_)));
+        let wide = self.spots().into_iter().find(|s| Some(s.what) == to && matches!(s.what, What::Song | What::Now(_) | What::Part(_) | What::Remove(_) | What::Size(_) | What::Eye | What::Join));
         self.mark(ui, wide)?;
         let line = match to { Some(What::Line(i)) => Some(i), _ => None };
         self.list.as_mut().map_or(Ok(()), |l| {
@@ -1246,7 +1483,7 @@ impl Board {
             What::Voice(i) => self.voice(i).map_or(0.0, |s| s.value(x)),
             _ => return Ok(None),
         };
-        self.set(ui, what, level)
+        self.set(ui, what, level, 45)
     }
 
     fn voice(&mut self, i: usize) -> Option<&mut Slider> {
@@ -1258,7 +1495,7 @@ impl Board {
         if self.cells[i].piece == Piece::Screen { Slide::Screen } else { Slide::Sound }
     }
 
-    fn set(&mut self, ui: &Ui, what: What, level: f32) -> Result<Option<Do>> {
+    fn set(&mut self, ui: &Ui, what: What, level: f32, time: u64) -> Result<Option<Do>> {
         let (ink, hue) = (self.ink(), self.hue());
         let level = level.clamp(0.0, 1.0);
         match what {
@@ -1273,7 +1510,7 @@ impl Board {
                     },
                 }
                 if let Some(t) = self.cells[i].track() {
-                    t.go(ui, ink, hue, sign, level, false, 45)?;
+                    t.go(ui, ink, hue, sign, level, false, time)?;
                 }
                 Ok(Some(Do::Level(which, level)))
             }
@@ -1292,7 +1529,7 @@ impl Board {
                     _ => return Ok(None),
                 };
                 if let Some(s) = self.voice(i) {
-                    s.go(ui, ink, sign, &name, level, 45)?;
+                    s.go(ui, ink, sign, &name, level, time)?;
                 }
                 Ok(Some(does))
             }
@@ -1375,6 +1612,8 @@ impl Board {
             What::Back => Do::Back,
             What::Turn => Do::Turn(if self.open_list() == Some(List::Blue) { "blue" } else { "wifi" }),
             What::Line(i) => self.list.as_ref()?.lines.get(i)?.act.clone(),
+            What::Eye => Do::KeySeen,
+            What::Join => Do::KeyUse,
             _ => return None,
         })
     }
@@ -1395,7 +1634,7 @@ impl Board {
             Piece::Captions => Do::Captions,
             Piece::Access => Do::Open("ms-settings:easeofaccess"),
             Piece::Project => Do::Project,
-            Piece::Battery => Do::Open("ms-settings:powersleep"),
+            Piece::Battery => Do::List(List::Power),
             Piece::Saver => Do::Open("ms-settings:batterysaver"),
             Piece::Awake => Do::Awake(if k.awake.is_some() { None } else { Some(None) }),
             Piece::Load => Do::Open("taskmgr.exe"),
@@ -1419,27 +1658,33 @@ impl Board {
     pub fn wheel(&mut self, ui: &Ui, at: (i32, i32), by: f32) -> Result<Option<Do>> {
         let to = self.within(at);
         match self.at(to).map(|s| s.what) {
-            Some(what @ What::Slide(_)) => return self.nudge(ui, what, by * 0.02),
+            Some(what @ What::Slide(_)) => return self.nudge(ui, what, by * 0.02, GLIDE),
             // The same as it does in the capsule.
             Some(What::Part(Part::Quick)) => return Ok(Some(Do::Louder(by))),
-            _ if self.on_drawer(to.1) => self.scroll_drawer(ui, -by * 70.0)?,
-            _ if self.open_list().is_some() => self.scroll(ui, -by * 66.0)?,
-            _ => self.scroll_grid(ui, -by * 66.0)?,
+            _ if self.on_drawer(to.1) => self.scroll_drawer(ui, -by * 70.0, finger(by))?,
+            _ if self.open_list().is_some() => {
+                // Their light is not a part of the list, and would stay behind.
+                if matches!(self.lit, Some(What::Eye | What::Join)) {
+                    self.lift(ui, None)?;
+                }
+                return self.scroll(ui, -by * 66.0, finger(by)).map(|_| None);
+            }
+            _ => self.scroll_grid(ui, -by * 66.0, finger(by))?,
         }
-        if self.held.is_none() {
-            let what = self.at(to).map(|s| s.what);
-            self.lift(ui, what)?;
+        // What marks a piece does not move with it.
+        if self.held.is_none() && self.moves() > 0 {
+            self.lift(ui, None)?;
         }
         Ok(None)
     }
 
-    fn nudge(&mut self, ui: &Ui, what: What, by: f32) -> Result<Option<Do>> {
+    fn nudge(&mut self, ui: &Ui, what: What, by: f32, time: u64) -> Result<Option<Do>> {
         let now = match what {
             What::Slide(i) => self.cells[i].track().map(|t| t.level),
             What::Voice(i) => self.voice(i).map(|s| s.level),
             _ => None,
         };
-        now.map_or(Ok(None), |n| self.set(ui, what, n + by))
+        now.map_or(Ok(None), |n| self.set(ui, what, n + by, time))
     }
 
     // ---- The keyboard ----
@@ -1447,7 +1692,7 @@ impl Board {
     /// Goes to what is next in a direction. A slider takes left and right itself.
     pub fn step(&mut self, ui: &Ui, (dx, dy): (f32, f32)) -> Result<Option<Do>> {
         if let Some(what @ (What::Slide(_) | What::Voice(_))) = self.lit.filter(|_| dx != 0.0) {
-            return self.nudge(ui, what, dx * 0.05);
+            return self.nudge(ui, what, dx * 0.05, GLIDE);
         }
         let all = self.stops();
         // The first press goes to the first piece, or the first entry of a list.
@@ -1490,14 +1735,16 @@ impl Board {
             What::Extra(_) => (self.plan.top + 58.0, self.plan.top + 58.0 + piece::HIGH * 2.0 + piece::GAP * 2.0),
             _ => (f32::MIN, f32::MAX),
         };
-        let at = find(self).map_or((0.0, low, 0.0, 0.0), |s| s.at);
+        let mut at = find(self).map_or((0.0, low, 0.0, 0.0), |s| s.at);
+        at.1 += self.ahead(what);
         let by = (at.1 - low).min(0.0) + (at.1 + at.3 - high).max(0.0);
         match what {
-            What::Line(_) | What::Voice(_) => self.scroll(ui, by)?,
-            What::Extra(_) => self.scroll_drawer(ui, by)?,
-            _ => self.scroll_grid(ui, by)?,
+            What::Line(_) | What::Voice(_) => self.scroll(ui, by, false)?,
+            What::Extra(_) => self.scroll_drawer(ui, by, false)?,
+            _ => self.scroll_grid(ui, by, false)?,
         }
-        let spot = find(self).filter(|s| !matches!(s.what, What::Line(_)));
+        let ahead = self.ahead(what);
+        let spot = find(self).filter(|s| !matches!(s.what, What::Line(_))).map(|s| Spot { at: (s.at.0, s.at.1 + ahead, s.at.2, s.at.3), ..s });
         self.mark(ui, spot)
     }
 
@@ -1595,6 +1842,26 @@ mod tests {
         assert_eq!(wifi(&k), is("Network", "Connected", "Network", true));
         k.blue = None;
         assert!(!k.has(&Piece::Blue) && k.has(&Piece::Air));
+    }
+
+    #[test]
+    fn a_password_is_typed_and_not_told() {
+        let mut k = Secret::default();
+        "secret 1".chars().for_each(|c| k.put(c));
+        assert_eq!((k.text.as_str(), k.note, k.shows(64).as_str(), k.shows(3).as_str()), ("secret 1", "", "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}", "\u{2022}\u{2022}\u{2022}"));
+        k.put('\u{1780}');
+        assert_eq!((k.text.len(), k.note), (8, "Only English letters"));
+        k.seen = true;
+        assert_eq!(k.shows(3), "t 1");
+        assert!(!format!("{:?}", LineKind::Key(k)).contains("secret"));
+    }
+
+    #[test]
+    fn an_entry_stays_the_same_one_wherever_it_goes() {
+        let l = |text: &str, on| Line { on, ..line(text, ' ', Do::Nothing) };
+        let old = [l("Work", true), l("Home", false), l("Cafe", false), title("Cafe")];
+        let new = [l("Home", true), l("Work", false), title("Cafe"), l("New", false), l("Home", false)];
+        assert_eq!(again(&old, &new), [Some(1), Some(0), Some(3), None, None]);
     }
 
     #[test]

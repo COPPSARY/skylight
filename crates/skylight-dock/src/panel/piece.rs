@@ -2,6 +2,7 @@
 //! Nothing here draws, so all of it can be tested.
 
 use super::quick::{Known, List, PAD, WIDE};
+use crate::ask::power::NAMED as MODES;
 use crate::parts::Area;
 use crate::status::Net;
 use serde_json::{json, Value};
@@ -199,6 +200,8 @@ pub struct Face {
     pub list: Option<List>,
     /// How far something is, from 0 to 1.
     pub part: Option<f32>,
+    /// It is on its way, which its state says.
+    pub busy: bool,
 }
 
 fn time(seconds: i64) -> String {
@@ -207,6 +210,15 @@ fn time(seconds: i64) -> String {
 
 fn long(minutes: u32) -> String {
     if minutes >= 60 { format!("{} h {} min", minutes / 60, minutes % 60) } else { format!("{minutes} min") }
+}
+
+/// What the battery does, such as how long it lasts.
+pub fn lasts(k: &Known) -> String {
+    match (k.status.battery, k.left) {
+        (Some((_, true)), _) => "Plugged in".into(),
+        (_, Some(m)) if m > 0 => format!("{} left", long(m)),
+        _ => "On battery".into(),
+    }
 }
 
 /// Whether there is only a wire, and no Wi-Fi to switch.
@@ -226,6 +238,9 @@ pub fn face(k: &Known, piece: &Piece) -> Face {
         }
         Wifi => {
             let on = k.on("wifi");
+            if let Some(d) = &k.wifi_does {
+                return Face { busy: d.busy(), state: d.brief().into(), short: d.brief().into(), list: Some(List::Wifi), ..switch('\u{e701}', "", "Wi-Fi", on) };
+            }
             let name = k.name.clone().filter(|_| on);
             Face {
                 state: name.clone().unwrap_or_else(|| if on { "Not connected".into() } else { on_off(false) }),
@@ -234,6 +249,9 @@ pub fn face(k: &Known, piece: &Piece) -> Face {
         }
         Blue => {
             let on = k.on("blue");
+            if let Some(d) = &k.blue_does {
+                return Face { busy: d.busy(), state: d.brief().into(), short: d.brief().into(), list: Some(List::Blue), ..switch('\u{e702}', "", "Bluetooth", on) };
+            }
             let near = k.near.clone().filter(|_| on);
             Face {
                 state: near.clone().unwrap_or_else(|| on_off(on)), short: near.unwrap_or_else(|| "Bluetooth".into()),
@@ -255,9 +273,12 @@ pub fn face(k: &Known, piece: &Piece) -> Face {
         Access => button('\u{e776}', "Access", "Accessibility", "Settings"),
         Project => button('\u{ebc6}', "Project", "Project", "To another screen"),
         Battery => {
-            let (left, plugged) = k.status.battery.unwrap_or_default();
-            let state = if plugged { "Plugged in".into() } else { k.left.map(|m| format!("{} left", long(m))).unwrap_or_else(|| "On battery".into()) };
-            Face { sign: k.status.battery_sign().unwrap_or('\u{ebaa}'), short: format!("{left}%"), title: format!("{left}%"), state, ..Default::default() }
+            let left = k.status.battery.unwrap_or_default().0;
+            let state = if k.mode_to.is_some() { "Switching\u{2026}".into() } else {
+                // Where there are no modes it says how long it lasts.
+                k.mode.map_or_else(|| lasts(k), |m| MODES[m.min(2)].0.into())
+            };
+            Face { busy: k.mode_to.is_some(), list: Some(List::Power), sign: k.status.battery_sign().unwrap_or('\u{ebaa}'), short: format!("{left}%"), title: format!("{left}%"), state, ..Default::default() }
         }
         Saver => switch('\u{ec0a}', "Saver", "Energy saver", k.saver),
         Awake => {
@@ -388,6 +409,28 @@ mod tests {
         let names: Vec<Piece> = moved(&all, 0, 1).into_iter().map(|t| t.piece).collect();
         assert_eq!(names[..3], [Blue, Wifi, Dark]);
         assert_eq!((wider(&Dark, 70.0), wider(&Dark, 150.0), wider(&Dark, 900.0), wider(&Sound, 20.0)), (1, 2, 2, 2));
+    }
+
+    /// It says what it is doing, and turns a ring only for as long as that goes on.
+    #[test]
+    fn pieces_say_what_they_are_doing() {
+        use crate::doing::Doing;
+        let mut k = Known { asked: true, wifi: Some(true), name: Some("Work".into()), wifi_does: Some(Doing::Join("Home".into())), ..Default::default() };
+        let is = |k: &Known, p: Piece| {
+            let f = face(k, &p);
+            (f.state, f.busy)
+        };
+        assert_eq!(is(&k, Wifi), ("Connecting\u{2026}".into(), true));
+        k.wifi_does = Some(Doing::Failed("Home".into()));
+        assert_eq!(is(&k, Wifi), ("Failed".into(), false));
+        k.wifi_does = None;
+        assert_eq!(is(&k, Wifi), ("Work".into(), false));
+        (k.status.battery, k.mode, k.mode_to) = (Some((51, false)), Some(1), Some(2));
+        assert_eq!(is(&k, Battery), ("Switching\u{2026}".into(), true));
+        k.mode_to = None;
+        assert_eq!(is(&k, Battery), ("Balanced".into(), false));
+        k.mode = None;
+        assert_eq!(is(&k, Battery), ("On battery".into(), false));
     }
 
     #[test]

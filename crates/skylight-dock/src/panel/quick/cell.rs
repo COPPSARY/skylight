@@ -143,6 +143,7 @@ impl Cell {
             Body::Button(r) => {
                 let on = f.on;
                 r.sign(f.sign);
+                r.work(f.busy);
                 r.say(words(f, self.at.2));
                 r.dress(ui, ink, on)
             }

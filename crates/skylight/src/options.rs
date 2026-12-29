@@ -338,6 +338,7 @@ impl App {
             more(tr("Notifications"), Page::System),
             more(tr("Calls"), Page::Talk),
             Row::new(tr("App launcher"), End::More, Pick::Launcher),
+            Row::new(tr("Plugins"), End::More, Pick::PluginPage),
         ];
         if self.config.shelf && self.config.shelf_phone {
             rows.push(Row::new(tr("Connect a phone"), End::More, Pick::DialPhone));
@@ -775,6 +776,14 @@ impl App {
                 let fields = std::mem::take(&mut p.settings);
                 p.alone = true;
                 items.push(Item::Plugin(Box::new(p)));
+                // The dock is not on the island.
+                if on && id != plugins::DOCK {
+                    let wide = c.wide || c.notch_split && self.windows.camera().is_some();
+                    let note = if wide { tr("Its logo and a short value, beside the time") } else { tr("Needs Wide bar, under Island") };
+                    let pin = switch(tr("Show on the closed island"), c.plugin_pins.contains(&id), Pick::PluginPin(id.clone()));
+                    items.push(Item::Row(pin.note(note.into())));
+                    items.push(Item::Hint(tr("Swipe sideways on the open card to find it").into()));
+                }
                 if let Some(trouble) = &trouble {
                     items.push(Item::Head(""));
                     items.push(Item::Row(Row { label: tr("Changes were not saved").into(), note: trouble.clone(), end: End::Nothing, pick: None }));
@@ -836,9 +845,10 @@ impl App {
                 let note = if self.taken.is_empty() { String::new() } else { fill(tr("{} in use elsewhere"), &[("", &self.taken.join(", "))]) };
                 items.push(on(tr("Keyboard shortcuts"), c.shortcuts, Pick::Keys, &note));
                 items.push(Item::Head(tr("Click one, then press the keys. Backspace removes it")));
-                let labels = [tr("Open or close"), tr("Next player"), tr("Play or pause"), tr("Open the clipboard"), tr("App launcher")];
-                // The clipboard's does nothing without its card.
-                for (which, label) in labels.into_iter().enumerate().filter(|(which, _)| *which != 3 || c.clip_card) {
+                let labels = [tr("Open or close"), tr("Next player"), tr("Play or pause"), tr("Open the clipboard"), tr("App launcher"), tr("Plugins")];
+                // The clipboard's does nothing without its card, nor the plugins' without any.
+                let of_use = |which: usize| match which { 3 => c.clip_card, 5 => self.state.has(Kind::Plugin), _ => true };
+                for (which, label) in labels.into_iter().enumerate().filter(|(which, _)| of_use(*which)) {
                     items.push(Item::Key { label, value: c.keys[which].clone(), which });
                 }
             }
@@ -1109,6 +1119,8 @@ impl App {
             Pick::Page(to) => page = to,
             Pick::Window => return self.open_settings(Page::Look),
             Pick::Launcher => return self.open_launcher(),
+            Pick::PluginPage if self.state.has(Kind::Plugin) => return self.key(6),
+            Pick::PluginPage => return self.open_settings(Page::Plugins),
             Pick::DialPhone => return self.dial_phone(),
             Pick::Close => return self.close_settings(),
             Pick::Chat => return self.open_settings(Page::Talk),
@@ -1584,7 +1596,11 @@ impl App {
                 if c.notify.contains(&app) { c.notify.retain(|n| *n != app) } else { c.notify.push(app) }
                 self.notices.allow(c.notify.clone());
             }
-            Pick::Plugin(id, command) => trouble = plugins::switch(&id, command).err().map(|e| e.to_string()),
+            Pick::Plugin(id, command) => {
+                self.awaited = (!plugins::runs(&id)).then(|| id.clone());
+                trouble = plugins::switch(&id, command).err().map(|e| e.to_string());
+                self.sync_plugins()?;
+            }
             Pick::PluginSettings(id) => {
                 self.plugin_page = Some(id);
                 page = Page::Plugin;
@@ -1600,10 +1616,19 @@ impl App {
                     s.start_rename(&self.ui, Named::Plugin(id, field), now.unwrap_or_default())?;
                 }
             }
-            Pick::PluginDo(id, action) => plugins::click(&id, &action),
+            Pick::PluginDo(id, action) => plugins::click(&id, &action, None),
+            Pick::PluginPin(id) => {
+                let on = plugins::on();
+                c.plugin_pins = plugin::pinned(&c.plugin_pins, &id, |id| on.iter().any(|o| o.id == id));
+                self.pins_changed()?;
+            }
             Pick::PluginSite(address) => launch::web(&address),
             Pick::StoreAgain => store::read(false, true),
-            Pick::Install(id, command) => store::install(&id, &command),
+            Pick::Install(id, command) => {
+                // Not for a new version of one that is on.
+                self.awaited = (!plugins::runs(&id)).then(|| id.clone());
+                store::install(&id, &command);
+            }
             Pick::Uninstall(id) => {
                 trouble = store::remove(&id).err().map(|e| e.to_string());
                 self.sync_plugins()?;
@@ -1980,6 +2005,9 @@ impl App {
         }
         if self.config.notify != before.notify {
             self.notices.allow(self.config.notify.clone());
+        }
+        if self.config.plugin_pins != before.plugin_pins {
+            self.pins_changed()?;
         }
         if self.config.shortcuts != before.shortcuts || self.config.keys != before.keys || self.config.clip_card != before.clip_card {
             self.set_keys();
@@ -2358,7 +2386,25 @@ impl App {
         if !self.config.clip_card {
             wanted[3].clear();
         }
+        if !self.state.has(Kind::Plugin) {
+            wanted[5].clear();
+        }
         self.taken = if self.config.shortcuts { keys::set(self.windows.input, &wanted) } else { vec![] };
+    }
+
+    /// Puts a plugin on the bar, or takes it off.
+    pub(super) fn pin_plugin(&mut self, id: &str) -> Result<()> {
+        let on = plugins::on();
+        self.config.plugin_pins = plugin::pinned(&self.config.plugin_pins, id, |id| on.iter().any(|o| o.id == id));
+        self.save_config();
+        self.pins_changed()
+    }
+
+    pub(super) fn pins_changed(&mut self) -> Result<()> {
+        if let Some(view) = &mut self.views.plugins {
+            view.pin(&self.ui, &self.config.plugin_pins)?;
+        }
+        self.plugins_changed()
     }
 
     /// Saves what is pinned from now on, or deletes what was saved.

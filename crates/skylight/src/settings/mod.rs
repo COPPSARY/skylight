@@ -18,15 +18,15 @@ use crate::theme;
 use crate::tree;
 use crate::ui::{Canvas, Layer, Ui};
 use crate::views::call::AMBER;
+use crate::views::controls::{BLUE, GREEN, SWITCH};
 use crate::views::guide::{Guide, SIZE as ART};
-use crate::views::held::{Lens, Stage};
+use crate::views::held::Stage;
 use crate::views::menu::{End, Named, Page, Pick, Row, Slide, Which};
 use crate::views::pet::dot;
 use crate::views::parts::{self, icon, tinted};
 use crate::views::roll::{self, Glide};
 use crate::views::touch::{run1, Bead, Thumb};
 use std::borrow::Cow;
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::time::{Duration, Instant};
@@ -95,8 +95,6 @@ const TILE: (f32, f32) = ((W - 2.0 * INSET - 12.0 * 4.0) / 5.0, 92.0);
 /// The same for the pets.
 const PETS: usize = 6;
 const PET: (f32, f32) = ((W - 2.0 * INSET - 10.0 * 5.0) / 6.0, 80.0);
-const GREEN: (f32, f32, f32) = (0.19, 0.82, 0.35);
-const BLUE: (f32, f32, f32) = (0.04, 0.52, 1.0);
 const RED: (f32, f32, f32) = (1.0, 0.27, 0.23);
 /// Red-400 (#F87171) and Red-600 (#DC2626) for custom-theme deletion UI.
 const RED_400: Rgb = (0.973, 0.443, 0.443);
@@ -124,7 +122,6 @@ const GUIDE: f32 = 500.0;
 const LINK: f32 = 68.0;
 /// The logo of a plugin, and the switch beside it.
 const BADGE: f32 = 38.0;
-const SWITCH: (f32, f32) = (46.0, 26.0);
 /// A click this soon after the page turned by itself was meant for the page
 /// before. Coming back to the window turns it, often with that same click.
 const SETTLE: Duration = Duration::from_millis(350);

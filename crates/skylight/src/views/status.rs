@@ -639,7 +639,7 @@ impl Activity for StatusView {
             Status::Device(_) | Status::Example(_) => Place::Bluetooth,
             Status::App(a) => {
                 if let Some(action) = &a.action {
-                    plugins::click(&a.from, action);
+                    plugins::click(&a.from, action, None);
                 }
                 return;
             }

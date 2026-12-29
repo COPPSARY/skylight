@@ -10,7 +10,7 @@ use crate::config::Config;
 use crate::i18n::{fill, tr};
 use crate::views::menu::Pick;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -28,17 +28,24 @@ use sys::Group;
 #[path = "knobs.rs"]
 pub mod knobs;
 use knobs::{Choice, Field, Kind};
+#[path = "controls.rs"]
+pub mod controls;
+use controls::Control;
 
 /// A run that takes longer is ended.
-const LIMIT: Duration = Duration::from_secs(10);
+pub const LIMIT: Duration = Duration::from_secs(10);
 /// More output than this is not read.
 const MUCH: usize = 65536;
 /// Seconds between two runs: at least, unless told, and at most.
 const EVERY: (u64, u64, u64) = (5, 60, 86400);
 /// One that keeps failing is tried again after this long at most.
 const LATER: Duration = Duration::from_secs(600);
-/// Its last card stays through fewer failures than this in a row.
+/// It stays on the closed island through fewer failures than this in a row.
 const PATIENCE: u32 = 3;
+/// A card that is younger than this is not asked for again when it is opened.
+const YOUNG: Duration = Duration::from_secs(5);
+/// Clicks that wait for a program that still runs. More are left out.
+const WAITING: usize = 8;
 /// One that stays on, such as the dock, is well after running for this long.
 const WELL: Duration = Duration::from_secs(60);
 /// Pauses before it is started again. After more failures in a row it is not.
@@ -81,6 +88,7 @@ pub struct Card {
     pub bar: String,
     pub lines: Vec<String>,
     pub actions: Vec<Action>,
+    pub controls: Vec<Control>,
     pub tint: Option<[u8; 3]>,
     pub icon: String,
     /// That of the plugin, not of this card.
@@ -109,6 +117,7 @@ impl Default for Card {
             bar: String::new(),
             lines: Vec::new(),
             actions: Vec::new(),
+            controls: Vec::new(),
             tint: None,
             icon: String::new(),
             logo: None,
@@ -128,8 +137,10 @@ pub enum What {
     Card(Box<Card>),
     /// It has nothing to show now.
     Nothing,
-    /// It failed. What it showed may stay for a while.
-    Failed,
+    /// Why it failed, and whether that goes on. What it showed stays till then.
+    Failed(String, bool),
+    /// It did what was asked, or tells why not. Its card is as it was.
+    Done(Option<String>),
 }
 
 #[derive(Debug)]
@@ -137,6 +148,18 @@ pub struct News {
     pub id: String,
     stamp: u64,
     pub what: What,
+    /// It comes after all that was clicked on its card.
+    pub answers: bool,
+}
+
+/// One that is switched on, for the cards.
+#[derive(Clone, Debug, PartialEq)]
+pub struct On {
+    pub id: String,
+    pub name: String,
+    pub logo: Option<Logo>,
+    /// Says itself when something changed, so what it shows is never old.
+    pub stays: bool,
 }
 
 /// What a plugin says about itself. Nobody checked it.
@@ -198,6 +221,8 @@ struct Plugin {
     settings: Vec<Field>,
     /// Runs all the time and talks over a line, instead of printing a card.
     stays: bool,
+    /// Done once whenever it is switched on or Skylight starts.
+    start: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -320,6 +345,11 @@ pub(super) fn poses(name: &str) -> bool {
     letters.contains("skylight")
 }
 
+/// The id of an action.
+fn word(v: &Value) -> Option<String> {
+    v.as_str().filter(|id| !id.is_empty() && id.len() <= 200 && !id.contains('\0')).map(Into::into)
+}
+
 /// Reads the manifest of the plugin in `folder`.
 fn manifest(id: &str, folder: &Path, text: &[u8]) -> (String, Result<Plugin, &'static str>) {
     let Ok(v) = json(text) else {
@@ -338,7 +368,7 @@ fn manifest(id: &str, folder: &Path, text: &[u8]) -> (String, Result<Plugin, &'s
         return (name, Err("Its command is too long to show here"));
     }
     let every = Duration::from_secs(v["interval"].as_u64().unwrap_or(EVERY.1).clamp(EVERY.0, EVERY.2));
-    (name.clone(), Ok(Plugin { id: id.into(), name, command, folder: folder.into(), every, logo: None, settings: knobs::fields(&v), stays: false }))
+    (name.clone(), Ok(Plugin { id: id.into(), name, command, folder: folder.into(), every, logo: None, settings: knobs::fields(&v), stays: false, start: word(&v["start"]) }))
 }
 
 /// What the manifest tells about the plugin. Whatever is wrong with it is left out.
@@ -484,6 +514,7 @@ fn card(name: &str, text: &str) -> Option<Card> {
             let label = a["label"].as_str().map(|l| plain(l, 24)).filter(|l| !l.is_empty());
             Some(Action { id: id.into(), label: label.unwrap_or(plain(id, 24)), url: web(&a["url"]) })
         }).take(ACTIONS).collect(),
+        controls: controls::read(&v),
         tint: v["color"].as_str().and_then(crate::theme::unhex),
         icon: get("icon", 20),
         logo: None,
@@ -550,12 +581,23 @@ fn prepared(plugin: &Plugin) -> Command {
     command
 }
 
+/// Something on a card that was used, and what it was set to.
+#[derive(Clone, Debug, PartialEq)]
+struct Click {
+    id: String,
+    to: Option<Value>,
+}
+
 /// Runs the program of a plugin and returns what it printed.
-fn output(plugin: &Plugin, action: Option<&str>, stop: &Stop, limit: Duration) -> Result<Vec<u8>, Trouble> {
+fn output(plugin: &Plugin, action: Option<&Click>, stop: &Stop, limit: Duration) -> Result<Vec<u8>, Trouble> {
     let mut command = prepared(plugin);
     match action {
-        Some(action) => command.env("SKYLIGHT_ACTION", action),
+        Some(click) => command.env("SKYLIGHT_ACTION", &click.id),
         None => command.env_remove("SKYLIGHT_ACTION"),
+    };
+    match action.and_then(|click| click.to.as_ref()) {
+        Some(to) => command.env("SKYLIGHT_VALUE", controls::said(to)),
+        None => command.env_remove("SKYLIGHT_VALUE"),
     };
     // Not in its arguments, which every program could see.
     if plugin.settings.is_empty() {
@@ -570,7 +612,8 @@ fn output(plugin: &Plugin, action: Option<&str>, stop: &Stop, limit: Duration) -
             "id": plugin.id,
             "name": plugin.name,
             "dir": plugin.folder.to_string_lossy(),
-            "action": action.unwrap_or(""),
+            "action": action.map_or("", |click| &click.id),
+            "value": action.and_then(|click| click.to.clone()),
         });
         use std::io::Write;
         let _ = stdin.write_all(input.to_string().as_bytes());
@@ -624,7 +667,7 @@ fn output(plugin: &Plugin, action: Option<&str>, stop: &Stop, limit: Duration) -
 }
 
 /// None when a button did its work and had nothing to say.
-fn run(plugin: &Plugin, action: Option<&str>, stop: &Stop, limit: Duration) -> Result<Option<Card>, Trouble> {
+fn run(plugin: &Plugin, action: Option<&Click>, stop: &Stop, limit: Duration) -> Result<Option<Card>, Trouble> {
     let text = output(plugin, action, stop, limit)?;
     let text = String::from_utf8_lossy(&text);
     let text = text.trim_start_matches('\u{feff}').trim();
@@ -684,8 +727,12 @@ struct Job {
     /// The same for one that stays on, and since when it runs.
     line: Option<Arc<link::Line>>,
     since: Instant,
-    /// A button that was clicked.
-    action: Option<String>,
+    /// What was clicked and is not passed on yet.
+    todo: VecDeque<Click>,
+    /// Something was, and what comes of it is not told yet.
+    doing: bool,
+    /// When it ran last.
+    seen: Option<Instant>,
     /// A setting changed, so it runs again at once.
     again: bool,
     /// What its last card added to its settings.
@@ -695,6 +742,11 @@ struct Job {
 }
 
 impl Job {
+    fn new(plugin: Plugin, stamp: u64) -> Self {
+        let todo = plugin.start.iter().map(|id| Click { id: id.clone(), to: None }).collect();
+        Self { plugin, stamp, next: Instant::now(), stop: None, line: None, since: Instant::now(), todo, doing: false, seen: None, again: false, options: BTreeMap::new(), fails: 0, trouble: None }
+    }
+
     /// Ends it. One that stays on is asked to end by itself first.
     fn halt(&self) {
         match (&self.line, &self.stop) {
@@ -755,7 +807,7 @@ impl Host {
             if jobs.all.iter().all(|j| j.plugin.id != plugin.id) {
                 jobs.stamps += 1;
                 let stamp = jobs.stamps;
-                jobs.all.push(Job { plugin, stamp, next: Instant::now(), stop: None, line: None, since: Instant::now(), action: None, again: false, options: BTreeMap::new(), fails: 0, trouble: None });
+                jobs.all.push(Job::new(plugin, stamp));
             }
         }
         if !jobs.all.is_empty() && !jobs.awake {
@@ -799,10 +851,11 @@ impl Host {
                     });
                     continue;
                 }
-                let (me, plugin, stamp, action) = (self.clone(), job.plugin.clone(), job.stamp, job.action.take());
+                let (me, plugin, stamp, action) = (self.clone(), job.plugin.clone(), job.stamp, job.todo.pop_front());
+                job.doing |= action.is_some();
                 // Its own thread, so a slow one holds up no other.
                 thread::spawn(move || {
-                    let came = run(&plugin, action.as_deref(), &stop, me.limit);
+                    let came = run(&plugin, action.as_ref(), &stop, me.limit);
                     me.ran(stamp, came);
                 });
             }
@@ -821,6 +874,7 @@ impl Host {
         let Some(job) = jobs.all.iter_mut().find(|j| j.stamp == stamp) else { return };
         job.stop = None;
         let now = Instant::now();
+        job.seen = Some(now);
         let what = match came {
             Ok(card) => {
                 (job.fails, job.trouble) = (0, None);
@@ -841,16 +895,18 @@ impl Host {
             }
             Err(trouble) => {
                 job.fails += 1;
+                let why = trouble.say();
                 job.trouble = Some(trouble);
                 job.next = now + wait(job.plugin.every, job.fails);
-                Some(if job.fails >= PATIENCE { What::Nothing } else { What::Failed })
+                Some(What::Failed(why, job.fails >= PATIENCE))
             }
         };
-        if job.action.is_some() || job.again {
+        if !job.todo.is_empty() || job.again {
             job.next = now;
         }
         if let Some(what) = what {
-            (self.tell)(News { id: job.plugin.id.clone(), stamp, what });
+            let answers = job.todo.is_empty() && std::mem::take(&mut job.doing);
+            (self.tell)(News { id: job.plugin.id.clone(), stamp, what, answers });
         }
         self.changed.notify_all();
     }
@@ -862,10 +918,12 @@ impl Host {
                 Some(card) if !card.hidden => What::Card(Box::new(Card { logo: plugin.logo.clone(), ..card })),
                 _ => What::Nothing,
             },
+            link::Ask::Done(why) => What::Done(why),
             link::Ask::Set(new) => return post(Event::PluginChose(plugin.id.clone(), new)),
             _ => return,
         };
-        (self.tell)(News { id: plugin.id.clone(), stamp, what });
+        let answers = matches!(what, What::Done(_));
+        (self.tell)(News { id: plugin.id.clone(), stamp, what, answers });
     }
 
     /// One that stays on ended.
@@ -887,21 +945,26 @@ impl Host {
             return;
         }
         job.next = Instant::now() + LATER * 1000;
-        job.trouble = Some(if matches!(trouble, Trouble::Start(_)) { trouble } else { Trouble::Ended });
-        // Its card would tell what is not true any more.
-        let what = if job.plugin.id == CONTROL { What::Nothing } else { What::Failed };
-        (self.tell)(News { id: job.plugin.id.clone(), stamp, what });
+        let trouble = if matches!(trouble, Trouble::Start(_)) { trouble } else { Trouble::Ended };
+        // What its card says may not be true any more.
+        let what = What::Failed(trouble.say(), true);
+        job.trouble = Some(trouble);
+        (self.tell)(News { id: job.plugin.id.clone(), stamp, what, answers: true });
     }
 
-    fn click(&self, id: &str, action: &str) {
+    fn click(&self, id: &str, action: &str, to: Option<Value>) {
         let mut jobs = self.lock();
         if let Some(job) = jobs.all.iter_mut().find(|j| j.plugin.id == id) {
             if job.plugin.stays {
                 // The user is here, and what they asked for may be a window of the other program.
                 job.stop.iter().for_each(|s| sys::may_come_forward(s.1.load(Ordering::Relaxed)));
-                return job.line.iter().for_each(|l| l.click(action));
+                return job.line.iter().for_each(|l| l.click(action, to.as_ref()));
             }
-            job.action = Some(action.into());
+            // Of one that is set, only the newest counts.
+            job.todo.retain(|c| c.id != action);
+            if job.todo.len() < WAITING {
+                job.todo.push_back(Click { id: action.into(), to });
+            }
             job.next = Instant::now();
             self.changed.notify_all();
         }
@@ -915,6 +978,24 @@ impl Host {
                 return job.line.iter().for_each(|l| l.tell("settings", all.clone()));
             }
             (job.again, job.next) = (true, Instant::now());
+            self.changed.notify_all();
+        }
+    }
+
+    /// Someone opened its card. What it shows should be new.
+    fn look(&self, id: &str) {
+        if let Some(job) = self.lock().all.iter_mut().find(|j| j.plugin.id == id) {
+            if !job.plugin.stays && job.stop.is_none() && job.seen.is_none_or(|at| at.elapsed() >= YOUNG) {
+                job.next = Instant::now();
+                self.changed.notify_all();
+            }
+        }
+    }
+
+    /// The user wants it tried again now, however often it failed.
+    fn retry(&self, id: &str) {
+        if let Some(job) = self.lock().all.iter_mut().find(|j| j.plugin.id == id) {
+            (job.fails, job.next, job.doing) = (0, Instant::now(), !job.plugin.stays);
             self.changed.notify_all();
         }
     }
@@ -949,14 +1030,48 @@ pub fn stop() {
     }
 }
 
-/// A button on the card of `id` was clicked. One called `settings` leads to
-/// those in the window, if it has any there.
-pub fn click(id: &str, action: &str) {
+/// Those that are switched on and have a card. The dock is a window of its own.
+pub fn on() -> Vec<On> {
+    let Some(host) = HOST.get() else { return vec![] };
+    let jobs = host.lock();
+    let all = jobs.all.iter().map(|j| &j.plugin).filter(|p| p.id != DOCK);
+    let mut all: Vec<_> = all.map(|p| On { id: p.id.clone(), name: p.name.clone(), logo: p.logo.clone(), stays: p.stays }).collect();
+    all.sort_by(|a, b| a.id.cmp(&b.id));
+    all
+}
+
+/// Its card is on show now.
+pub fn look(id: &str) {
+    HOST.get().iter().for_each(|h| h.look(id));
+}
+
+/// Tries one that failed again.
+pub fn retry(id: &str) {
+    HOST.get().iter().for_each(|h| h.retry(id));
+}
+
+/// Something on the card of `id` was used, and set to this if it can be set. A button
+/// called `settings` leads to those in the window, if it has any there. A control with
+/// the id of one of them is that setting.
+pub fn click(id: &str, action: &str, to: Option<Value>) {
     let Some(host) = HOST.get() else { return };
     if action == "settings" && host.lock().all.iter().any(|j| j.plugin.id == id && !j.plugin.settings.is_empty()) {
         return post(Event::PluginSettings(id.into()));
     }
-    host.click(id, action);
+    let field = |to: &Value| {
+        let jobs = host.lock();
+        let job = jobs.all.iter().find(|j| j.plugin.id == id)?;
+        let field = job.plugin.settings.iter().find(|f| f.id == action && f.fits(to))?;
+        Some((field.clone(), job.plugin.stays))
+    };
+    if let Some((to, (field, stays))) = to.as_ref().and_then(|to| Some((to, field(to)?))) {
+        // Not written is not worth a message: the card says how it is after this.
+        let _ = knobs::set(id, &field, to.clone(), true);
+        if stays {
+            host.again(id);
+        }
+    }
+    host.click(id, action, to);
 }
 
 /// Changes a setting of `id`. The plugin hears of it once that is `done`, and one that
@@ -1090,7 +1205,7 @@ mod tests {
     /// One that prints the file `card.json` in its folder.
     fn prints(folder: &Path, id: &str) -> Plugin {
         let command = command(&["cmd", "/C", "type", "card.json"], &["cat", "card.json"]);
-        Plugin { id: id.into(), name: id.into(), command, folder: folder.into(), every: Duration::from_secs(60), logo: None, settings: vec![], stays: false }
+        Plugin { id: id.into(), name: id.into(), command, folder: folder.into(), every: Duration::from_secs(60), logo: None, settings: vec![], stays: false, start: None }
     }
 
     #[test]
@@ -1153,7 +1268,7 @@ mod tests {
             move || stay(&plugin, &stop, &line, move |ask| send.send(ask).unwrap())
         });
         assert_eq!(get.recv_timeout(SOON), Ok(link::Ask::Hello));
-        line.click("undo");
+        line.click("undo", None);
         assert_eq!(get.recv_timeout(SOON), Ok(link::Ask::Timer));
         line.end();
         // It ended by itself, as its own code came back.
@@ -1173,7 +1288,7 @@ mod tests {
             other => panic!("{other:?}"),
         };
         assert_eq!(title(), "Silent");
-        host.click("test-card", "set mode turbo");
+        host.click("test-card", "set mode turbo", None);
         assert_eq!(title(), "Turbo");
         host.stop();
         assert_eq!(host.lock().staying, 0, "it ended by itself");
@@ -1229,7 +1344,7 @@ mod tests {
         let (host, get) = host(SOON);
         host.sync(vec![stays("test-ends", "exit 3")]);
         let news = get.recv_timeout(Duration::from_secs(30)).unwrap();
-        assert_eq!(news.what, What::Failed);
+        assert_eq!(news.what, What::Failed(Trouble::Ended.say(), true));
         let jobs = host.lock();
         assert_eq!((jobs.all[0].fails, &jobs.all[0].trouble, jobs.staying), (3, &Some(Trouble::Ended), 0));
         assert!(jobs.all[0].next > Instant::now() + LATER);
@@ -1392,7 +1507,7 @@ mod tests {
         assert_eq!(go(&p, SOON), Err(Trouble::Much));
         // A button may do its work without a word.
         fs::write(dir.join("card.json"), "").unwrap();
-        assert_eq!(run(&p, Some("open"), &Stop::default(), SOON), Ok(None));
+        assert_eq!(run(&p, Some(&press("open")), &Stop::default(), SOON), Ok(None));
         assert_eq!(go(&p, SOON), Err(Trouble::Junk));
         fs::remove_file(dir.join("card.json")).unwrap();
         assert!(matches!(go(&p, SOON), Err(Trouble::Code(Some(_)))));
@@ -1404,13 +1519,19 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    fn press(id: &str) -> Click {
+        Click { id: id.into(), to: None }
+    }
+
     #[test]
     fn a_button_is_told_to_the_program() {
         let dir = temp("button");
-        let command = command(&["cmd", "/C", "echo %SKYLIGHT_ACTION%"], &["sh", "-c", "echo $SKYLIGHT_ACTION"]);
+        let command = command(&["cmd", "/C", "echo %SKYLIGHT_ACTION%-%SKYLIGHT_VALUE%"], &["sh", "-c", "echo $SKYLIGHT_ACTION-$SKYLIGHT_VALUE"]);
         let p = Plugin { command, ..prints(&dir, "p") };
-        let said = output(&p, Some("open"), &Stop::default(), SOON).unwrap();
-        assert_eq!(String::from_utf8_lossy(&said).trim(), "open");
+        let said = |click: &Click| String::from_utf8_lossy(&output(&p, Some(click), &Stop::default(), SOON).unwrap()).trim().to_owned();
+        assert!(said(&press("open")).starts_with("open-"));
+        assert_eq!(said(&Click { to: Some(json!(75)), ..press("limit") }), "limit-75");
+        assert_eq!(said(&Click { to: Some(json!("turbo")), ..press("mode") }), "mode-turbo");
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1424,7 +1545,7 @@ mod tests {
         assert_eq!(first.id, "fine");
         assert!(matches!(first.what, What::Card(c) if c.title == "Hi"));
         let second = news.recv_timeout(SOON).unwrap();
-        assert_eq!((second.id.as_str(), second.what), ("stuck", What::Failed));
+        assert_eq!((second.id.as_str(), second.what), ("stuck", What::Failed(Trouble::Slow.say(), false)));
         host.stop();
         fs::remove_dir_all(dir).unwrap();
     }
@@ -1461,10 +1582,11 @@ mod tests {
         let (host, news) = host(SOON);
         host.sync(vec![prints(&dir, "p")]);
         news.recv_timeout(SOON).unwrap();
-        host.click("nobody", "x");
+        host.click("nobody", "x", None);
         assert!(news.recv_timeout(Duration::from_millis(400)).is_err());
-        host.click("p", "x");
-        assert!(matches!(news.recv_timeout(SOON).unwrap().what, What::Card(_)));
+        host.click("p", "x", None);
+        let news = news.recv_timeout(SOON).unwrap();
+        assert!(matches!(news.what, What::Card(_)) && news.answers);
         host.stop();
         // Nothing starts once the island quits.
         host.sync(vec![prints(&dir, "p")]);
@@ -1473,15 +1595,13 @@ mod tests {
     }
 
     #[test]
-    fn a_failing_one_keeps_its_card_for_a_while() {
+    fn a_failing_one_says_why_each_time() {
         let (host, news) = host(SOON);
         // Never due, so only the calls below count.
-        host.lock().all.push(Job {
-            plugin: prints(Path::new("."), "p"), stamp: 1, next: Instant::now(), stop: None, line: None, since: Instant::now(), action: None, again: false, options: BTreeMap::new(), fails: 0, trouble: None,
-        });
-        for what in [What::Failed, What::Failed, What::Nothing] {
+        host.lock().all.push(Job::new(prints(Path::new("."), "p"), 1));
+        for goes_on in [false, false, true, true] {
             host.ran(1, Err(Trouble::Slow));
-            assert_eq!(news.try_recv().unwrap().what, what);
+            assert_eq!(news.try_recv().unwrap().what, What::Failed(Trouble::Slow.say(), goes_on));
         }
         host.ran(1, Ok(card("p", "{\"hidden\": true}")));
         assert_eq!(news.try_recv().unwrap().what, What::Nothing);
@@ -1490,5 +1610,92 @@ mod tests {
         // From before it was switched off and on.
         host.ran(7, Ok(card("p", "{}")));
         assert!(news.try_recv().is_err());
+    }
+
+    #[test]
+    fn only_what_came_of_the_last_click_is_its_answer() {
+        let (host, news) = host(SOON);
+        host.lock().all.push(Job::new(prints(Path::new("."), "p"), 1));
+        let answers = || news.try_recv().map(|n| n.answers);
+        // It ran by itself, and was clicked meanwhile.
+        host.click("p", "a", None);
+        host.ran(1, Ok(card("p", "{}")));
+        assert_eq!(answers(), Ok(false));
+        // Now that is passed on, and it says nothing, so it is looked at again.
+        let start = |host: &Host| {
+            let mut jobs = host.lock();
+            let job = &mut jobs.all[0];
+            let next = job.todo.pop_front();
+            job.doing |= next.is_some();
+            next
+        };
+        assert_eq!(start(&host), Some(press("a")));
+        host.ran(1, Ok(None));
+        assert!(answers().is_err());
+        host.ran(1, Ok(card("p", "{}")));
+        assert_eq!(answers(), Ok(true));
+        host.ran(1, Ok(card("p", "{}")));
+        assert_eq!(answers(), Ok(false));
+        // A failure is one as well.
+        host.click("p", "a", None);
+        start(&host);
+        host.ran(1, Err(Trouble::Slow));
+        assert_eq!(answers(), Ok(true));
+    }
+
+    #[test]
+    fn of_one_that_is_set_only_the_newest_waits() {
+        let (host, _news) = host(SOON);
+        host.lock().all.push(Job::new(prints(Path::new("."), "p"), 1));
+        for n in 0..50 {
+            host.click("p", "limit", Some(json!(n)));
+        }
+        host.click("p", "open", None);
+        let todo: Vec<_> = host.lock().all[0].todo.iter().cloned().collect();
+        assert_eq!(todo, [Click { id: "limit".into(), to: Some(json!(49)) }, press("open")]);
+        for n in 0..50 {
+            host.click("p", &n.to_string(), None);
+        }
+        assert_eq!(host.lock().all[0].todo.len(), WAITING);
+    }
+
+    #[test]
+    fn a_start_is_done_once_and_only_for_one_that_is_on() {
+        let dir = temp("start");
+        // It writes down each action it was told.
+        let command = command(&["cmd", "/C", "echo %SKYLIGHT_ACTION%>>said.txt & type card.json"], &["sh", "-c", "echo \"$SKYLIGHT_ACTION\" >>said.txt; cat card.json"]);
+        fs::write(dir.join("card.json"), "{}").unwrap();
+        let plugin = Plugin { command, start: Some("begin".into()), ..prints(&dir, "p") };
+        let (host, news) = host(SOON);
+        host.sync(vec![]);
+        assert!(!dir.join("said.txt").exists());
+        host.sync(vec![plugin.clone()]);
+        news.recv_timeout(SOON).unwrap();
+        // It goes on, and is asked for a new card.
+        host.sync(vec![plugin]);
+        host.again("p");
+        news.recv_timeout(SOON).unwrap();
+        host.stop();
+        let said = fs::read_to_string(dir.join("said.txt")).unwrap();
+        assert_eq!(said.matches("begin").count(), 1, "{said}");
+        assert_eq!(said.lines().count(), 2, "{said}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn one_that_gave_up_can_be_tried_again() {
+        let dir = temp("retry");
+        let (host, news) = host(SOON);
+        host.sync(vec![prints(&dir, "p")]);
+        assert!(matches!(news.recv_timeout(SOON).unwrap().what, What::Failed(_, false)));
+        fs::write(dir.join("card.json"), "{\"title\": \"Hi\"}").unwrap();
+        // It is young, so looking at it does nothing yet.
+        host.look("p");
+        assert!(news.recv_timeout(Duration::from_millis(400)).is_err());
+        host.retry("p");
+        let news = news.recv_timeout(SOON).unwrap();
+        assert!(matches!(news.what, What::Card(_)) && news.answers);
+        host.stop();
+        fs::remove_dir_all(dir).unwrap();
     }
 }

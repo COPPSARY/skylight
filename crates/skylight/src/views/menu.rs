@@ -288,6 +288,8 @@ pub enum Pick {
     App(String),
     /// Opens the app launcher.
     Launcher,
+    /// The page of the plugins, or how to get some.
+    PluginPage,
     LauncherCard,
     /// Switches a plugin on or off: its id, and the command the row shows.
     Plugin(String, Vec<String>),
@@ -300,6 +302,8 @@ pub enum Pick {
     PluginFolder,
     /// The website a plugin names.
     PluginSite(String),
+    /// On the closed island, or off it.
+    PluginPin(String),
     /// Reads the list of plugins again.
     StoreAgain,
     /// Installs or updates one: its id, and the command the row shows.

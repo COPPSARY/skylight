@@ -23,6 +23,12 @@ pub fn logo(ui: &Ui, c: &Canvas, logo: &Logo, at: (f32, f32), size: f32) -> Resu
     ui.gpu.rounded(c.dc, &logo.0, logo.1, at, size, round)
 }
 
+/// The same tile for one without a logo.
+pub fn tile(c: &Canvas, shape: &Icon, at: (f32, f32), size: f32) -> Result<()> {
+    c.card((at.0 - size / 2.0, at.1 - size / 2.0, size, size), size * 0.23, &c.white(0.15)?);
+    icon(c, shape, at, size * 0.66, 0.95)
+}
+
 pub fn icon(c: &Canvas, icon: &Icon, at: (f32, f32), size: f32, alpha: f32) -> Result<()> {
     let ink = c.white(alpha)?;
     icons::draw(c.dc, icons::themed(icon), (at.0 - size / 2.0, at.1 - size / 2.0, size), &ink)

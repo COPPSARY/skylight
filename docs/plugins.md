@@ -13,6 +13,7 @@ Skylight runs the program now and then, reads the card it prints, and draws it i
 - [plugin.json](#pluginjson)
 - [Its logo](#its-logo)
 - [The card](#the-card)
+- [Controls](#controls)
 - [Buttons](#buttons)
 - [An app as its own plugin](#an-app-as-its-own-plugin)
 - [Share yours](#share-yours)
@@ -24,7 +25,17 @@ Skylight runs the program now and then, reads the card it prints, and draws it i
 1. In the settings, under **Plugins**, click **Browse plugins**.
 2. Click **Install** beside one. That turns it on as well. The line below its name says what it runs and what it needs,
    such as [Python](https://www.python.org). **Get it** opens the website of an app that adds itself.
-3. Open the island and swipe sideways to find its card. With several plugins, scroll up or down on it for the others.
+3. The island opens on its card.
+
+All plugins share one page. Swipe sideways on the open island to find it, click **Plugins** in the quick settings, or press
+Ctrl+Alt+U. A click on a logo at the top shows that plugin, and so does scrolling over the logos. The page opens on the one
+you used last.
+
+- A blue dot on a logo says that something is going on there, and an orange one that there is trouble. The card then says
+  what it is, with **Try again**. What it knew before stays, dimmed.
+- The pin puts the logo and a short value, such as `62°`, beside the time on the closed island. Up to 3 fit, and the first one
+  gives way to a fourth. It needs **Wide bar**, under **Island** in the settings.
+- The gear opens the settings of the plugin.
 
 The list has a new version when an **Update** button shows. Once you installed something from it, Skylight looks for new
 versions once a day. Both this and installing them by themselves are switches below your plugins. **Remove** is in the
@@ -59,7 +70,9 @@ what AI tools write is never passed on, and nobody else can listen.
 lights of a laptop. On Windows it comes with Skylight as well, turned off. It is a program of its own, with its own
 license, in the folder `control` beside Skylight.
 
-- Turn it on under **Plugins**. **Open** on its card shows the panel, and so does M4 or Ctrl+Shift+F12.
+- Turn it on under **Plugins**. **Open panel** on its card shows the panel, and so does M4 or Ctrl+Shift+F12.
+- Its card has the modes, the temperatures, the fans and the battery, the keyboard light and the charge limit. What your laptop
+  does not have is left out.
 - Skylight starts, ends and updates it. It has no icon next to the clock.
 - If you have the app too, the plugin closes it and takes over its settings, as only one of them can set the fans. If
   Skylight opens when you sign in, the app does not do that any more.
@@ -119,6 +132,7 @@ Turn it on in the settings, and swipe to it on the open island.
 | `version` | Such as `1.0` | |
 | `website` | An address that starts with `https://`. The arrow in the settings opens it | |
 | `settings` | What the user can set. See below | |
+| `start` | An action, as of a [button](#buttons), that is done once when the plugin is turned on and each time Skylight starts | |
 
 `description`, `author`, `version` and `website` are only shown in the settings. Unless there is a ✓, nobody checked that they are true.
 
@@ -185,7 +199,7 @@ Programs that yours starts get them too, so take `SKYLIGHT_SETTINGS` out first i
 
 If only the program knows some options, such as the microphones that are connected, its card can add them by the `id`
 of the setting: `"options": { "mic": ["Headset", "Webcam"] }`. A button on the card with the `id` `settings` opens the
-settings.
+settings. A [control](#controls) on the card with the `id` of a setting is that setting: what is chosen there is kept too.
 
 Skylight keeps them in `plugin-settings`, beside the plugins folder. Secrets are encrypted on Windows, and on macOS and
 Linux in a file that only the user can read. Removing an installed plugin in the settings removes them too.
@@ -207,15 +221,45 @@ The program prints one JSON object and ends. All of these can be left out:
 | `text` | A line in colour below it |
 | `lines` | Up to 2 smaller lines |
 | `long` | A text of up to 4000 letters that is shown whole. A very long one scrolls |
-| `icon` | `alert`, `bell`, `bolt`, `check`, `cross`, `drop`, `gauge`, `leaf`, `note`, `phone`, `photo`, `repeat`, `star` or `timer` |
+| `icon` | `alert`, `bell`, `bolt`, `check`, `cross`, `drop`, `gauge`, `leaf`, `mic`, `note`, `pause`, `phone`, `photo`, `repeat`, `star` or `timer` |
 | `color` | Such as `"#30d158"`. Dark ones are made lighter |
+| `controls` | Up to 6 [controls](#controls) |
 | `actions` | Up to 3 [buttons](#buttons) |
 | `url` | An address of the web, opened by a click on the card |
-| `badge` | A short value on the right, such as `"42%"`. It is on the closed island too |
+| `badge` | A short value on the right, such as `"42%"`. It is on the closed island too, and beside the logo of a pinned one |
 | `progress` | From `0` to `1`, as a bar with the percentage |
 | `live` | `true` puts it on the closed island too. Use it only while something is going on |
 | `bar` | What the closed island says in its small form, in place of the title |
 | `hidden` | `true` when there is nothing to show now |
+
+## Controls
+
+What the user can set and read on the card itself. They use the same words as the [settings](#its-settings):
+
+```json
+"controls": [
+  { "id": "mode", "type": "choice", "label": "Mode", "options": ["Quiet", { "id": "fast", "label": "Fast" }], "value": "fast" },
+  { "id": "light", "type": "number", "label": "Light", "min": 0, "max": 100, "unit": "%", "value": 40 },
+  { "id": "night", "type": "switch", "label": "At night", "value": true },
+  { "type": "values", "values": [{ "label": "CPU", "value": "62°", "progress": 0.6 }, { "label": "Fan", "value": "2400" }] },
+  { "type": "list", "rows": [{ "id": "7", "icon": "check", "text": "Fix the menu", "note": "2 h" }] }
+]
+```
+
+| `type` | What the user sees |
+|---|---|
+| `choice` | A switcher with 2 to 4 `options`. Without a `label` it takes the whole width |
+| `number` | A slider from `min` to `max`, with `unit` behind the number |
+| `switch` | A switch. It needs a `label` |
+| `values` | Up to 4 small values side by side, each with a `label`, and a bar if it has `progress` from `0` to `1` |
+| `list` | Up to 20 rows with an `icon`, a `text` and a `note`. One with an `id` or a `url` can be clicked |
+
+`value` is how it is now. When one is used, it moves at once and the program runs with `SKYLIGHT_ACTION` set to its `id`, and
+`SKYLIGHT_VALUE` to what was chosen: the `id` of an option, a whole number, or `true` or `false`. A slider is told when it is
+let go. If the new card has another `value`, or the program fails, the control goes back.
+
+What is wrong or too much is left out, and the rest is shown. Older versions of Skylight leave out all of them, so keep what
+matters in `title` and `text`.
 
 ## Buttons
 
@@ -225,12 +269,12 @@ The program prints one JSON object and ends. All of these can be left out:
 
 When one is clicked, the program runs at once, with the button's `id` in the environment variable
 `SKYLIGHT_ACTION`. It can print a new card. If it prints nothing, it is run again without the button, to
-see what changed. A button with a `url` opens that address of the web instead, and the program is not run.
+see what changed. A ring turns on the button until then. A button with a `url` opens that address of the web instead, and the program is not run.
 
 These are always set as well: `SKYLIGHT_PLUGIN_ID`, the name of the folder, and `SKYLIGHT_PLUGIN_DIR`, where it is.
 
-The same is on the standard input as JSON, for programs that would rather read that: `id`, `name`, `dir` and `action`,
-which is empty when no button was clicked.
+The same is on the standard input as JSON, for programs that would rather read that: `id`, `name`, `dir`, `action`,
+which is empty when nothing was clicked, and `value`.
 
 ## A plugin that runs Claude Code
 
@@ -293,7 +337,8 @@ There you also choose who updates it: Skylight, with an **Update** button for ea
 
 - A run is stopped after 10 seconds, or 64 KB of output.
 - What a run starts ends with it. Only what a button opened, such as a browser, stays.
-- If it fails, it is tried again later and later, up to 10 minutes. After 3 failures in a row its card goes away.
+- If it fails, it is tried again later and later, up to 10 minutes. Its card says why, and has
+  **Try again**.
 - Long text is cut, and characters that hide or reorder text show as □.
 
 ## Problems

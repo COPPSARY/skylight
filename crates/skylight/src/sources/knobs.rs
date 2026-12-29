@@ -100,7 +100,7 @@ fn when(v: &Value) -> Option<(String, Value)> {
 }
 
 /// With the space in front of it, if it has one.
-fn visible_unit(unit: &str) -> String {
+pub(super) fn visible_unit(unit: &str) -> String {
     let space = if unit.starts_with(' ') { " " } else { "" };
     format!("{space}{}", plain(unit, 8))
 }

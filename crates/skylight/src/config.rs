@@ -250,6 +250,9 @@ pub struct Config {
     /// Look for new versions of plugins, and install them without a click.
     pub plugin_news: bool,
     pub plugin_auto: bool,
+    /// Those on the wide bar, by their ids, and the one that was used last.
+    pub plugin_pins: Vec<String>,
+    pub plugin_last: String,
     pub bar_ai: bool,
     pub bar_date: bool,
     pub bar_clock: bool,
@@ -257,9 +260,9 @@ pub struct Config {
     /// Tasks left, while the to-do card is on.
     pub bar_tasks: bool,
     /// Keyboard shortcuts on or off, and what they are: open, next player,
-    /// play or pause, what was copied, the launcher.
+    /// play or pause, what was copied, the launcher, the plugins.
     pub shortcuts: bool,
-    pub keys: [String; 5],
+    pub keys: [String; 6],
     /// Interface language: English until another is picked; `system` follows the desktop.
     pub lang: Lang,
     /// Installed font family to use instead of the bundled one.
@@ -312,8 +315,8 @@ impl Default for Config {
             // A Mac keeps the island below the camera or the menu bar, where an
             // app window is nearly always under it.
             hide: if cfg!(target_os = "macos") { Hide::Off } else { Hide::Apps }, edge: true, alerts: true, motion: Motion::Windows, stretchy: true, single: true, power: true, devices: true, low: 20, memory: Memory::Open, pet: None, pet_names: vec![], visits: true, visit_minutes: 45, visit_done: false, visit_notice: false,
-            hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, replies: true, steps: true, step_files: true, private: false, updates: true, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, plugged: true, cursor: true, cursor_commands: false, grok: true, grok_commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, todo_card: false, calendar_card: true, todo_beside: true, clip_card: false, clip_save: false, shelf: true, shelf_copies: false, shelf_icons: true, shelf_phone: false, phone_folder: String::new(), launcher_card: true, launcher_pins: vec![], plugin_news: true, plugin_auto: false, bar_icon: String::new(), bar_ai: true, bar_date: false, bar_clock: false, bar_battery: false, bar_tasks: false, shortcuts: true,
-            keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P", "Ctrl+Alt+H", "Ctrl+Alt+K"].map(Into::into), lang: Lang::default(), font: None, favourite: None, notify: vec![], looks: vec![], discord_app: String::new(),
+            hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, replies: true, steps: true, step_files: true, private: false, updates: true, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, plugged: true, cursor: true, cursor_commands: false, grok: true, grok_commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, todo_card: false, calendar_card: true, todo_beside: true, clip_card: false, clip_save: false, shelf: true, shelf_copies: false, shelf_icons: true, shelf_phone: false, phone_folder: String::new(), launcher_card: true, launcher_pins: vec![], plugin_news: true, plugin_auto: false, plugin_pins: vec![], plugin_last: String::new(), bar_icon: String::new(), bar_ai: true, bar_date: false, bar_clock: false, bar_battery: false, bar_tasks: false, shortcuts: true,
+            keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P", "Ctrl+Alt+H", "Ctrl+Alt+K", "Ctrl+Alt+U"].map(Into::into), lang: Lang::default(), font: None, favourite: None, notify: vec![], looks: vec![], discord_app: String::new(),
             github: false, github_checks: true, github_review_requests: true, github_reviews: true, github_merges: true }
     }
 }
@@ -673,6 +676,8 @@ impl Config {
                 "launcher_pinned" => c.launcher_pins = value.split('|').map(|id| id.trim().to_string()).filter(|id| !id.is_empty()).collect(),
                 "plugin_updates" => c.plugin_news = on,
                 "plugins_update_themselves" => c.plugin_auto = on,
+                "plugins_pinned" => c.plugin_pins = value.split('|').map(|id| id.trim().to_string()).filter(|id| !id.is_empty()).collect(),
+                "plugin_last" => c.plugin_last = value.into(),
                 "bar_icon" => c.bar_icon = value.into(),
                 "bar_ai" => c.bar_ai = on,
                 "bar_date" => c.bar_date = on,
@@ -685,6 +690,7 @@ impl Config {
                 "key_play" => c.keys[2] = value.into(),
                 "key_clipboard" => c.keys[3] = value.into(),
                 "key_launcher" => c.keys[4] = value.into(),
+                "key_plugins" => c.keys[5] = value.into(),
                 "language" => c.lang = Lang::from_code(value),
                 "font" => c.font = (!value.is_empty()).then(|| value.into()),
                 "favourite" => c.favourite = (!value.is_empty()).then(|| value.into()),
@@ -923,6 +929,9 @@ impl Config {
              # Once a day, look for new versions of plugins that were installed from the list.\n\
              plugin_updates = {}\n\
              plugins_update_themselves = {}\n\
+             # The plugins whose values are on the wide bar, and the one that was open last.\n\
+             plugins_pinned = {}\n\
+             plugin_last = {}\n\
              # On the wide bar, left of the music. The icon is an emoji or the path of a picture.\n\
              bar_icon = {}\n\
              bar_ai = {}\n\
@@ -937,6 +946,7 @@ impl Config {
              key_play = {}\n\
              key_clipboard = {}\n\
              key_launcher = {}\n\
+             key_plugins = {}\n\
              # Interface language: system or a language code/alias (such as en, km, tr, zh-CN, or legacy names).\n\
              language = {}\n\
              # Name of an installed font, or empty for the built-in one.\n\
@@ -977,8 +987,8 @@ impl Config {
             yes(self.grok),
             yes(self.grok_commands),
             yes(self.usage),
-            yes(self.numbers), yes(self.calls), yes(self.offered), self.focus, self.rest, yes(self.quiet_break), yes(self.focus_card), yes(self.todo_card), yes(self.calendar_card), yes(self.todo_beside), yes(self.clip_card), yes(self.clip_save), yes(self.shelf), yes(self.shelf_copies), yes(self.shelf_icons), yes(self.shelf_phone), self.phone_folder, yes(self.launcher_card), self.launcher_pins.join(" | "), yes(self.plugin_news), yes(self.plugin_auto), self.bar_icon, yes(self.bar_ai), yes(self.bar_date), yes(self.bar_clock), yes(self.bar_battery), yes(self.bar_tasks), yes(self.shortcuts),
-            self.keys[0], self.keys[1], self.keys[2], self.keys[3], self.keys[4],
+            yes(self.numbers), yes(self.calls), yes(self.offered), self.focus, self.rest, yes(self.quiet_break), yes(self.focus_card), yes(self.todo_card), yes(self.calendar_card), yes(self.todo_beside), yes(self.clip_card), yes(self.clip_save), yes(self.shelf), yes(self.shelf_copies), yes(self.shelf_icons), yes(self.shelf_phone), self.phone_folder, yes(self.launcher_card), self.launcher_pins.join(" | "), yes(self.plugin_news), yes(self.plugin_auto), self.plugin_pins.join(" | "), self.plugin_last, self.bar_icon, yes(self.bar_ai), yes(self.bar_date), yes(self.bar_clock), yes(self.bar_battery), yes(self.bar_tasks), yes(self.shortcuts),
+            self.keys[0], self.keys[1], self.keys[2], self.keys[3], self.keys[4], self.keys[5],
             self.lang.code(),
             self.font.as_deref().unwrap_or(""),
             self.favourite.as_deref().unwrap_or(""),
@@ -1556,6 +1566,8 @@ mod tests {
             launcher_pins: vec!["Maker.App_1ab2!App".into(), "{6D8}\\Some App\\a = b.exe".into()],
             plugin_news: false,
             plugin_auto: true,
+            plugin_pins: vec!["control".into(), "talk".into()],
+            plugin_last: "talk".into(),
             bar_icon: "\u{1f338}".into(),
             bar_ai: false,
             bar_date: true,
@@ -1563,7 +1575,7 @@ mod tests {
             bar_battery: true,
             bar_tasks: true,
             shortcuts: false,
-            keys: ["Win+F5".into(), String::new(), "Ctrl+Alt+P".into(), "Win+C".into(), "Win+K".into()],
+            keys: ["Win+F5".into(), String::new(), "Ctrl+Alt+P".into(), "Win+C".into(), "Win+K".into(), "Win+U".into()],
             lang: Lang::Code("zh-CN"),
             font: Some("Some Font".into()),
             favourite: Some("Player.exe".into()),

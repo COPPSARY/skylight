@@ -82,7 +82,8 @@ pub fn paint(ui: &Ui, c: &Canvas, s: &Status, parts: &Parts, ink: Rgb, form: For
         match part {
             Part::Hidden => ui.text.sign(c.dc, '\u{e70e}', 11.0, (x, 0.0, SIGN - 2.0, TALL), &soft)?,
             Part::Mic => ui.text.sign(c.dc, '\u{e720}', SIGN, (x, 0.0, SIGN, TALL), &c.color(ORANGE, 1.0)?)?,
-            Part::Language => ui.text.draw(c.dc, &s.language, SMALL, (x, 0.0, wide, TALL), &full)?,
+            // On a layer of its own, as it fades when it changes.
+            Part::Language => {}
             Part::Quick => {
                 for (i, sign) in signs(s).into_iter().enumerate() {
                     ui.text.sign(c.dc, sign, SIGN, (x + i as f32 * (SIGN + 7.0), 0.0, SIGN, TALL), &full)?;
@@ -102,9 +103,42 @@ pub fn paint(ui: &Ui, c: &Canvas, s: &Status, parts: &Parts, ink: Rgb, form: For
     Ok(())
 }
 
+/// What is typed, which turns into another one.
+pub struct Word {
+    layer: Layer,
+    said: Option<(String, bool, f32)>,
+}
+
+impl Word {
+    /// On the layer with the other status items.
+    pub fn new(ui: &Ui, on: &Layer) -> Result<Self> {
+        let layer = ui.blank((10.0, TALL))?;
+        layer.fade(ui, true, 1)?;
+        on.visual.Children()?.InsertAtTop(&layer.visual)?;
+        Ok(Self { layer, said: None })
+    }
+
+    pub fn show(&mut self, ui: &Ui, s: &Status, parts: &Parts, ink: Rgb) -> Result<()> {
+        let at = parts.iter().find(|p| p.0 == Part::Language);
+        self.layer.visual.SetIsVisible(at.is_some())?;
+        let Some((_, x, wide)) = at else { return Ok(()) };
+        self.layer.visual.SetOffset(ui.v3((x + 7.0, 0.0)))?;
+        let size = (wide - 14.0, TALL);
+        let new = Some((s.language.clone(), ink.0 > 0.5, size.0));
+        if self.said == new {
+            return Ok(());
+        }
+        let other = self.said.as_ref().is_some_and(|o| o.0 != s.language);
+        self.said = new;
+        let draw = |c: &Canvas| ui.text.draw(c.dc, &s.language, SMALL, (0.0, 0.0, size.0, TALL), &c.color(ink, 0.95)?);
+        if other { self.layer.melt(ui, size, draw) } else { self.layer.redraw(ui, size, draw) }
+    }
+}
+
 pub struct Capsule {
     pub glass: Glass,
     layer: Layer,
+    word: Word,
     lit: SpriteVisual,
     parts: Parts,
     pub wide: f32,
@@ -134,6 +168,7 @@ impl Capsule {
         glass.front.Children()?.InsertAtTop(&lit)?;
         glass.front.Children()?.InsertAtTop(&layer.visual)?;
         layer.show(ui, true)?;
+        let word = Word::new(ui, &layer)?;
         let from = ui.set(&[("X", 0.0)])?;
         let (high, middle) = (text::side_high(ui.scale), text::side_middle(ui.scale));
         let sets = [("z", size), ("f", &from)];
@@ -141,7 +176,7 @@ impl Capsule {
         ui.follow(&glass.at, "Y", &format!("Round({middle} - {high} / 2)"), &sets)?;
         ui.follow(&glass.at, "H", &high, &sets)?;
         ui.follow(&layer.visual, "Offset", &format!("Vector3(f.X, Round({middle} - {}), 0)", ui.px(TALL / 2.0)), &sets)?;
-        Ok(Self { form: Form::Normal, from, glass, layer, lit, parts: vec![], wide: 0.0, pad: 0.0, drawn: None, over: None, ring: None })
+        Ok(Self { form: Form::Normal, from, glass, layer, word, lit, parts: vec![], wide: 0.0, pad: 0.0, drawn: None, over: None, ring: None })
     }
 
     /// Draws what is new. True if it is wider or narrower than before.
@@ -157,6 +192,7 @@ impl Capsule {
         let ink = if self.glass.dark { (1.0, 1.0, 1.0) } else { (0.05, 0.05, 0.07) };
         let parts = &self.parts;
         self.layer.redraw(ui, (self.wide, TALL), |c| paint(ui, c, s, parts, ink, form))?;
+        self.word.show(ui, s, parts, ink)?;
         if other {
             // Not all of it was there before, so it comes instead of jumping there.
             self.layer.visual.SetOpacity(0.0)?;

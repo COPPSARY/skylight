@@ -37,7 +37,7 @@ pub struct Edit {
     text: String,
     inner: ContainerVisual,
     items: Vec<(Extra, Round)>,
-    scrolled: f32,
+    pub(super) scroll: Scroll,
     /// How it was before each change.
     past: Vec<Vec<Tile>>,
     making: Option<Vec<&'static str>>,
@@ -162,7 +162,7 @@ impl Board {
             Ok(r)
         };
         let buttons = [button(PAD, 70.0, "Undo")?, button(PAD + 78.0, 100.0, "Start again")?, button(WIDE - PAD - 80.0, 80.0, "Done")?.hued(self.known.hues())];
-        Ok(Edit { root, foot, field, text: String::new(), inner, items: vec![], scrolled: 0.0, past: vec![], making: None, buttons })
+        Ok(Edit { root, foot, field, text: String::new(), inner, items: vec![], scroll: Scroll::default(), past: vec![], making: None, buttons })
     }
 
     /// Goes along when the pane gets higher or lower.
@@ -187,7 +187,7 @@ impl Board {
             }
             self.lit = None;
         }
-        self.scroll_drawer(ui, 0.0)?;
+        self.scroll_drawer(ui, 0.0, false)?;
         self.draw_edit(ui)
     }
 
@@ -246,14 +246,10 @@ impl Board {
         })
     }
 
-    pub(super) fn scroll_drawer(&mut self, ui: &Ui, by: f32) -> Result<()> {
+    pub(super) fn scroll_drawer(&mut self, ui: &Ui, by: f32, finger: bool) -> Result<()> {
         let Some(e) = &mut self.edit else { return Ok(()) };
         let whole = e.items.len().checked_sub(1).map_or(0.0, |i| spot(i).1 + piece::HIGH);
-        let to = (e.scrolled + by).clamp(0.0, (whole - SEEN).max(0.0));
-        if std::mem::replace(&mut e.scrolled, to) != to {
-            ui.spring(&e.inner, "Offset.Y", -ui.px(to).round(), CALM)?;
-        }
-        Ok(())
+        e.scroll.go(ui, &e.inner, e.scroll.to() + by, whole - SEEN, finger).map(|_| ())
     }
 
     /// Whether a place is above the grid, where the drawer scrolls.
@@ -274,7 +270,7 @@ impl Board {
         }
         for (i, _) in e.items.iter().enumerate() {
             let (x, y, w, h) = self::spot(i);
-            all.push(spot((PAD + x, self.plan.top + ITEMS + y - e.scrolled, w, h), ROUNDING, What::Extra(i)));
+            all.push(spot((PAD + x, self.plan.top + ITEMS + y - e.scroll.now(), w, h), ROUNDING, What::Extra(i)));
         }
         for (i, b) in e.buttons.iter().enumerate() {
             all.push(spot((b.at.0 - AROUND, b.at.1 - AROUND, b.at.2, b.at.3), 16.0, What::Edit(i)));
@@ -316,11 +312,11 @@ impl Board {
         // At the ends of what can be seen of it there may be more.
         let (low, high) = (self.plan.grid, self.plan.grid + self.plan.seen);
         if self.plan.whole > self.plan.seen + 1.0 {
-            self.scroll_grid(ui, if to.1 < low + 20.0 { -14.0 } else if to.1 > high - 20.0 { 14.0 } else { 0.0 })?;
+            self.scroll_grid(ui, if to.1 < low + 20.0 { -14.0 } else if to.1 > high - 20.0 { 14.0 } else { 0.0 }, true)?;
         }
         let corner = (to.0 - grab.0, to.1 - grab.1);
         let (_, _, w, h) = self.cells[i].at;
-        let grid = (corner.0 - PAD, corner.1 - self.plan.grid + self.scrolled);
+        let grid = (corner.0 - PAD, corner.1 - self.plan.grid + self.scroll.now());
         let tiles = self.tiles();
         let new = piece::nearest(&tiles, i, (grid.0 + w / 2.0, grid.1 + h / 2.0), self.plan.whole <= self.plan.seen + 1.0);
         if new != i {
@@ -334,7 +330,7 @@ impl Board {
             self.draw(ui, 160)?;
         }
         // The grid itself may have moved.
-        self.cells[new].follow(ui, (AROUND + corner.0, AIR + corner.1 - self.plan.grid + self.scrolled))
+        self.cells[new].follow(ui, (AROUND + corner.0, AIR + corner.1 - self.plan.grid + self.scroll.now()))
     }
 
     /// The width that comes closest to where its corner was pulled.
@@ -436,7 +432,7 @@ impl Board {
                         let all = add(&self.all, p);
                         let done = self.swap(ui, all, true)?;
                         // What is new is at the end, so it is shown there.
-                        self.scroll_grid(ui, 4000.0)?;
+                        self.scroll_grid(ui, 4000.0, false)?;
                         return Ok(done);
                     }
                     Extra::New => {

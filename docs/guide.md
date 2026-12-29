@@ -392,6 +392,7 @@ arguments can hold secrets.
 | Ctrl+Alt+P | Play or pause |
 | Ctrl+Alt+H | Open the [clipboard](#clipboard), once its card is on |
 | Ctrl+Alt+K | Open the [app launcher](#app-launcher) |
+| Ctrl+Alt+U | Open your [plugins](plugins.md#use-one), once one is on |
 
 On a Mac it is Control+Option with the same letters. Change them under "Shortcuts" in settings, which also says when another app already
 uses one.

@@ -136,7 +136,14 @@ fn tag(language: u16) -> String {
 
 /// What the window in front is typed in.
 pub fn now() -> Keyboard {
-    of(unsafe { GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None)) })
+    // What has the focus can belong to another program than its window.
+    let mut about = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    let read = |window: HWND| unsafe {
+        let thread = GetWindowThreadProcessId(window, None);
+        if window.is_invalid() || thread == 0 { 0 } else { of(GetKeyboardLayout(thread)) }
+    };
+    let focus = unsafe { GetGUIThreadInfo(0, &mut about) }.map_or(0, |_| read(about.hwndFocus));
+    if focus != 0 { focus } else { read(unsafe { GetForegroundWindow() }) }
 }
 
 fn about(language: u16, what: u32) -> String {

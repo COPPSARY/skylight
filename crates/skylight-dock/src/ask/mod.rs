@@ -6,10 +6,11 @@ pub mod media;
 pub mod notes;
 mod modes;
 mod monitors;
+pub mod power;
 mod radio;
 pub mod screen;
 mod sound;
-mod wifi;
+pub mod wifi;
 
 use serde_json::{json, Value};
 use wifi::Wifi;
@@ -68,9 +69,9 @@ impl Ask {
                     None => json!({ "nets": [] }),
                 }
             }
-            "join" => {
-                let _ = self.wifi()?.join(text("name"));
-                json!({ "nets": self.wifi()?.nets().unwrap_or_default() })
+            "mode" => {
+                let done = v["to"].as_u64().is_some_and(|to| power::set(to as usize));
+                json!({ "modes": { "now": power::mode(), "done": done } })
             }
             "near" => json!({ "near": radio::near() }),
             "song" => self.media.now(text("have"), v["side"].as_u64().unwrap_or(87).clamp(16, 512) as u32),
@@ -101,7 +102,7 @@ impl Ask {
         let name = self.wifi().and_then(Wifi::name);
         json!({ "quick": {
             "wifi": wifi, "name": name, "blue": blue, "air": radio::flying(),
-            "dark": modes::dark(), "night": modes::night(), "quiet": modes::quiet(), "mic": sound::silent(),
+            "dark": modes::dark(), "night": modes::night(), "quiet": modes::quiet(), "mic": sound::silent(), "mode": power::mode(),
         }})
     }
 }

@@ -88,6 +88,14 @@ impl Ui {
         start(on, "Offset", &a)
     }
 
+    /// The same for how large it is drawn.
+    pub fn put_zoom<T: Param<CompositionObject>>(&self, on: T, to: f32) -> Result<()> {
+        let a = self.c.CreateVector3KeyFrameAnimation()?;
+        a.InsertKeyFrame(1.0, Vector3 { x: to, y: to, z: 1.0 })?;
+        a.SetDuration(ms(1))?;
+        start(on, "Scale", &a)
+    }
+
     /// The same for a size.
     pub fn put_size<T: Param<CompositionObject>>(&self, on: T, to: Vector2) -> Result<()> {
         let a = self.c.CreateVector2KeyFrameAnimation()?;

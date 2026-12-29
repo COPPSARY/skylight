@@ -12,6 +12,7 @@ mod command;
 pub mod clips;
 pub mod closer;
 pub mod connect;
+pub mod controls;
 pub mod device;
 pub mod draft;
 pub mod due;
@@ -58,6 +59,11 @@ use windows::core::Result;
 pub fn time() -> String {
     let now = crate::sources::ai::now();
     clock::moment(now, now)
+}
+
+/// The time then, with the day if that was another one.
+pub fn moment(at: i64) -> String {
+    clock::moment(at, crate::sources::ai::now())
 }
 
 /// Today, as the weekday and the day of the month.

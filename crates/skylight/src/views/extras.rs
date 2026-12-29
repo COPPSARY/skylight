@@ -1,8 +1,10 @@
 //! What the user added to the closed bar, left of the music: an icon of their
-//! own, the date and time, the battery and how many tasks are left. On a bar
-//! split round a camera, they are shared between its two sides.
+//! own, the date and time, the battery, how many tasks are left, and the plugins
+//! that are pinned. On a bar split round a camera, they are shared between its two sides.
 
-use super::parts::tinted;
+use super::parts::{logo, tile, tinted};
+use super::plugin::Pinned;
+use super::shelf::BLUE;
 use super::PILL;
 use crate::island::state::Kind;
 use crate::render::icons;
@@ -16,6 +18,8 @@ const BETWEEN: f32 = 11.0;
 const PICTURE: f32 = 20.0;
 const CELL: (f32, f32) = (24.0, 12.0);
 const TICK: f32 = 15.0;
+/// A plugin gets no more room than this for its value.
+const VALUE: f32 = 76.0;
 const TEXT: Style = style(13.5, 600.0, Align::Left);
 const EMOJI: Style = style(16.0, 500.0, Align::Left);
 const GREEN: (f32, f32, f32) = (0.19, 0.82, 0.35);
@@ -31,6 +35,8 @@ pub enum Part {
     Time(String),
     Battery { level: u8, plugged: bool },
     Tasks(usize),
+    /// The logo of a plugin with its short value, if it has any.
+    Plugin(Pinned),
 }
 
 /// Room a part takes.
@@ -41,6 +47,8 @@ pub fn wide(ui: &Ui, part: &Part) -> Result<f32> {
         Part::Date(text) | Part::Time(text) => ui.text.width(text, TEXT)?.ceil(),
         Part::Battery { level, .. } => CELL.0 + 6.0 + ui.text.width(&format!("{level}%"), TEXT)?.ceil(),
         Part::Tasks(left) => TICK + 4.0 + ui.text.width(&left.to_string(), TEXT)?.ceil(),
+        Part::Plugin(p) if p.value.is_empty() => PICTURE,
+        Part::Plugin(p) => PICTURE + 5.0 + ui.text.width(&p.value, TEXT)?.ceil().min(VALUE),
     })
 }
 
@@ -49,6 +57,7 @@ fn leads(part: &Part) -> Option<Kind> {
     match part {
         Part::Date(_) => Some(Kind::Calendar),
         Part::Tasks(_) => Some(Kind::Todo),
+        Part::Plugin(_) => Some(Kind::Plugin),
         _ => None,
     }
 }
@@ -82,7 +91,7 @@ pub struct Extras {
     pictures: u64,
     width: f32,
     /// The parts that open a card when clicked, each from where to where.
-    links: Vec<(f32, f32, Kind)>,
+    links: Vec<(f32, f32, Kind, usize)>,
 }
 
 impl Extras {
@@ -109,7 +118,19 @@ impl Extras {
 
     /// The card that belongs to the part at `x`, from its left edge.
     pub fn under(&self, x: f32) -> Option<Kind> {
-        self.links.iter().find(|(from, to, _)| (*from..*to).contains(&x)).map(|l| l.2)
+        self.link(x).map(|l| l.2)
+    }
+
+    /// Which plugin is there, if one is.
+    pub fn plugin(&self, x: f32) -> Option<&str> {
+        match self.parts.get(self.link(x)?.3)? {
+            Part::Plugin(p) => Some(&p.id),
+            _ => None,
+        }
+    }
+
+    fn link(&self, x: f32) -> Option<&(f32, f32, Kind, usize)> {
+        self.links.iter().find(|l| (l.0..l.1).contains(&x))
     }
 
     /// Makes the next `set` draw, though nothing on it changed.
@@ -130,10 +151,10 @@ impl Extras {
         self.width = span(&sizes);
         let mut x = EDGE;
         self.links.clear();
-        for (part, wide) in self.parts.iter().zip(&sizes) {
+        for (n, (part, wide)) in self.parts.iter().zip(&sizes).enumerate() {
             if let Some(kind) = leads(part) {
                 // Half the gap on each side counts too.
-                self.links.push((x - BETWEEN / 2.0, x + wide + BETWEEN / 2.0, kind));
+                self.links.push((x - BETWEEN / 2.0, x + wide + BETWEEN / 2.0, kind, n));
             }
             x += wide + BETWEEN;
         }
@@ -192,6 +213,21 @@ fn draw(ui: &Ui, c: &Canvas, part: &Part, picture: &Option<(Vec<u8>, u32)>, (x, 
             tinted(c, &icons::CHECK, (x + TICK / 2.0, middle), TICK, GREEN, 1.0)?;
             write(&left.to_string(), TEXT, x + TICK + 4.0, wide - TICK)
         }
+        Part::Plugin(p) => {
+            let at = (x + PICTURE / 2.0, middle);
+            match &p.logo {
+                Some(pixels) => logo(ui, c, pixels, at, PICTURE)?,
+                None => tile(c, super::plugin::glyph(&p.icon), at, PICTURE)?,
+            }
+            if p.live {
+                let corner = (at.0 + 8.0, at.1 + 8.0);
+                c.disc(corner, 4.4, &c.color((0.0, 0.0, 0.0), 0.5)?);
+                c.disc(corner, 3.2, &c.color(BLUE, 1.0)?);
+            }
+            // What may not be true any more is faint, as on its card.
+            let area = (x + PICTURE + 5.0, 0.0, (wide - PICTURE - 1.0).max(0.0), PILL);
+            c.text.draw(c.dc, &p.value, TEXT, area, &c.white(if p.old { 0.45 } else { 0.95 })?)
+        }
     }
 }
 
@@ -213,6 +249,7 @@ mod tests {
         assert_eq!(leads(&Part::Date("Sat 26".into())), Some(Kind::Calendar));
         assert_eq!(leads(&Part::Tasks(3)), Some(Kind::Todo));
         assert_eq!(leads(&Part::Time("9:41".into())), None);
+        assert_eq!(leads(&Part::Plugin(Pinned::default())), Some(Kind::Plugin));
     }
 
     #[test]

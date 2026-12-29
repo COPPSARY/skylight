@@ -117,6 +117,37 @@ impl Ui {
         start(on, "Scale", &s)
     }
 
+    /// Fades in a moment later and comes up to `y` pixels, so that rows follow each other.
+    pub fn enter(&self, on: &SpriteVisual, y: f32, after: u64) -> Result<()> {
+        if !self.motion {
+            return self.ease(on, "Opacity", 1.0, 1);
+        }
+        on.SetOffset(Vector3 { y: y + self.px(10.0).round(), ..on.Offset()? })?;
+        for (what, to, time) in [("Opacity", 1.0, 180), ("Offset.Y", y, 260)] {
+            let a = self.c.CreateScalarKeyFrameAnimation()?;
+            let v = |x, y| Vector2 { x, y };
+            a.InsertKeyFrameWithEasingFunction(1.0, to, &self.c.CreateCubicBezierEasingFunction(v(0.2, 0.7), v(0.3, 1.0))?)?;
+            a.SetDuration(ms(time))?;
+            a.SetDelayTime(ms(after))?;
+            start(on, what, &a)?;
+        }
+        Ok(())
+    }
+
+    /// Turns around its middle for as long as it is there.
+    pub fn spin(&self, on: &ShapeVisual) -> Result<()> {
+        if !self.motion {
+            return Ok(());
+        }
+        let a = self.c.CreateScalarKeyFrameAnimation()?;
+        let straight = self.c.CreateLinearEasingFunction()?;
+        a.InsertKeyFrameWithEasingFunction(0.0, 0.0, &straight)?;
+        a.InsertKeyFrameWithEasingFunction(1.0, 360.0, &straight)?;
+        a.SetDuration(ms(900))?;
+        a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+        start(on, "RotationAngleInDegrees", &a)
+    }
+
     /// Goes through `steps` of when (0 to 1), where, and how it gets there.
     pub fn play<T: Param<CompositionObject>>(&self, on: T, what: &str, steps: &[(f32, f32, Way)], time: u64, times: i32) -> Result<()> {
         if !self.motion {
@@ -134,6 +165,17 @@ impl Ui {
         }
         a.SetDuration(ms(time))?;
         a.SetIterationCount(times)?;
+        start(on, what, &a)
+    }
+
+    /// Goes in straight lines through all of these, each with when it is there from 0 to 1.
+    pub fn trace<T: Param<CompositionObject>>(&self, on: T, what: &str, all: &[(f32, f32)], time: u64) -> Result<()> {
+        let a = self.c.CreateScalarKeyFrameAnimation()?;
+        let straight = self.c.CreateLinearEasingFunction()?;
+        for (at, to) in all {
+            a.InsertKeyFrameWithEasingFunction(*at, *to, &straight)?;
+        }
+        a.SetDuration(ms(time.max(1)))?;
         start(on, what, &a)
     }
 
@@ -171,7 +213,7 @@ impl Ui {
         let visual = self.c.CreateSpriteVisual()?;
         visual.SetBrush(&brush)?;
         visual.SetOpacity(0.0)?;
-        Ok(Layer { visual, brush, soft: OnceCell::new(), size })
+        Ok(Layer { visual, drawn: None, both: None, brush, soft: OnceCell::new(), size })
     }
 }
 
@@ -187,19 +229,64 @@ pub enum Way {
 /// Something drawn that comes and goes out of a blur.
 pub struct Layer {
     pub visual: SpriteVisual,
+    /// What is drawn on it.
+    drawn: Option<CompositionDrawingSurface>,
+    /// What it showed before and what it shows now, once one became the other.
+    both: Option<[SpriteVisual; 2]>,
     brush: CompositionSurfaceBrush,
     /// Only made for one that comes out of a blur.
     soft: OnceCell<CompositionEffectBrush>,
     pub size: (f32, f32),
 }
 
+fn whole(ui: &Ui, size: (f32, f32)) -> Vector2 {
+    Vector2 { x: (size.0 * ui.scale).ceil(), y: (size.1 * ui.scale).ceil() }
+}
+
 impl Layer {
     pub fn redraw(&mut self, ui: &Ui, size: (f32, f32), draw: impl FnOnce(&Canvas) -> Result<()>) -> Result<()> {
+        let new = ui.draw(size, draw)?;
+        self.part()?;
+        self.fit(ui, size)?;
+        self.brush.SetSurface(&new)?;
+        self.drawn = Some(new);
+        Ok(())
+    }
+
+    /// Exactly as many pixels as are drawn, or it would be stretched.
+    fn fit(&mut self, ui: &Ui, size: (f32, f32)) -> Result<()> {
         self.size = size;
-        // Exactly as many pixels as are drawn, or it would be stretched.
-        self.visual.SetSize(Vector2 { x: (size.0 * ui.scale).ceil(), y: (size.1 * ui.scale).ceil() })?;
-        self.visual.SetCenterPoint(ui.v3((size.0 / 2.0, size.1 / 2.0)))?;
-        self.brush.SetSurface(&ui.draw(size, draw)?)
+        self.visual.SetSize(whole(ui, size))?;
+        self.visual.SetCenterPoint(ui.v3((size.0 / 2.0, size.1 / 2.0)))
+    }
+
+    fn part(&mut self) -> Result<()> {
+        let all = self.visual.Children()?;
+        self.both.take().into_iter().flatten().try_for_each(|v| all.Remove(&v))
+    }
+
+    /// Draws something new, which fades in while what was there fades out.
+    pub fn melt(&mut self, ui: &Ui, size: (f32, f32), draw: impl FnOnce(&Canvas) -> Result<()>) -> Result<()> {
+        let Some(old) = self.drawn.take().filter(|_| ui.motion) else { return self.redraw(ui, size, draw) };
+        let (new, was) = (ui.draw(size, draw)?, self.size);
+        self.part()?;
+        self.fit(ui, size)?;
+        self.brush.SetSurface(None::<&ICompositionSurface>)?;
+        let one = |on: &CompositionDrawingSurface, of: (f32, f32), from: f32| -> Result<SpriteVisual> {
+            let v = ui.c.CreateSpriteVisual()?;
+            v.SetSize(whole(ui, of))?;
+            // Both have their middle at the same place.
+            v.SetOffset(ui.v3(((size.0 - of.0) / 2.0, (size.1 - of.1) / 2.0)))?;
+            v.SetBrush(&ui.c.CreateSurfaceBrushWithSurface(on)?)?;
+            v.SetOpacity(from)?;
+            self.visual.Children()?.InsertAtBottom(&v)?;
+            Ok(v)
+        };
+        let both = [one(&old, was, 1.0)?, one(&new, size, 0.0)?];
+        ui.ease(&both[0], "Opacity", 0.0, 150)?;
+        ui.ease(&both[1], "Opacity", 1.0, 220)?;
+        (self.both, self.drawn) = (Some(both), Some(new));
+        Ok(())
     }
 
     /// Comes or goes without a blur, for one that takes the place of another.

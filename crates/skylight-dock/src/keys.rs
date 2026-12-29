@@ -70,6 +70,22 @@ fn nothing() {
     unsafe { SendInput(&[press(KEYBD_EVENT_FLAGS(0)), press(KEYEVENTF_KEYUP)], size_of::<INPUT>() as i32) };
 }
 
+/// Whether the keyboard was switched with Windows and Space, until the first is let go.
+static SPACED: AtomicBool = AtomicBool::new(false);
+
+/// Whether letting go of a key may have switched the keyboard. With `win` held that is
+/// Space, and else two of `all`, which are Ctrl, Alt and Shift.
+fn switches(key: u32, win: bool, all: [bool; 3], spaced: bool) -> bool {
+    match VIRTUAL_KEY(key as u16) {
+        VK_SPACE => win,
+        VK_LWIN | VK_RWIN => spaced,
+        VK_LCONTROL | VK_RCONTROL => all[2],
+        VK_LMENU | VK_RMENU => all[2],
+        VK_LSHIFT | VK_RSHIFT => all[0] || all[1],
+        _ => false,
+    }
+}
+
 #[derive(Debug, PartialEq)]
 enum Verdict {
     Pass,
@@ -136,6 +152,14 @@ unsafe extern "system" fn heard(code: i32, what: WPARAM, about: LPARAM) -> LRESU
         let held = |k: VIRTUAL_KEY| GetAsyncKeyState(k.0 as i32) < 0;
         let free = ![VK_CONTROL, VK_SHIFT, VK_MENU].into_iter().any(held);
         let windows = [VK_LWIN.0, VK_RWIN.0].contains(&(key.vkCode as u16));
+        if !down {
+            let win = held(VK_LWIN) || held(VK_RWIN);
+            let space = key.vkCode == VK_SPACE.0 as u32 && win;
+            let spaced = if windows { SPACED.swap(false, Relaxed) } else { SPACED.fetch_or(space, Relaxed) };
+            if switches(key.vkCode, win, [VK_CONTROL, VK_MENU, VK_SHIFT].map(held), spaced) {
+                post(Event::Typing);
+            }
+        }
         let before = windows && held(VIRTUAL_KEY(key.vkCode as u16));
         let (now, opens) = alone(windows, down, before, free && !PAUSED.load(Relaxed), ALONE.load(Relaxed));
         ALONE.store(now, Relaxed);
@@ -178,6 +202,15 @@ mod tests {
         for other in [VK_D, VK_E, VK_L, VK_T, VK_V, VK_TAB, VK_LWIN, VK_SPACE] {
             assert_eq!(judge(other.0 as u32, true, true, 0), Verdict::Pass);
         }
+    }
+
+    #[test]
+    fn shortcuts_for_the_keyboard_are_noticed() {
+        let key = |k: VIRTUAL_KEY, win, all| switches(k.0 as u32, win, all, false);
+        assert!(key(VK_SPACE, true, [false; 3]) && !key(VK_SPACE, false, [false; 3]), "not each space that is typed");
+        assert!(key(VK_LSHIFT, false, [false, true, false]) && key(VK_LMENU, false, [false, false, true]) && key(VK_LCONTROL, false, [false, false, true]));
+        assert!(!key(VK_LSHIFT, false, [false; 3]) && !key(VK_LCONTROL, false, [false; 3]) && !key(VK_A, true, [true; 3]));
+        assert!(switches(VK_LWIN.0 as u32, false, [false; 3], true) && !key(VK_LWIN, false, [false; 3]));
     }
 
     #[test]

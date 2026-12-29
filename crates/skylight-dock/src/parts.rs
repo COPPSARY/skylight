@@ -103,6 +103,47 @@ const UNDER: Style = style(11.5, 540.0, Align::Center);
 const TITLE: Style = style(13.0, 620.0, Align::Left);
 const STATE: Style = style(11.5, 500.0, Align::Left);
 
+/// A ring that turns while something goes on. It is only made for that time.
+pub struct Ring(pub ShapeVisual);
+
+impl Ring {
+    /// Around a place in DIPs.
+    pub fn new(ui: &Ui, ink: Rgb, (x, y): (f32, f32)) -> Result<Self> {
+        const SIDE: f32 = 20.0;
+        let c = &ui.c;
+        let root = c.CreateShapeVisual()?;
+        root.SetSize(ui.v2((SIDE, SIDE)))?;
+        root.SetOffset(ui.v3((x - SIDE / 2.0, y - SIDE / 2.0)))?;
+        root.SetCenterPoint(Vector3 { x: ui.px(SIDE) / 2.0, y: ui.px(SIDE) / 2.0, z: 0.0 })?;
+        for (part, a) in [(1.0, 0.22), (0.3, 0.95)] {
+            let g = c.CreateEllipseGeometry()?;
+            g.SetCenter(Vector2 { x: ui.px(SIDE) / 2.0, y: ui.px(SIDE) / 2.0 })?;
+            g.SetRadius(Vector2 { x: ui.px(7.0), y: ui.px(7.0) })?;
+            g.SetTrimEnd(part)?;
+            let line = c.CreateSpriteShapeWithGeometry(&g)?;
+            line.SetStrokeThickness(ui.px(2.0))?;
+            line.SetStrokeStartCap(CompositionStrokeCap::Round)?;
+            line.SetStrokeEndCap(CompositionStrokeCap::Round)?;
+            line.SetStrokeBrush(&c.CreateColorBrushWithColor(color(ink, a))?)?;
+            root.Shapes()?.Append(&line)?;
+        }
+        root.SetOpacity(0.0)?;
+        ui.ease(&root, "Opacity", 1.0, 200)?;
+        ui.spin(&root)?;
+        Ok(Self(root))
+    }
+}
+
+/// Without its numbers, as one that only counts should not fade each time.
+fn letters(sign: char, words: &Option<Words>) -> String {
+    let text = match words {
+        None => String::new(),
+        Some(Words::Name(t) | Words::Under(t)) => t.clone(),
+        Some(Words::Beside(a, b, _)) => format!("{a}\n{b}"),
+    };
+    text.chars().filter(|c| !c.is_ascii_digit()).chain([sign]).collect()
+}
+
 /// A button with fully round or only rounded ends. It swells and lights up where it
 /// is pressed, and gives way when it is pulled.
 pub struct Round {
@@ -134,6 +175,11 @@ pub struct Round {
     /// is needed, which it mostly never is.
     ready: [bool; 2],
     over: Option<(f32, f32)>,
+    /// Turns in the place of its sign while what it switches is on its way.
+    works: bool,
+    ring: Option<Ring>,
+    /// Whether it was on, and what it said.
+    said: Option<(bool, String)>,
 }
 
 impl Round {
@@ -198,7 +244,7 @@ impl Round {
         for s in &signs {
             root.Children()?.InsertAtTop(&s.visual)?;
         }
-        Ok(Self { root, face, cover, wash, full, white, light, shine, rim, lines, signs, sign, more, words: None, hue: None, at, far, drawn: None, ready: [false; 2], over: None })
+        Ok(Self { root, face, cover, wash, full, white, light, shine, rim, lines, signs, sign, more, words: None, hue: None, at, far, drawn: None, ready: [false; 2], over: None, works: false, ring: None, said: None })
     }
 
     pub fn hued(mut self, hue: [Rgb; 2]) -> Self {
@@ -217,6 +263,24 @@ impl Round {
     pub fn sign(&mut self, sign: char) {
         if std::mem::replace(&mut self.sign.0, sign) != sign {
             self.drawn = None;
+        }
+    }
+
+    /// Whether something goes on that it has to show.
+    pub fn work(&mut self, on: bool) {
+        if std::mem::replace(&mut self.works, on) != on {
+            self.drawn = None;
+        }
+    }
+
+    /// The middle of its sign.
+    fn middle(&self) -> (f32, f32) {
+        let (w, h) = (self.at.2, self.at.3);
+        match (&self.words, self.more) {
+            (Some(Words::Beside(..)), _) => (FROM / 2.0, h / 2.0),
+            (Some(Words::Under(_)), _) => (w / 2.0, h / 2.0 - 10.0),
+            (_, More::Split(at)) => (at / 2.0, h / 2.0),
+            _ => (w / 2.0, h / 2.0),
         }
     }
 
@@ -247,12 +311,26 @@ impl Round {
         }
         if !std::mem::replace(&mut self.ready[on as usize], true) {
             let size = (self.at.2, self.at.3);
-            let (sign, more, words) = (self.sign, self.more, &self.words);
+            let (sign, more, words) = ((if self.works { ' ' } else { self.sign.0 }, self.sign.1), self.more, &self.words);
             let ink = if on { over(hue) } else { ink };
-            self.signs[on as usize].redraw(ui, size, |c| match words {
+            let draw = |c: &Canvas| match words {
                 Some(w) => write(ui, c, ink, size, sign, more, w),
                 None => paint(ui, c, ink, size, sign, more),
-            })?;
+            };
+            let says = Some((on, letters(sign.0, words)));
+            // One that is switched fades as a whole already.
+            let melts = self.said.as_ref().is_some_and(|s| s.0 == on) && self.said != says;
+            let layer = &mut self.signs[on as usize];
+            if melts { layer.melt(ui, size, draw)? } else { layer.redraw(ui, size, draw)? }
+            self.said = says;
+            if let Some(old) = self.ring.take() {
+                self.root.Children()?.Remove(&old.0)?;
+            }
+            if self.works {
+                let ring = Ring::new(ui, ink, self.middle())?;
+                self.root.Children()?.InsertAtTop(&ring.0)?;
+                self.ring = Some(ring);
+            }
         }
         ui.ease(&self.full, "Opacity", if !on { 0.0 } else if self.hue.is_some() { 1.0 } else { 0.92 }, 160)?;
         self.signs[0].fade(ui, !on, 160)?;
@@ -666,6 +744,14 @@ mod tests {
         assert!(wide > tall && tall > 1.0, "longer the way it is pulled: {wide} {tall}");
         let (wide, tall) = shape((0.0, 0.0), (167.0, 78.0)).1;
         assert!(((wide - 1.0) * 167.0 - 4.0).abs() < 0.01 && ((tall - 1.0) * 78.0 - 4.0).abs() < 0.01, "a large one swells as much");
+    }
+
+    #[test]
+    fn only_other_words_fade() {
+        let says = |title: &str, state: &str| letters('a', &Some(Words::Beside(title.into(), state.into(), None)));
+        assert_eq!(says("24:59", "Focus"), says("24:58", "Focus"));
+        assert_ne!(says("Wi-Fi", "Connecting"), says("Wi-Fi", "Home"));
+        assert_ne!(letters('a', &None), letters('b', &None));
     }
 
     #[test]

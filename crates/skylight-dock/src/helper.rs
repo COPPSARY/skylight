@@ -4,6 +4,7 @@
 //!
 //! Both sides talk in lines of JSON.
 
+use crate::ask::wifi::{No, Wifi};
 use crate::event::{post, Event};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -193,6 +194,15 @@ pub fn run() {
             "faces" => {
                 let ids = v["ids"].as_array().into_iter().flatten().filter_map(|i| i.as_str().map(Into::into)).collect();
                 faces.ask(ids, v["side"].as_u64().unwrap_or(64) as u32);
+                continue;
+            }
+            "join" => {
+                let (name, profile, key) = (text("name").to_string(), text("profile").to_string(), v["key"].as_str().map(str::to_string));
+                // It takes some seconds, in which others are answered.
+                apart(move || {
+                    let done = Wifi::open().map_or(Err(No::Other), |w| w.join(&name, &profile, key.as_deref()));
+                    tell(&json!({ "joined": name, "ok": done.is_ok(), "key": done == Err(No::Key) }))
+                });
                 continue;
             }
             "drop" => {

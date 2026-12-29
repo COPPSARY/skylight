@@ -16,6 +16,7 @@ use crate::motion::{Layer, Rgb, Ui, CALM};
 use crate::parts::{pixels, Round, Thumb};
 use crate::render::text::{style, Align, Style};
 use crate::render::Canvas;
+use crate::scroll::finger;
 use crate::slot::{Key, RED};
 use crate::stage;
 use bands::Bands;
@@ -207,6 +208,8 @@ pub struct Panel {
     thumbs: Vec<isize>,
     shot: Option<Shot>,
     look: Option<Look>,
+    /// How far the wheel is on its way to another month.
+    turned: f32,
     /// The colour of the words that scroll.
     inked: Option<Rgb>,
     pub shown: bool,
@@ -309,7 +312,7 @@ impl Panel {
         root.SetScale(Vector3 { x: from, y: from, z: 1.0 })?;
         let mut me = Self {
             window, _target: target, root, glass, body, pics, thumb, chips, held: None, kind, key, size, area: RECT::default(), origin, scale: s, sel: None,
-            boxes: vec![], bands, thumbs: vec![], shot: None, look: None, inked: None, shown: false, before: None,
+            boxes: vec![], bands, thumbs: vec![], shot: None, look: None, turned: 0.0, inked: None, shown: false, before: None,
         };
         me.fit(ui, false)?;
         me.draw(ui)?;
@@ -386,11 +389,25 @@ impl Panel {
         }
     }
 
-    /// Where all of it is now, as far as it is seen.
+    /// Where all of it rests, as far as it is seen then.
     fn place(&mut self) {
         if let (Some((all, fixed)), Some(b)) = (self.long(), &self.bands) {
-            self.boxes = all.into_iter().map(|a| b.seen(a)).chain(fixed).collect();
+            self.boxes = all.into_iter().map(|a| b.seen(a, b.scroll.to())).chain(fixed).collect();
         }
+    }
+
+    /// The milliseconds until nothing scrolls any more.
+    pub fn moves(&self) -> u32 {
+        self.bands.as_ref().map_or(0, |b| b.scroll.left())
+    }
+
+    /// Lights up what came below the pointer.
+    pub fn settle(&mut self, ui: &Ui, at: (i32, i32)) -> Result<()> {
+        if self.long().is_none() || self.sel.is_some() {
+            return Ok(());
+        }
+        self.sel = match self.hit(at) { Some(Hit::Row(i) | Hit::Close(i)) => Some(i), _ => None };
+        self.light(ui, false)
     }
 
     /// Draws what scrolled into sight.
@@ -419,19 +436,25 @@ impl Panel {
         if let (Kind::Day(d), Some(b)) = (&mut self.kind, &self.bands) {
             // Over the month it goes to the next one.
             if y > b.at.1 + b.at.3 {
-                d.turn(if by > 0.0 { -1 } else { 1 });
-                self.draw(ui)?;
+                // A touchpad gets there in many small steps.
+                self.turned = if self.turned * by < 0.0 { by } else { self.turned + by };
+                let whole = self.turned.trunc();
+                if whole != 0.0 {
+                    self.turned -= whole;
+                    d.turn(-whole as i32);
+                    self.draw(ui)?;
+                }
                 return Ok(false);
             }
         }
         let Some(b) = &mut self.bands else { return Ok(false) };
-        if !b.scroll(ui, b.scrolled - by * 92.0)? {
+        if !b.go(ui, b.scroll.to() - by * 92.0, finger(by))? {
             return Ok(false);
         }
         self.fill(ui)?;
         self.place();
-        // Something else is below the pointer.
-        self.sel = match self.hit(at) { Some(Hit::Row(i) | Hit::Close(i)) => Some(i), _ => None };
+        // What is below the pointer lights up once it rests there.
+        self.sel = None;
         self.light(ui, false)?;
         Ok(true)
     }
@@ -670,7 +693,7 @@ impl Panel {
             }
             let to = start::nearest(&all, self.sel, way);
             if let (true, Some(b)) = (to < scrolls, &mut self.bands) {
-                b.scroll(ui, b.reach(all[to]))?;
+                b.go(ui, b.reach(all[to]), false)?;
                 self.fill(ui)?;
             }
             self.place();
@@ -691,11 +714,15 @@ impl Panel {
             return None;
         }
         let (x, y) = ((x - self.area.left) as f32 / self.scale, (y - self.area.top) as f32 / self.scale);
-        let i = self.boxes.iter().position(|b| x >= b.0 && x < b.0 + b.2 && y >= b.1 && y < b.1 + b.3);
+        // While it moves they are not yet where they will rest.
+        let moving = if self.moves() > 0 { self.long().zip(self.bands.as_ref()) } else { None };
+        let now: Option<Vec<_>> = moving.map(|((all, fixed), b)| all.into_iter().map(|a| b.seen(a, b.scroll.now())).chain(fixed).collect());
+        let boxes = now.as_ref().unwrap_or(&self.boxes);
+        let i = boxes.iter().position(|b| x >= b.0 && x < b.0 + b.2 && y >= b.1 && y < b.1 + b.3);
         Some(match (i, &self.kind) {
             (Some(i), Kind::Shots(_)) if y < self.boxes[i].1 + HEAD && x > self.boxes[i].0 + self.boxes[i].2 - 34.0 => Hit::Close(i),
             (Some(i), Kind::Day(d)) if i < d.notes.len() && self.bands.as_ref().is_some_and(|b| {
-                let top = b.at.1 + d.places()[i].1 - b.scrolled;
+                let top = b.at.1 + d.places()[i].1 - b.scroll.now();
                 day::on_cross(b.at.2, (x - b.at.0, y - top))
             }) => Hit::Close(i),
             (Some(i), _) => Hit::Row(i),

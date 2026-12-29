@@ -1,9 +1,11 @@
 //! Quick settings, as the dock opens and answers them.
 
 use super::*;
-use crate::ask::{awake, load::Load, screen::Screen};
+use crate::ask::{awake, load::Load, power, screen::Screen};
+use crate::ask::wifi::fits;
+use crate::doing::Doing;
 use crate::panel::piece::{self, Piece, Tile};
-use crate::panel::quick::{line, title, Board, Card, Clock, Ears, Talk, Do, Known, Line, LineKind, List, Slide, Song, COVER, MOST_HIGH as MOST};
+use crate::panel::quick::{line, title, works, Board, Secret, Card, Clock, Ears, Talk, Do, Known, Line, LineKind, List, Slide, Song, COVER, MOST_HIGH as MOST};
 use std::time::Duration;
 
 /// What Skylight told about itself.
@@ -36,10 +38,19 @@ pub struct Quick {
     screen: Option<Screen>,
     /// Questions are counted, as an old answer must not undo a new switch.
     asked: u64,
+    /// When the last one was asked that was not answered yet.
+    waiting: Option<Instant>,
+    /// Since when Wi-Fi and Bluetooth do what they are doing.
+    began: [Option<Instant>; 2],
+    /// What the lists were filled with last.
+    nets: Option<Value>,
+    nears: Option<Value>,
     /// How often the list was asked for since it opened.
     looks: u32,
     /// The song that its picture is there of.
     cover: String,
+    /// The password that is asked for in the list.
+    key: Option<Secret>,
     pub isle: Isle,
     /// What drawing it needed was let go.
     settled: bool,
@@ -52,6 +63,10 @@ pub struct Quick {
 
 /// How often it asks again while it is open.
 const AGAIN: u32 = 2500;
+/// And while something is on its way.
+const SOON: u32 = 500;
+/// An answer that takes longer than this does not come any more.
+const LOST: Duration = Duration::from_secs(20);
 
 impl Dock {
     pub fn quick(&mut self) -> Result<()> {
@@ -69,6 +84,7 @@ impl Dock {
         self.quick.cover.clear();
         self.quick.load = Load::default();
         self.quick.settled = false;
+        (self.quick.nets, self.quick.nears, self.quick.waiting) = (None, None, None);
         self.quick.known.load = self.quick.load.read();
         self.read_known();
         self.drop_leaving()?;
@@ -204,6 +220,12 @@ impl Dock {
                 k.song = None;
             }
             k.holds |= like.contains("holds");
+            let name = like.split_once('=').map_or("Home", |l| l.1).to_string();
+            for (what, does) in [("joins", Doing::Join(name.clone())), ("fails", Doing::Failed(name)), ("looks", Doing::Look), ("turns", Doing::TurnOn)] {
+                if like.contains(what) {
+                    (k.wifi_does, k.blue_does) = (Some(does.clone()), Some(does));
+                }
+            }
         }
     }
 
@@ -287,6 +309,22 @@ impl Dock {
                 let own = k.screen.map(|s| one("This screen", s, ""));
                 own.into_iter().chain(k.monitors.iter().map(|(id, name, level)| one(name, *level, id))).collect()
             }
+            List::Power => {
+                let mut all = vec![title(&format!("{}%, {}", k.status.battery.unwrap_or_default().0, piece::lasts(k).to_lowercase()))];
+                // Not on a plan of one's own, which has none.
+                if k.mode.is_some() {
+                    all.extend(power::NAMED.iter().enumerate().map(|(i, (name, sign))| {
+                        let busy = k.mode_to == Some(i);
+                        let note = if busy { "Switching\u{2026}" } else { "" }.into();
+                        Line { on: k.mode_to.is_none() && k.mode == Some(i), busy, note, ..line(name, *sign, Do::Mode(i)) }
+                    }));
+                }
+                all.push(Line { note: if k.saver { "On" } else { "Off" }.into(), ..line("Energy saver", '\u{ec0a}', Do::Open("ms-settings:batterysaver")) });
+                all.push(line("Power settings", '\u{e713}', Do::Open("ms-settings:powersleep")));
+                all
+            }
+            List::Wifi => return self.list_nets(),
+            List::Blue => return self.list_near(),
             _ => return Ok(()),
         };
         self.fill(list, lines)
@@ -380,7 +418,14 @@ impl Dock {
     pub(super) fn turn(&mut self, what: &str) {
         self.quick.known.turn(what);
         let to = self.quick.known.on(what);
+        let doing = if to { Doing::TurnOn } else { Doing::TurnOff };
+        match what {
+            "wifi" => self.doing(0, Some(doing)),
+            "blue" => self.doing(1, Some(doing)),
+            _ => {}
+        }
         self.quick.asked += 1;
+        self.quick.waiting = Some(Instant::now());
         self.ask(json!({ "do": "set", "what": what, "to": to, "n": self.quick.asked }));
     }
 
@@ -389,7 +434,43 @@ impl Dock {
         if self.quick.board.as_ref().is_some_and(Board::long) { self.does(Some(Do::Edit(true))) } else { Ok(()) }
     }
 
+    /// What Wi-Fi (0) or Bluetooth (1) does from now on.
+    fn doing(&mut self, which: usize, now: Option<Doing>) {
+        let k = &mut self.quick.known;
+        let to = if which == 0 { &mut k.wifi_does } else { &mut k.blue_does };
+        if *to != now {
+            self.quick.began[which] = now.is_some().then(Instant::now);
+            *to = now;
+        }
+    }
+
+    /// Whether something is on its way, or was told just now.
+    fn busy(&self) -> bool {
+        let k = &self.quick.known;
+        k.wifi_does.is_some() || k.blue_does.is_some() || k.mode_to.is_some()
+    }
+
+    /// Goes on with what they do, by what is known now.
+    fn go_on(&mut self) {
+        if matches!(&self.quick.known.wifi_does, Some(Doing::Join(to)) if self.quick.known.name.as_ref() == Some(to)) {
+            self.doing(0, None);
+        }
+        let k = &self.quick.known;
+        let now = [(k.wifi_does.clone(), k.on("wifi"), k.name.is_some()), (k.blue_does.clone(), k.on("blue"), k.near.is_some())];
+        for (i, (does, on, there)) in now.into_iter().enumerate() {
+            // The switch shows already what was asked for, so only an answer counts.
+            let since = self.quick.began[i].map_or(Duration::ZERO, |b| b.elapsed());
+            let next = does.and_then(|d| d.next(on, there, since));
+            self.doing(i, next);
+        }
+    }
+
     pub(super) fn ask_quick(&mut self) {
+        // Another question would make the answer to this one an old one.
+        if self.quick.waiting.is_some_and(|w| w.elapsed() < LOST) {
+            return;
+        }
+        self.quick.waiting = Some(Instant::now());
         self.quick.asked += 1;
         self.ask(json!({ "do": "quick", "n": self.quick.asked }));
     }
@@ -460,7 +541,7 @@ impl Dock {
         // Looking around for networks takes some seconds, so not each time.
         let scan = self.quick.looks % 4 == 1;
         self.ask(match list {
-            List::Awake | List::Timer | List::Card(_) | List::Screens => return,
+            List::Awake | List::Timer | List::Card(_) | List::Screens | List::Power => return,
             List::Wifi => json!({ "do": "nets", "to": scan }),
             List::Blue => json!({ "do": "near" }),
             List::Sound => json!({ "do": "sounds" }),
@@ -472,10 +553,14 @@ impl Dock {
         if self.quick.board.is_none() {
             return Ok(());
         }
-        self.start(Timer::Quick, AGAIN);
+        let busy = self.busy();
+        self.start(Timer::Quick, if busy { SOON } else { AGAIN });
         self.ask_quick();
         self.ask_song();
         self.ask_list();
+        if self.quick.known.blue_does.is_some() {
+            self.ask(json!({ "do": "near" }));
+        }
         self.quick.known.load = self.quick.load.read();
         self.renew_board()?;
         if !std::mem::replace(&mut self.quick.settled, true) {
@@ -485,9 +570,18 @@ impl Dock {
     }
 
     pub(super) fn told_quick(&mut self, v: &Value) -> Result<()> {
+        if let Some(what) = v["failed_to"].as_str() {
+            link::alert("Could not switch", "Windows did not allow it", "alert", None);
+            match what {
+                "wifi" => self.doing(0, None),
+                "blue" => self.doing(1, None),
+                _ => {}
+            }
+        }
         if v["n"].as_u64() != Some(self.quick.asked) {
             return Ok(());
         }
+        self.quick.waiting = None;
         let (q, k) = (&v["quick"], &mut self.quick.known);
         let is = |what: &str| q[what].as_bool();
         k.asked = true;
@@ -495,14 +589,169 @@ impl Dock {
         k.mic = is("mic");
         k.dark = is("dark").unwrap_or(false);
         k.name = q["name"].as_str().map(str::to_string);
-        if v["failed_to"].is_string() {
-            link::alert("Could not switch", "Windows did not allow it", "alert", None);
+        k.mode = q["mode"].as_u64().map(|m| m as usize);
+        if k.blue == Some(false) {
+            k.near = None;
         }
+        self.go_on();
         self.told_quiet()?;
+        self.renew_board()?;
+        self.list_nets()?;
+        self.list_near()
+    }
+
+    /// Whether Windows took another power mode.
+    pub(super) fn told_mode(&mut self, v: &Value) -> Result<()> {
+        let k = &mut self.quick.known;
+        (k.mode, k.mode_to) = (v["now"].as_u64().map(|m| m as usize), None);
+        if v["done"].as_bool() != Some(true) {
+            link::alert("Could not switch", "Windows kept its power mode", "alert", None);
+        }
         self.renew_board()
     }
 
+    /// Whether a network is being joined, which does not take for ever.
+    pub(super) fn joining(&self) -> bool {
+        matches!(self.quick.known.wifi_does, Some(Doing::Join(_))) && self.quick.began[0].is_some_and(|b| b.elapsed() < Duration::from_secs(45))
+    }
+
+    /// How joining a network ended, and whether that is because of its password.
+    pub(super) fn told_joined(&mut self, name: &str, ok: bool, key: bool) -> Result<()> {
+        if self.quick.known.wifi_does != Some(Doing::Join(name.into())) {
+            return Ok(());
+        }
+        self.doing(0, (!ok).then(|| Doing::Failed(name.into())));
+        let open = self.quick.board.as_ref().and_then(Board::open_list) == Some(List::Wifi);
+        if !ok && key && open && self.quick.key.is_none() {
+            self.doing(0, None);
+            self.quick.key = Some(Secret { net: name.into(), note: "Wrong password", ..Default::default() });
+        } else if !ok && self.quick.board.is_none() {
+            link::alert("Could not connect", name, "alert", None);
+        }
+        if ok {
+            // Windows is asked again, but until then this is what is true.
+            self.quick.known.name = Some(name.into());
+            for n in self.quick.nets.iter_mut().filter_map(|v| v["nets"].as_array_mut()).flatten() {
+                n["on"] = json!(n["name"] == *name);
+            }
+        }
+        self.ask_quick();
+        self.ask_list();
+        self.start(Timer::Quick, SOON);
+        self.renew_board()?;
+        self.list_nets()?;
+        self.show_key()
+    }
+
     pub(super) fn told_nets(&mut self, v: &Value) -> Result<()> {
+        // They stay in their places while someone types below one of them.
+        if self.quick.key.is_some() && self.quick.nets.is_some() {
+            return Ok(());
+        }
+        self.quick.nets = Some(v.clone());
+        self.list_nets()
+    }
+
+    // ---- The password of a network ----
+
+    /// Asks for it right below the network, or no longer.
+    fn ask_key(&mut self, net: Option<String>) -> Result<()> {
+        self.quick.key = net.filter(|n| self.quick.key.as_ref().is_none_or(|k| k.net != *n)).map(|net| Secret { net, ..Default::default() });
+        self.list_nets()?;
+        self.show_key()
+    }
+
+    fn show_key(&mut self) -> Result<()> {
+        self.quick.board.as_mut().map_or(Ok(()), |b| b.reveal(&self.ui))
+    }
+
+    fn change_key(&mut self, change: impl FnOnce(&mut Secret)) -> Result<()> {
+        if let Some(k) = &mut self.quick.key {
+            change(k);
+        }
+        self.list_nets()
+    }
+
+    /// True if a letter went into it.
+    pub(super) fn typed_key(&mut self, c: char) -> Result<bool> {
+        if self.quick.key.is_none() || self.quick.board.is_none() {
+            return Ok(false);
+        }
+        if !c.is_control() {
+            self.change_key(|k| k.put(c))?;
+        }
+        Ok(true)
+    }
+
+    /// The keys while it is typed. None if they are for something else.
+    fn key_key(&mut self, key: VIRTUAL_KEY, ctrl: bool) -> Result<Option<bool>> {
+        if self.quick.key.is_none() {
+            return Ok(None);
+        }
+        match key {
+            VK_ESCAPE => self.ask_key(None)?,
+            VK_RETURN => self.use_key()?,
+            VK_BACK => self.change_key(|k| {
+                k.note = "";
+                let left = if ctrl { 0 } else { k.text.len().saturating_sub(1) };
+                k.text.truncate(left);
+            })?,
+            VK_V if ctrl => {
+                let window = self.quick.board.as_ref().map(|b| b.window).unwrap_or_default();
+                let pasted = crate::clip::read(window).unwrap_or_default();
+                self.change_key(|k| pasted.trim_end_matches(['\r', '\n']).chars().for_each(|c| k.put(c)))?;
+            }
+            // There is only one place to type in.
+            VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT | VK_TAB => {}
+            _ => return Ok(Some(false)),
+        }
+        Ok(Some(true))
+    }
+
+    /// Joins the network with what was typed.
+    fn use_key(&mut self) -> Result<()> {
+        if !self.quick.key.as_ref().is_some_and(|k| fits(&k.text)) {
+            return self.change_key(|k| k.note = "At least 8 characters");
+        }
+        let Some(k) = self.quick.key.take() else { return Ok(()) };
+        self.join_net(k.net, Some(k.text))
+    }
+
+    fn join_net(&mut self, net: String, key: Option<String>) -> Result<()> {
+        self.quick.key = None;
+        let all = self.quick.nets.as_ref().and_then(|v| v["nets"].as_array());
+        let profile = all.into_iter().flatten().find(|n| n["name"] == *net).map(|n| n["profile"].clone()).unwrap_or_default();
+        #[cfg(debug_assertions)]
+        if crate::stage::trying() {
+            // Only for how it looks. It must not take the connection of whoever tries it.
+            self.doing(0, Some(Doing::Join(net.clone())));
+            if std::env::var("DOCK_LIKE").is_ok_and(|l| l.contains("wrong")) {
+                return self.told_joined(&net, false, true);
+            }
+            return self.list_nets();
+        }
+        self.ask(json!({ "do": "join", "name": net, "profile": profile, "key": key }));
+        self.doing(0, Some(Doing::Join(net)));
+        self.start(Timer::Quick, SOON);
+        self.renew_board()?;
+        self.list_nets()
+    }
+
+    /// The networks, with what happens to them right now.
+    fn list_nets(&mut self) -> Result<()> {
+        if self.quick.board.as_ref().and_then(Board::open_list) != Some(List::Wifi) {
+            return Ok(());
+        }
+        let does = self.quick.known.wifi_does.clone();
+        let settings = line("Wi-Fi settings", '\u{e713}', Do::Open("ms-settings:network-wifi"));
+        if let Some(d @ (Doing::TurnOn | Doing::TurnOff)) = &does {
+            return self.fill(List::Wifi, vec![works(&d.says().replace("Turning", "Turning Wi-Fi")), settings]);
+        }
+        if !self.quick.known.on("wifi") {
+            self.quick.key = None;
+            return self.fill(List::Wifi, vec![title("Wi-Fi is off"), settings]);
+        }
+        let v = self.quick.nets.clone().unwrap_or_default();
         let mut lines = vec![];
         if v["closed"].as_bool() == Some(true) {
             lines.push(line("Turn on location to see networks", '\u{e81d}', Do::Open("ms-settings:privacy-location")));
@@ -513,27 +762,56 @@ impl Dock {
             let on = n["on"].as_bool().unwrap_or(false);
             let act = match text("profile") {
                 _ if on => Do::Open("ms-settings:network-wifi"),
-                // Windows asks for the password itself.
-                "" => Do::Open("ms-availablenetworks:"),
-                known => Do::Join(known.into()),
+                "" if text("asks") == "key" => Do::Key(text("name").into()),
+                // It asks for more than a password, such as the name of the user.
+                "" if text("asks") == "more" => Do::Open("ms-availablenetworks:"),
+                _ => Do::Join(text("name").into()),
             };
-            let note = if on { "Connected" } else if !text("profile").is_empty() { "Saved" } else if n["lock"].as_bool() == Some(true) { "Locked" } else { "Open" };
-            lines.push(Line { on, note: note.into(), ..line(text("name"), sign, act) });
+            let (joins, failed) = match &does {
+                Some(Doing::Join(n)) => (n == text("name"), false),
+                Some(Doing::Failed(n)) => (false, n == text("name")),
+                _ => (false, false),
+            };
+            let on = on && !joins;
+            let key = self.quick.key.as_ref().filter(|k| k.net == text("name"));
+            let note = if let Some(k) = key.filter(|k| !k.note.is_empty()) { k.note } else if let (true, Some(d)) = (joins || failed, &does) { d.says() } else if on { "Connected" } else if !text("profile").is_empty() { "Saved" } else if n["lock"].as_bool() == Some(true) { "Locked" } else { "Open" };
+            lines.push(Line { on, busy: joins, note: note.into(), ..line(text("name"), sign, act) });
+            lines.extend(key.map(|k| Line { kind: LineKind::Key(k.clone()), ..line("Password", ' ', Do::Nothing) }));
         }
         if lines.is_empty() {
-            lines.push(title(if self.quick.known.on("wifi") { "Looking for networks" } else { "Wi-Fi is off" }));
+            lines.push(works("Looking for networks\u{2026}"));
         }
-        lines.push(line("Wi-Fi settings", '\u{e713}', Do::Open("ms-settings:network-wifi")));
+        lines.push(settings);
         self.fill(List::Wifi, lines)
     }
 
     pub(super) fn told_near(&mut self, v: &Value) -> Result<()> {
+        self.quick.nears = Some(v.clone());
+        let on = self.quick.known.on("blue");
+        self.quick.known.near = v["near"].as_array().into_iter().flatten().filter(|d| on && d["on"].as_bool() == Some(true))
+            .find_map(|d| d["name"].as_str().map(str::to_string));
+        self.list_near()?;
+        self.renew_board()
+    }
+
+    /// The devices, with what Bluetooth does right now.
+    fn list_near(&mut self) -> Result<()> {
+        if self.quick.board.as_ref().and_then(Board::open_list) != Some(List::Blue) {
+            return Ok(());
+        }
+        let settings = line("Bluetooth settings", '\u{e713}', Do::Open("ms-settings:bluetooth"));
+        let does = self.quick.known.blue_does.clone();
+        if let Some(d @ (Doing::TurnOn | Doing::TurnOff)) = &does {
+            return self.fill(List::Blue, vec![works(&d.says().replace("Turning", "Turning Bluetooth")), settings]);
+        }
+        let Some(v) = self.quick.nears.clone() else {
+            return self.fill(List::Blue, vec![works("Looking for your devices\u{2026}"), settings]);
+        };
         let all: Vec<(&str, bool)> = v["near"].as_array().into_iter().flatten()
             .map(|d| (d["name"].as_str().unwrap_or_default(), d["on"].as_bool().unwrap_or(false))).collect();
         // Windows keeps saying that a device is in use for a while.
         let there = self.quick.known.on("blue");
         let all: Vec<_> = all.into_iter().map(|(name, on)| (name, on && there)).collect();
-        self.quick.known.near = all.iter().find(|d| d.1).map(|d| d.0.to_string());
         let mut lines: Vec<Line> = all.iter().map(|(name, on)| Line {
             on: *on, note: if *on { "Connected" } else { "" }.into(), ..line(name, '\u{e702}', Do::Open("ms-settings:bluetooth"))
         }).collect();
@@ -542,9 +820,11 @@ impl Dock {
         } else if lines.is_empty() {
             lines.push(title("No devices yet"));
         }
-        lines.push(line("Bluetooth settings", '\u{e713}', Do::Open("ms-settings:bluetooth")));
-        self.fill(List::Blue, lines)?;
-        self.renew_board()
+        if there && does == Some(Doing::Look) {
+            lines.insert(0, works("Waiting for your devices\u{2026}"));
+        }
+        lines.push(settings);
+        self.fill(List::Blue, lines)
     }
 
     pub(super) fn told_sounds(&mut self, v: &Value) -> Result<()> {
@@ -581,7 +861,13 @@ impl Dock {
 
     fn fill(&mut self, list: List, lines: Vec<Line>) -> Result<()> {
         match &mut self.quick.board {
-            Some(b) if b.open_list() == Some(list) => b.fill(&self.ui, lines),
+            Some(b) if b.open_list() == Some(list) => {
+                if b.fill(&self.ui, lines)? {
+                    // What is no longer in it has faded by then.
+                    self.start(Timer::Leaving, 420);
+                }
+                Ok(())
+            }
             _ => Ok(()),
         }
     }
@@ -592,9 +878,10 @@ impl Dock {
             Do::Turn(what) => {
                 self.turn(what);
                 // It takes a moment until there is a network, or a device.
-                self.start(Timer::Quick, 1200);
+                self.start(Timer::Quick, SOON);
                 self.quick.looks = 0;
-                return self.renew_board();
+                self.renew_board()?;
+                return self.own_list();
             }
             Do::Level(Slide::Screen, to) => {
                 if let Some(s) = &self.quick.screen {
@@ -620,7 +907,7 @@ impl Dock {
                 if let Some(b) = &mut self.quick.board {
                     b.unfold(&self.ui, list)?;
                 }
-                self.quick.looks = 0;
+                (self.quick.looks, self.quick.key) = (0, None);
                 self.ask_list();
                 return self.own_list();
             }
@@ -675,7 +962,18 @@ impl Dock {
                 });
             }
             Do::Back => return self.fold().map(|_| ()),
-            Do::Join(name) => self.ask(json!({ "do": "join", "name": name })),
+            Do::Join(name) => {
+                return self.join_net(name, None);
+            }
+            Do::Key(net) => return self.ask_key(Some(net)),
+            Do::KeySeen => return self.change_key(|k| k.seen = !k.seen),
+            Do::KeyUse => return self.use_key(),
+            Do::Mode(to) if self.quick.known.mode_to.is_some() || self.quick.known.mode == Some(to) => {}
+            Do::Mode(to) => {
+                self.quick.known.mode_to = Some(to);
+                self.ask(json!({ "do": "mode", "to": to }));
+                return self.renew_board();
+            }
             Do::Speaker(id) => self.ask(json!({ "do": "speaker", "id": id })),
             Do::Open(what) => {
                 self.close_panel();
@@ -728,6 +1026,7 @@ impl Dock {
 
     /// From a list back to the tiles. False if it is there already.
     fn fold(&mut self) -> Result<bool> {
+        self.quick.key = None;
         let Some(b) = &mut self.quick.board else { return Ok(false) };
         let folded = b.fold(&self.ui)?;
         if folded {
@@ -737,6 +1036,9 @@ impl Dock {
     }
 
     pub(super) fn key_board(&mut self, key: VIRTUAL_KEY, ctrl: bool) -> Result<bool> {
+        if let Some(used) = self.key_key(key, ctrl)? {
+            return Ok(used);
+        }
         let Some(b) = &mut self.quick.board else { return Ok(false) };
         let editing = b.editing();
         let does = match key {
@@ -775,15 +1077,40 @@ impl Dock {
 
     pub fn wheel_panel(&mut self, by: f32) -> Result<()> {
         if let Some(p) = &mut self.panel {
-            return if p.wheel(&self.ui, stage::pointer(), by)? { self.faces() } else { Ok(()) };
+            let moved = p.wheel(&self.ui, stage::pointer(), by)?;
+            self.scrolled()?;
+            return if moved { self.faces() } else { Ok(()) };
         }
         let Some(b) = &mut self.quick.board else { return Ok(()) };
         let does = b.wheel(&self.ui, stage::pointer(), by)?;
+        self.scrolled()?;
         self.does(does)
+    }
+
+    /// What is below the pointer changes while something scrolls.
+    pub(super) fn scrolled(&mut self) -> Result<()> {
+        let at = stage::pointer();
+        if let Some(p) = &mut self.panel {
+            // Its light does not move with what scrolls, so it waits.
+            return match p.moves() {
+                0 => p.settle(&self.ui, at),
+                left => Ok(self.start(Timer::Scrolled, left + 10)),
+            };
+        }
+        let Some(b) = &mut self.quick.board else { return Ok(()) };
+        let left = b.moves();
+        if left == 0 || b.open_list().is_some() {
+            b.settle(&self.ui, at)?;
+        }
+        if left > 0 {
+            self.start(Timer::Scrolled, left.min(60) + 5);
+        }
+        Ok(())
     }
 
     pub(super) fn drop_panel(&mut self) {
         self.panel = None;
+        self.quick.key = None;
         self.quick.early = None;
         self.quick.ahead = None;
         if self.quick.board.as_ref().is_some_and(Board::editing) {
