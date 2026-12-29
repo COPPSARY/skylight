@@ -1,0 +1,25 @@
+What Skylight sends over the internet
+
+Skylight has no accounts, no ads and no tracking. What you type, copy, play or write stays on this computer, except for what is listed here.
+
+ON UNLESS YOU TURN IT OFF
+
+- Synced lyrics: the title, artist and length of the song that is playing go to the online lyrics service lrclib.net. You can turn this off on the next page, or later in the settings.
+
+- Looking for updates: once a day, Skylight asks GitHub for its newest release. Nothing about you or your version is in the request. Turn it off with "Check for updates" in the settings, under General.
+
+- Icons of websites: when you put a link on the shelf, its website is asked for its start page and its icon, but not told the link. Turn it off with "Show icons of websites" in the settings.
+
+ONLY WHEN YOU USE OR TURN IT ON
+
+- Plugins: the list, and the plugins you install, come from GitHub. Plugins are programs made by others, and can use the internet themselves.
+
+- Voice chat: pictures of the people in a call come from the chat service.
+
+- GitHub pull requests: looked up with the GitHub CLI, as the account you signed in there.
+
+- Files from a phone: these go over your own network and not the internet, and are not encrypted on the way.
+
+As with any website, those that are asked see your internet address.
+
+The whole privacy policy: https://github.com/COPPSARY/skylight#privacy

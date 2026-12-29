@@ -22,6 +22,8 @@ DefaultDirName={localappdata}\{#App}
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 DisableReadyPage=yes
+; What is sent online, before anything is installed. SignPath asks for this.
+InfoBeforeFile=privacy.txt
 ; No administrator rights needed.
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
@@ -39,12 +41,17 @@ OutputDir=..\..\target
 OutputBaseFilename={#App}Setup
 
 [Messages]
+WizardInfoBefore=Privacy
+InfoBeforeLabel=What Skylight sends over the internet, and how to turn it off.
+InfoBeforeClickLabel=Click Next to go on.
 FinishedLabel=[name] is installed.%n%nIt asks before connecting to new AI tools. You can change your choice in settings under "AI tools".
 FinishedLabelNoIcons=[name] is installed.%n%nIt asks before connecting to new AI tools. You can change your choice in settings under "AI tools".
 
 [Tasks]
 Name: startup; Description: "Open {#App} when I sign in"
 Name: path; Description: "Add the ""sky"" command to terminals, to follow builds and tests on the island"
+; Silent installs leave this as it is, unless they are run with /LYRICS=no.
+Name: lyrics; Description: "Show synced lyrics. This sends the title and artist of your songs to lrclib.net"
 
 [Files]
 Source: "{#Built}\skylight.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -135,10 +142,57 @@ begin
   end;
 end;
 
+{ Whether the app looks lyrics up online, which it does unless its settings say no. The last line counts. }
+function LyricsOn: Boolean;
+var
+  Lines: TArrayOfString;
+  I: Integer;
+  Line: String;
+begin
+  Result := True;
+  if not LoadStringsFromFile(Settings, Lines) then
+    Exit;
+  for I := 0 to GetArrayLength(Lines) - 1 do
+  begin
+    Line := Lines[I];
+    StringChangeEx(Line, ' ', '', True);
+    if (Line = 'lyrics=no') or (Line = 'lyrics=off') or (Line = 'lyrics=false') or (Line = 'lyrics=0') then
+      Result := False
+    else if (Line = 'lyrics=yes') or (Line = 'lyrics=on') or (Line = 'lyrics=true') or (Line = 'lyrics=1') then
+      Result := True;
+  end;
+end;
+
+{ Only adds a line, so that all else in the settings stays exactly as it is. The app goes by the last one. }
+procedure SetLyrics(On: Boolean);
+var
+  Path, Value: String;
+begin
+  if On = LyricsOn then
+    Exit;
+  Path := Settings;
+  { With only the old folder there, the app moves all of it over itself. The new one must not be there then. }
+  if not FileExists(Path) and DirExists(ExpandConstant('{userappdata}\Skylight')) then
+    Path := ExpandConstant('{userappdata}\Skylight\settings.txt')
+  else if not FileExists(Path) and not DirExists(ExtractFileDir(Path)) then
+    Path := ExpandConstant('{userappdata}\Skylight\settings.txt');
+  if On then
+    Value := 'yes'
+  else
+    Value := 'no';
+  if not ForceDirectories(ExtractFileDir(Path)) or not SaveStringToFile(Path, #13#10 + 'lyrics = ' + Value + #13#10, True) then
+    SuppressibleMsgBox('Your choice about lyrics was not saved. Please set it in the settings of Skylight.', mbError, MB_OK, IDOK);
+end;
+
 procedure InitializeWizard;
 begin
   if StaysOff then
     WizardSelectTasks('!startup');
+  { As it is in the app, not as it was ticked the last time. }
+  if LyricsOn then
+    WizardSelectTasks('lyrics')
+  else
+    WizardSelectTasks('!lyrics');
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -234,6 +288,11 @@ begin
   { From when the app had another name. }
   TakeOldName;
   SetPath(WizardIsTaskSelected('path'));
+  { An update from the app is silent and does not say anything about lyrics. }
+  if not WizardSilent then
+    SetLyrics(WizardIsTaskSelected('lyrics'))
+  else if CompareText(ExpandConstant('{param:LYRICS|}'), 'no') = 0 then
+    SetLyrics(False);
   { Unticked during an update. }
   if not WizardIsTaskSelected('startup') then
     RegDeleteValue(HKCU, RunKey, '{#App}');
