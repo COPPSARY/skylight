@@ -222,6 +222,12 @@ impl Text {
         Ok((breaks(text, &font, width as f64).len().max(1) as f64 * step(&font)) as f32)
     }
 
+    /// Height of each of the lines that `height` adds up.
+    pub fn line_heights(&self, text: &str, s: Style, width: f32) -> Result<Vec<f32>> {
+        let font = self.font(s, false);
+        Ok(vec![step(&font) as f32; breaks(text, &font, width as f64).len().max(1)])
+    }
+
     /// Draws over several lines from the top of the box, trimmed to fit it.
     pub fn wrap(
         &self,

@@ -134,6 +134,18 @@ impl Text {
         Ok(m.lineCount)
     }
 
+    /// Height of each of the lines that `height` adds up. Other scripts can be
+    /// taller.
+    pub fn line_heights(&self, text: &str, s: Style, width: f32) -> Result<Vec<f32>> {
+        let layout = self.wrapped(text, s, width, 1e6)?;
+        let mut m = DWRITE_TEXT_METRICS::default();
+        unsafe { layout.GetMetrics(&mut m)? };
+        let mut lines = vec![DWRITE_LINE_METRICS::default(); m.lineCount as usize];
+        let mut count = 0;
+        unsafe { layout.GetLineMetrics(Some(&mut lines), &mut count)? };
+        Ok(lines.iter().map(|line| line.height).collect())
+    }
+
     /// Draws over several lines from the top of the box, trimmed to fit it.
     pub fn wrap(
         &self,

@@ -16,6 +16,7 @@ use crate::render::text::{style, Align, Style, Text};
 use crate::shape::Shape;
 use crate::sources::ai::{self, Answer, Ask, Desk, Limit, Limits, Phase, Question, Update, Want};
 use crate::ui::{Canvas, Layer, Ui};
+use crate::window::tallest;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use windows::core::{Interface, Result};
@@ -54,7 +55,13 @@ const HEAD: f32 = 54.0;
 const PAGE: f32 = 256.0;
 pub(super) const BODY: Style = style(14.0, 450.0, Align::Left);
 const ASK_TOP: f32 = 64.0;
-const ASK_PAGE: f32 = 108.0;
+/// The most room a command, plan or question gets before it has to be scrolled,
+/// and what it keeps even where the screen is too low for the whole card.
+const ASK_MOST: f32 = PAGE;
+const ASK_LEAST: f32 = 108.0;
+/// Its text fades over this much, in steps, at an edge with more of it beyond.
+const FADE: f32 = 20.0;
+const STEPS: usize = 5;
 const BUTTON: f32 = 36.0;
 /// Hand the question back to the tool's own prompt after this long.
 const PATIENCE: i64 = 60;
@@ -66,7 +73,8 @@ const HOLD: i64 = 20;
 const WRITING: i64 = 280;
 /// One option of a question, with the gap below it.
 const OPTION: f32 = 46.0;
-/// The tallest thing drawn on one sheet: a question with six options.
+/// The tallest thing drawn on one sheet. A question with many options leaves its
+/// text less room to stay within it.
 const SHEET: f32 = 520.0;
 /// Clicks this soon were meant for something else.
 const SETTLE: Duration = Duration::from_millis(500);
@@ -268,7 +276,11 @@ struct Card {
     /// What a tool wants to do, as it is drawn. Empty for plans and questions,
     /// which wrap like other text.
     rows: Vec<Row>,
+    /// Where each line of the text ends.
+    ends: Vec<f32>,
     long: f32,
+    /// Height of the box the text is shown in, which ends with a whole line.
+    shows: f32,
     from: f32,
     /// The end of the text has been on screen.
     read: bool,
@@ -288,14 +300,29 @@ enum Press {
 
 impl Card {
     fn page(&self) -> f32 {
-        self.long.clamp(18.0, ASK_PAGE)
+        self.shows.max(18.0)
+    }
+
+    /// How far down it can be scrolled: to where a line begins, so that none is
+    /// cut at the end either.
+    fn end(&self) -> f32 {
+        let least = self.long - self.page();
+        if least <= 0.5 {
+            return 0.0;
+        }
+        self.ends.iter().copied().find(|end| *end >= least - 0.5).unwrap_or(least)
+    }
+
+    /// Height of the card without its text.
+    fn around(&self) -> f32 {
+        match self.question() {
+            Some(q) => ASK_TOP + 12.0 + q.options.len() as f32 * OPTION + FIELD + 16.0,
+            None => ASK_TOP + 14.0 + BUTTON + 16.0,
+        }
     }
 
     fn height(&self) -> f32 {
-        match self.question() {
-            Some(q) => self.options() + q.options.len() as f32 * OPTION + FIELD + 16.0,
-            None => ASK_TOP + self.page() + 14.0 + BUTTON + 16.0,
-        }
+        self.page() + self.around()
     }
 
     /// Top of the options.
@@ -374,30 +401,46 @@ impl Card {
         false
     }
 
-    fn measure(&mut self, on: &Text, w: f32) -> Result<()> {
+    /// `tallest` is the most that the screen has room for.
+    fn measure(&mut self, on: &Text, w: f32, tallest: f32) -> Result<()> {
         let wide = w - PAD * 2.0;
-        (self.rows, self.long) = match &self.ask.want {
+        (self.rows, self.ends) = match &self.ask.want {
             Want::Leave { tool, detail, plan: false, shell, .. } => {
                 let (notice, text) = match detail.strip_prefix(SANDBOX) {
                     Some(rest) => (sandbox_text(SANDBOX), rest),
                     None => ("".into(), detail.as_str()),
                 };
-                command::lay(on, &notice, text, command::escape(*shell, tool), wide)?
+                let (rows, _) = command::lay(on, &notice, text, command::escape(*shell, tool), wide)?;
+                let ends = rows.iter().map(|r| r.top + r.high).collect();
+                (rows, ends)
             }
-            _ => (vec![], on.height(&sandbox_text(self.text()), BODY, wide)?),
+            _ => {
+                let lines = on.line_heights(&sandbox_text(self.text()), BODY, wide)?;
+                let ends = lines.into_iter().scan(0.0, |top, high| {
+                    *top += high;
+                    Some(*top)
+                });
+                (vec![], ends.collect())
+            }
         };
+        self.long = self.ends.last().copied().unwrap_or(0.0);
+        let room = (SHEET.min(tallest) - self.around()).clamp(ASK_LEAST, ASK_MOST);
+        // As many whole lines as there is room for.
+        self.shows = self.ends.iter().copied().take_while(|end| *end <= room + 0.5).last().unwrap_or(room);
         self.from = 0.0;
-        self.read = self.long <= ASK_PAGE;
+        self.read = self.end() == 0.0;
         Ok(())
     }
 
-    /// After the font or the language changed. The place in the text stays
-    /// unless that moved it.
-    fn again(&mut self, on: &Text, w: f32) -> Result<()> {
+    /// After the font or the language changed, or the screen. The place in the
+    /// text stays unless that moved it.
+    fn again(&mut self, on: &Text, w: f32, tallest: f32) -> Result<()> {
         let (rows, long, from, read) = (std::mem::take(&mut self.rows), self.long, self.from, self.read);
-        self.measure(on, w)?;
+        self.measure(on, w, tallest)?;
         if self.rows == rows && self.long == long {
-            (self.from, self.read) = (from, read);
+            let end = self.end();
+            self.from = from.min(end);
+            self.read = read || self.from >= end - 1.0;
         }
         Ok(())
     }
@@ -699,9 +742,10 @@ impl Ai {
     pub fn ask(&mut self, ui: &Ui, ask: Ask) -> Result<()> {
         let answers = if matches!(ask.want, Want::Choice(_)) { vec![Answer::default()] } else { vec![] };
         let mut card = Card {
-            ask, since: ai::now(), shown: None, rows: vec![], long: 0.0, from: 0.0, read: false, answers, draft: Draft::default(),
+            ask, since: ai::now(), shown: None, rows: vec![], ends: vec![], long: 0.0, shows: 0.0, from: 0.0, read: false, answers,
+            draft: Draft::default(),
         };
-        card.measure(&ui.text, self.col.width)?;
+        card.measure(&ui.text, self.col.width, tallest(ui.scale))?;
         self.asks.push_back(card);
         self.front(ui)
     }
@@ -794,7 +838,7 @@ impl Ai {
             self.typing = false;
             if !card.next() {
                 card.shown = Some(Instant::now());
-                card.measure(&ui.text, self.col.width)?;
+                card.measure(&ui.text, self.col.width, tallest(ui.scale))?;
                 return self.draw(ui);
             }
             if let Some(card) = self.asks.pop_front() {
@@ -1236,7 +1280,7 @@ impl Ai {
 impl Activity for Ai {
     fn repaint(&mut self, ui: &Ui) -> Result<()> {
         for card in &mut self.asks {
-            card.again(&ui.text, self.col.width)?;
+            card.again(&ui.text, self.col.width, tallest(ui.scale))?;
         }
         self.draw_line(ui, true)?;
         self.draw(ui)
@@ -1325,7 +1369,7 @@ impl Activity for Ai {
         if resized {
             // Text wraps anew.
             for card in &mut self.asks {
-                card.measure(&ui.text, col.width)?;
+                card.measure(&ui.text, col.width, tallest(ui.scale))?;
             }
             if let Some(reply) = self.open_reply().map(|(_, _, reply, _)| reply.to_owned()) {
                 self.long = ui.text.height(&reply, BODY, col.width - PAD * 2.0)?;
@@ -1412,7 +1456,7 @@ impl Activity for Ai {
 
     fn scroll(&mut self, ui: &Ui, by: f32) -> Result<bool> {
         if let Some(card) = self.asks.front_mut() {
-            let end = (card.long - card.page()).max(0.0);
+            let end = card.end();
             let to = (card.from + by).clamp(0.0, end);
             let moved = to != card.from;
             card.from = to;
@@ -1562,13 +1606,18 @@ fn draw_ask(c: &Canvas, card: &Card, waiting: usize, typing: bool, width: f32) -
     };
     c.text.draw(c.dc, &(what + &more), style(13.0, 500.0, Align::Left), (x, 35.0, w, 18.0), &c.color(ORANGE, 1.0)?)?;
     tinted(c, &icons::GO, (width - PAD - 8.0, 34.0), 22.0, ink(), 0.8)?;
-    let h = card.page();
+    let (h, end) = (card.page(), card.end());
+    let strips = strips(h, card.from > 0.5, card.from < end - 0.5);
     if card.rows.is_empty() {
-        c.text.page(c.dc, &sandbox_text(card.text()), BODY, (PAD, ASK_TOP, width - PAD * 2.0, h), card.from, &c.white(0.92)?)?;
+        let text = sandbox_text(card.text());
+        for &(at, high, strength) in &strips {
+            let area = (PAD, ASK_TOP + at, width - PAD * 2.0, high);
+            c.text.page(c.dc, &text, BODY, area, card.from + at, &c.white(0.92 * strength)?)?;
+        }
     } else {
-        c.within((0.0, ASK_TOP, width, h), |c| draw_rows(c, card, h, width))?;
+        c.within((0.0, ASK_TOP, width, h), |c| draw_rows(c, card, &strips, width))?;
     }
-    thumb(c, ASK_TOP, h, card.long, card.from, width)?;
+    thumb(c, ASK_TOP, h, end + h, card.from, width)?;
     if let Some(q) = card.question() {
         return draw_options(c, card, q, typing, width);
     }
@@ -1576,14 +1625,38 @@ fn draw_ask(c: &Canvas, card: &Card, waiting: usize, typing: bool, width: f32) -
     Ok(())
 }
 
+/// A box of height `h` as strips from the top: where each begins, how high it
+/// is, and how strongly text is drawn in it. It gets weaker towards an edge that
+/// has more of the text beyond it.
+fn strips(h: f32, above: bool, below: bool) -> Vec<(f32, f32, f32)> {
+    let step = FADE / STEPS as f32;
+    let weak = |from_edge: usize| (from_edge + 1) as f32 / (STEPS + 1) as f32;
+    let (top, bottom) = (if above { FADE } else { 0.0 }, if below { h - FADE } else { h });
+    let mut all = vec![];
+    if above {
+        all.extend((0..STEPS).map(|i| (i as f32 * step, step, weak(i))));
+    }
+    all.push((top, bottom - top, 1.0));
+    if below {
+        all.extend((0..STEPS).map(|i| (bottom + i as f32 * step, step, weak(STEPS - 1 - i))));
+    }
+    all
+}
+
 /// The rows of a command that are on screen. Signs that a row goes on are drawn
 /// as shapes, so that they cannot be taken for a part of it.
-fn draw_rows(c: &Canvas, card: &Card, h: f32, width: f32) -> Result<()> {
-    let (text, notice, sign) = (c.white(0.92)?, c.color(ORANGE, 1.0)?, c.white(0.4)?);
+fn draw_rows(c: &Canvas, card: &Card, strips: &[(f32, f32, f32)], width: f32) -> Result<()> {
+    let h = card.page();
     for row in card.rows.iter().filter(|r| r.top + r.high > card.from && r.top < card.from + h) {
-        let (top, middle) = (ASK_TOP + row.top - card.from, ASK_TOP + row.top - card.from + row.high / 2.0);
-        let brush = if row.kind == Kind::Notice { &notice } else { &text };
-        c.text.page(c.dc, &row.text, BODY, (PAD + row.from(), top, WIDE, row.high), 0.0, brush)?;
+        // Within the box, and on the card.
+        let at = row.top - card.from;
+        let middle = ASK_TOP + at + row.high / 2.0;
+        for &(from, high, strength) in strips.iter().filter(|s| s.0 < at + row.high && s.0 + s.1 > at) {
+            let brush = if row.kind == Kind::Notice { c.color(ORANGE, strength)? } else { c.white(0.92 * strength)? };
+            c.text.page(c.dc, &row.text, BODY, (PAD + row.from(), ASK_TOP + from, WIDE, high), from - at, &brush)?;
+        }
+        let strength = strips.iter().find(|s| at + row.high / 2.0 < s.0 + s.1).or(strips.last()).map_or(1.0, |s| s.2);
+        let sign = c.white(0.4 * strength)?;
         if row.kind == Kind::More {
             // Comes down from the row above and points at this one.
             let (x, tip) = (PAD + 2.5, PAD + 10.0);
@@ -1843,9 +1916,13 @@ mod tests {
     fn card(want: Want) -> Card {
         let answers = if matches!(want, Want::Choice(_)) { vec![Answer::default()] } else { vec![] };
         Card {
-            ask: Ask::sample(want), since: 0, shown: None, rows: vec![], long: 20.0, from: 0.0, read: true, answers, draft: Draft::default(),
+            ask: Ask::sample(want), since: 0, shown: None, rows: vec![], ends: vec![20.0], long: 20.0, shows: 20.0, from: 0.0, read: true,
+            answers, draft: Draft::default(),
         }
     }
+
+    /// A screen with room for any card.
+    const ROOMY: f32 = 1000.0;
 
     fn asked(many: bool) -> Question {
         let option = |name: &str| (name.to_string(), String::new());
@@ -1867,7 +1944,8 @@ mod tests {
             assert_eq!(c.press(PAD + 40.0, c.field() + 5.0, w), Press::Write);
             assert_eq!(c.press(w - PAD - 5.0, c.field() + 5.0, w), Press::Next);
         }
-        assert!(card(Want::Choice(vec![Question { options: vec![Default::default(); 6], ..asked(true) }])).height() <= SHEET);
+        let six = card(Want::Choice(vec![Question { options: vec![Default::default(); 6], ..asked(true) }]));
+        assert!(six.around() + ASK_LEAST <= SHEET);
     }
 
     #[test]
@@ -1897,27 +1975,71 @@ mod tests {
         let on = Text::new(None).unwrap();
         let ask = |detail: &str, plan| {
             let mut c = card(Want::Leave { tool: "Bash".into(), detail: detail.into(), whole: true, plan, shell: !plan });
-            c.measure(&on, W).unwrap();
+            c.measure(&on, W, ROOMY).unwrap();
             c
         };
         assert!(ask("ls; pwd", false).can_allow());
+        // A dozen commands fit without scrolling.
+        let dozen = ask(&"ls /tmp; ".repeat(12), false);
+        assert!(dozen.can_allow() && dozen.page() == dozen.long);
         let mut long = ask(&"ls /tmp; ".repeat(20), false);
         assert!(!long.can_allow());
         // What counts is the height of what is drawn.
         let end = long.rows.last().map(|r| r.top + r.high);
         assert_eq!((long.rows.len(), Some(long.long)), (20, end));
         // The same text drawn again is still read, and no longer when it moved.
-        (long.from, long.read) = (long.long - long.page(), true);
-        long.again(&on, W).unwrap();
+        (long.from, long.read) = (long.end(), true);
+        long.again(&on, W, ROOMY).unwrap();
         assert!(long.can_allow() && long.from > 0.0);
-        long.again(&on, W * 0.2).unwrap();
+        long.again(&on, W * 0.2, ROOMY).unwrap();
         assert!(!long.can_allow() && long.from == 0.0);
         // The island's own words are not a part of the command.
         let kinds: Vec<_> = ask("Outside the sandbox:\nls; pwd", false).rows.iter().map(|r| r.kind).collect();
         assert_eq!(kinds, [Kind::Notice, Kind::Start, Kind::Start]);
         // A plan wraps like any other text.
         let plan = ask("1. Build; test && ship", true);
-        assert!(plan.rows.is_empty() && plan.long == on.height(plan.text(), BODY, W - PAD * 2.0).unwrap());
+        assert!(plan.rows.is_empty() && (plan.long - on.height(plan.text(), BODY, W - PAD * 2.0).unwrap()).abs() < 0.5);
+    }
+
+    #[test]
+    fn a_long_text_is_never_cut_through_a_line() {
+        let on = Text::new(None).unwrap();
+        let khmer = "\u{1780}\u{17d2}\u{1781}\u{17b6}\u{179a} \u{4fee}\u{590d}\u{95ee}\u{9898}\n".repeat(40);
+        let many = Question { text: khmer.clone(), options: vec![Default::default(); 6], ..asked(true) };
+        let wants = [
+            Want::Leave { tool: "Bash".into(), detail: "ls /tmp; ".repeat(40), whole: true, plan: false, shell: true },
+            Want::Leave { tool: "Bash".into(), detail: khmer.clone(), whole: true, plan: false, shell: true },
+            Want::Leave { tool: "Plan".into(), detail: khmer, whole: true, plan: true, shell: false },
+            Want::Choice(vec![many]),
+        ];
+        // A large screen, and the lowest that an island is given.
+        for (tallest, want) in [ROOMY, 360.0].into_iter().flat_map(|t| wants.iter().map(move |w| (t, w))) {
+            let mut c = card(want.clone());
+            c.measure(&on, W, tallest).unwrap();
+            let line = |at: f32| c.ends.iter().any(|end| (end - at).abs() < 0.5);
+            // It opens with whole lines, and ends with them and nothing left over.
+            assert!(line(c.page()), "{}", c.page());
+            assert!(c.end() > 0.0 && line(c.end()) && c.end() + c.page() >= c.long - 0.5);
+            assert!(c.page() >= ASK_LEAST - 30.0 && c.page() <= ASK_MOST + 0.5 && c.height() <= SHEET);
+            if c.question().is_none() {
+                assert!(c.page() > 200.0 && c.height() <= tallest, "{}", c.height());
+            }
+        }
+    }
+
+    #[test]
+    fn text_fades_only_towards_more_of_it() {
+        for (above, below) in [(false, false), (true, false), (false, true), (true, true)] {
+            let all = strips(120.0, above, below);
+            // The strips cover the box, one after the other.
+            let end = all.iter().fold(0.0, |top, &(from, high, _)| {
+                assert!((from - top).abs() < 0.01 && high > 0.0);
+                from + high
+            });
+            assert_eq!(end, 120.0);
+            assert_eq!((all[0].2 < 0.5, all[all.len() - 1].2 < 0.5), (above, below));
+            assert!(all.iter().any(|s| s.2 == 1.0));
+        }
     }
 
     #[test]
