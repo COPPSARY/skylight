@@ -1401,7 +1401,7 @@ impl App {
             }
             Pick::Slide(Slide::Plugin(n), to, done) => {
                 if let Some(id) = &self.plugin_page {
-                    trouble = set_plugin(id, place(n), |_| Some(to.into()), done);
+                    trouble = set_plugin(id, |f| mark(&f.id) == n, |_| Some(to.into()), done);
                 }
             }
             Pick::Slide(what, to, _) => {
@@ -1472,7 +1472,7 @@ impl App {
             Pick::Choose(Which::Plugin(n), i) => {
                 if let Some(id) = &self.plugin_page {
                     let chosen = |f: &Field| if let Knob::Choice(all) = &f.kind { Some(all.get(i)?.0.clone().into()) } else { None };
-                    trouble = set_plugin(id, place(n), chosen, true);
+                    trouble = set_plugin(id, |f| mark(&f.id) == n, chosen, true);
                 }
             }
             Pick::Choose(Which::Memory, i) => c.memory = MEMORY[i],
@@ -2597,14 +2597,14 @@ fn github_status_note_at(enabled: bool, status: &github::GhStatus, now_epoch: u6
 /// All settings of the plugin `id` that matter now, in their groups.
 fn plugin_settings(id: &str, fields: Vec<Field>, values: &serde_json::Map<String, serde_json::Value>, on: bool) -> Vec<Item> {
     let (mut items, mut group) = (vec![], Some(String::new()));
-    for (n, mut f) in fields.into_iter().enumerate() {
+    for mut f in fields {
         if !f.group.is_empty() {
             group = Some(std::mem::take(&mut f.group));
         }
         // A group of which nothing matters has no title either.
         if f.counts(values) {
             items.extend(group.take().map(Item::Group));
-            items.push(setting(id, n, f, values, on));
+            items.push(setting(id, f, values, on));
         }
     }
     items
@@ -2615,8 +2615,8 @@ fn side_by_side(options: &[plugins::knobs::Choice]) -> bool {
     (2..=3).contains(&options.len()) && options.iter().map(|o| o.1.chars().count()).sum::<usize>() <= 26
 }
 
-/// A setting of the plugin `id`, the `n`th, as a row of the window.
-fn setting(id: &str, n: usize, f: Field, values: &serde_json::Map<String, serde_json::Value>, on: bool) -> Item {
+/// A setting of the plugin `id` as a row of the window.
+fn setting(id: &str, f: Field, values: &serde_json::Map<String, serde_json::Value>, on: bool) -> Item {
     let value = values.get(&f.id);
     let text = value.and_then(|v| v.as_str()).unwrap_or_default().to_owned();
     match f.kind {
@@ -2630,13 +2630,13 @@ fn setting(id: &str, n: usize, f: Field, values: &serde_json::Map<String, serde_
                 let label = plugins::plain(&text, 36);
                 (!label.is_empty()).then(|| { all.push((text, label)); all.len() - 1 })
             });
-            let (label, note, few, what) = (f.label.into(), f.note, side_by_side(&all), Which::Plugin(n as u8));
+            let (label, note, few, what) = (f.label.into(), f.note, side_by_side(&all), Which::Plugin(mark(&f.id)));
             let options = all.into_iter().map(|o| o.1.into()).collect();
             if few { Item::Choice { label, note, options, at, what } } else { Item::List { label, note, options, at, what } }
         }
         Knob::Number(from, to, unit) => {
             let now = value.and_then(|v| v.as_u64()).map_or(from, |v| v as u32);
-            Item::Slide { label: f.label.into(), note: f.note, unit: unit.into(), range: (from, to), at: now, what: Slide::Plugin(n as u8) }
+            Item::Slide { label: f.label.into(), note: f.note, unit: unit.into(), range: (from, to), at: now, what: Slide::Plugin(mark(&f.id)) }
         }
         Knob::Text | Knob::Secret => {
             let secret = f.kind == Knob::Secret;
@@ -2648,10 +2648,9 @@ fn setting(id: &str, n: usize, f: Field, values: &serde_json::Map<String, serde_
     }
 }
 
-/// The setting at this place.
-fn place(n: u8) -> impl FnMut(&Field) -> bool {
-    let mut left = n as i32;
-    move |_| { left -= 1; left < 0 }
+/// A short stand-in for the id of a setting (FNV-1a).
+fn mark(id: &str) -> u32 {
+    id.bytes().fold(0x811c_9dc5, |m, b| (m ^ b as u32).wrapping_mul(0x0100_0193))
 }
 
 /// Changes the first setting of a plugin that `which` picks. Gives what went wrong.
@@ -2680,11 +2679,12 @@ mod tests {
         let few = shown("island");
         assert!(matches!(&few[..], [Item::Group(g), Item::Choice { .. }] if g == "Look"));
         let all = shown("own");
-        // Each keeps its place in the manifest, by which a click finds it.
+        // A click finds each by its id, wherever an update puts it.
         assert!(matches!(&all[..], [
-            Item::Group(_), Item::Choice { .. }, Item::List { what: Which::Plugin(1), .. },
-            Item::Group(g), Item::Slide { note, what: Slide::Plugin(2), .. },
-        ] if g == "Rest" && note == "How large"));
+            Item::Group(_), Item::Choice { .. }, Item::List { what: Which::Plugin(glass), .. },
+            Item::Group(g), Item::Slide { note, what: Slide::Plugin(size), .. },
+        ] if g == "Rest" && note == "How large" && *glass == mark("glass") && *size == mark("size")));
+        assert_ne!(mark("glass"), mark("size"));
     }
 
     #[test]
