@@ -685,15 +685,63 @@ fn report(done: Option<Result<()>>) {
     }
 }
 
-/// Sleeps until X or another thread has something, or for `time`.
-fn sleep(x: i32, news: i32, time: Option<Duration>) {
-    let mut all = [x, news].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
+/// Sleeps until X, Wayland or another thread has something, or for `time`.
+fn sleep(x: i32, news: i32, wl: Option<i32>, time: Option<Duration>) {
+    let mut all = [
+        libc::pollfd { fd: x, events: libc::POLLIN, revents: 0 },
+        libc::pollfd { fd: news, events: libc::POLLIN, revents: 0 },
+        libc::pollfd { fd: wl.unwrap_or(-1), events: libc::POLLIN, revents: 0 },
+    ];
+    let count = if wl.is_some() { 3 } else { 2 };
     let time = time.map(|t| libc::timespec {
         tv_sec: t.as_secs() as libc::time_t,
         tv_nsec: t.subsec_nanos().into(),
     });
     let time = time.as_ref().map_or(std::ptr::null(), |t| t as *const _);
-    unsafe { libc::ppoll(all.as_mut_ptr(), 2, time, std::ptr::null()) };
+    unsafe { libc::ppoll(all.as_mut_ptr(), count, time, std::ptr::null()) };
+}
+
+fn handle_wayland(events: Vec<crate::wayland::PointerEvent>, pos: &mut (f32, f32)) {
+    use crate::wayland::{button_kind, PointerEvent};
+    for ev in events {
+        match ev {
+            PointerEvent::Enter(x, y) => {
+                *pos = (x, y);
+                let origin = with(|a| a.windows.origin()).unwrap_or(0);
+                POINTER.set(Some((origin + x as i32, y as i32)));
+                report(live(|a| { let (lx, ly) = a.at((x, y)); a.moved(lx, ly) }));
+            }
+            PointerEvent::Motion(x, y) => {
+                *pos = (x, y);
+                let origin = with(|a| a.windows.origin()).unwrap_or(0);
+                POINTER.set(Some((origin + x as i32, y as i32)));
+                report(live(|a| { let (lx, ly) = a.at((x, y)); a.moved(lx, ly) }));
+            }
+            PointerEvent::Button { button, pressed } => match button_kind(button) {
+                Some(false) if pressed => {
+                    BUTTON.set((true, true));
+                    let p = *pos;
+                    report(live(|a| { let (lx, ly) = a.at(p); a.down(lx, ly) }));
+                }
+                Some(false) => {
+                    BUTTON.set((false, BUTTON.get().1));
+                    let p = *pos;
+                    report(live(|a| { let (lx, ly) = a.at(p); a.up(lx, ly) }));
+                }
+                Some(true) if !pressed => {
+                    report(live(App::settings));
+                }
+                _ => {}
+            },
+            PointerEvent::Scroll { sideways, delta } => {
+                report(live(|a| a.wheel(delta, sideways)));
+            }
+            PointerEvent::Leave => {
+                POINTER.set(None);
+                report(live(App::left_island));
+            }
+        }
+    }
 }
 
 pub(super) fn listen() -> Result<()> {
@@ -708,6 +756,7 @@ pub(super) fn listen() -> Result<()> {
     let mut state = Loop {
         x: x.clone(), devices: HashMap::new(), board: Board::read(&x), typing, focused: false, over: None,
     };
+    let mut wl_pos = (0.0f32, 0.0f32);
     while !QUIT.load(Relaxed) && !boot::asked_to_quit() {
         if screens.island.again {
             frame = with(|a| a.windows.frame()).unwrap_or(frame);
@@ -718,6 +767,11 @@ pub(super) fn listen() -> Result<()> {
                 Ok(None) => break,
                 // The session ended.
                 Err(_) => return Ok(()),
+            }
+        }
+        if let Some(wl_events) = with(|a| a.windows.poll_wayland()) {
+            if !wl_events.is_empty() {
+                handle_wayland(wl_events, &mut wl_pos);
             }
         }
         report(state.catch_up());
@@ -773,10 +827,11 @@ pub(super) fn listen() -> Result<()> {
             let next = next.map(|t| t.saturating_duration_since(Instant::now()));
             let beat = screens.moving.then(|| due_at.saturating_duration_since(Instant::now()));
             let news = a.host.news.as_raw_fd();
-            (next.into_iter().chain(beat).min(), news)
+            let wl = a.windows.wayland_fd();
+            (next.into_iter().chain(beat).min(), news, wl)
         });
-        if let Some((time, news)) = wait {
-            sleep(x.conn.stream().as_raw_fd(), news, time);
+        if let Some((time, news, wl)) = wait {
+            sleep(x.conn.stream().as_raw_fd(), news, wl, time);
         }
     }
     crate::desk::stop();

@@ -63,6 +63,9 @@ mod hyprland;
 #[path = "linux/kde.rs"]
 mod kde;
 #[cfg(target_os = "linux")]
+#[path = "linux/wayland.rs"]
+mod wayland;
+#[cfg(target_os = "linux")]
 #[path = "linux/typing.rs"]
 mod typing;
 mod ui;

@@ -118,6 +118,8 @@ pub struct Windows {
     told: Cell<Option<(i32, i32, i32, i32)>>,
     /// Main display: x, y, width and height.
     screen: Cell<(i32, i32, i32, i32)>,
+    /// Native Wayland layer-shell surface, when the compositor supports it.
+    layer: RefCell<Option<crate::wayland::LayerWindow>>,
 }
 
 /// The scale the desktop asks X programs to draw at.
@@ -177,6 +179,9 @@ impl Windows {
         conn.xinput_xi_select_events(window, &[all]).map_err(failed)?;
 
         let scale = scale_of(&conn, root);
+        let init_w = (CANVAS.0 * scale).round() as u32;
+        let init_h = ((CANVAS.1 + TOP) * scale).round() as u32;
+        let layer = crate::wayland::LayerWindow::open(init_w, init_h, 0);
         let x = Arc::new(X { conn, root, window, atoms, gc, clear: (visual, colors) });
         MINE.set(Some(x.clone()));
         let me = Self {
@@ -187,9 +192,12 @@ impl Windows {
             area: Cell::default(),
             told: Cell::new(None),
             screen: Cell::default(),
+            layer: RefCell::new(layer),
         };
         me.place()?;
-        me.settle();
+        if me.layer.borrow().is_none() {
+            me.settle();
+        }
         me.show(true);
         Ok(me)
     }
@@ -270,7 +278,7 @@ impl Windows {
         RECT { left: area.left + x, top: area.top + y, right: area.right + x, bottom: area.bottom + y }
     }
 
-    fn origin(&self) -> i32 {
+    pub fn origin(&self) -> i32 {
         (self.screen.get().2 - self.px(CANVAS.0)) / 2
     }
 
@@ -289,6 +297,10 @@ impl Windows {
         self.screen.set(screen);
         SPACE.store((screen.3 as f32 / self.scale) as u32, Relaxed);
         let (width, height) = self.size();
+        if let Some(layer) = self.layer.borrow_mut().as_mut() {
+            layer.resize(u32::from(width), u32::from(height), 0);
+            return Ok(());
+        }
         let aux = ConfigureWindowAux::new()
             .x(screen.0 + self.origin())
             .y(screen.1)
@@ -335,6 +347,10 @@ impl Windows {
         if self.told.replace(Some(area)) == Some(area) {
             return Ok(());
         }
+        if let Some(layer) = self.layer.borrow_mut().as_mut() {
+            layer.set_input_region(area.0, area.1, area.2, area.3);
+            return Ok(());
+        }
         let part = Rectangle { x: area.0 as i16, y: area.1 as i16, width: area.2 as u16, height: area.3 as u16 };
         let parts = if area.2 > 0 && area.3 > 0 { vec![part] } else { vec![] };
         self.x.conn
@@ -357,6 +373,10 @@ impl Windows {
 
     pub fn show(&self, show: bool) {
         if self.shown.replace(show) != show {
+            if let Some(layer) = self.layer.borrow_mut().as_mut() {
+                layer.show(show);
+                return;
+            }
             let _ = if show { self.x.conn.map_window(self.x.window) } else { self.x.conn.unmap_window(self.x.window) };
             let _ = self.flush();
         }
@@ -369,7 +389,21 @@ impl Windows {
 
     /// Sends rows `from..to` of a picture of the whole window, as BGRA.
     pub fn present(&self, pixels: &[u8], width: u16, from: u16, to: u16) -> Result<()> {
+        if let Some(layer) = self.layer.borrow_mut().as_mut() {
+            layer.present(pixels, width, from, to);
+            return Ok(());
+        }
         self.x.present((self.x.window, self.x.gc, 32), pixels, width, from, to)
+    }
+
+    /// File descriptor of the Wayland layer-shell connection, when active.
+    pub fn wayland_fd(&self) -> Option<std::os::fd::RawFd> {
+        self.layer.borrow().as_ref().map(|l| l.fd())
+    }
+
+    /// Drains pending Wayland pointer events from the layer-shell surface.
+    pub fn poll_wayland(&self) -> Vec<crate::wayland::PointerEvent> {
+        self.layer.borrow_mut().as_mut().map_or_else(Vec::new, |l| l.dispatch())
     }
 
     fn flush(&self) -> Result<()> {
