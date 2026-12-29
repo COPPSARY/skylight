@@ -3,17 +3,24 @@
 # target\tools\inno, or installed.
 # The dock goes to target\skylight-dock.exe. It is not in them: people install it from the
 # list of plugins, which takes it from the release.
+#
+# To sign the programs before they are packed, do it in two steps:
+#   package.ps1 -Programs        only builds them, and puts them in target\programs
+#   package.ps1 -From <folder>   packs the ones in that folder, and builds nothing
+param([switch]$Programs, [string]$From)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-$cargo = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
-# The remaps keep the folders of whoever built the programs out of them. The C
-# runtime goes inside them, as a new PC does not have Microsoft's.
-$sep = [string][char]0x1f
-$env:CARGO_ENCODED_RUSTFLAGS = "-Ctarget-feature=+crt-static$sep--remap-path-prefix=$cargo=cargo$sep--remap-path-prefix=$root=src$sep--remap-path-prefix=$env:USERPROFILE=home"
-Push-Location $root
-try { cargo build --release --workspace } finally { Pop-Location; Remove-Item Env:CARGO_ENCODED_RUSTFLAGS }
-if ($LASTEXITCODE) { throw 'The build failed.' }
-$built = Join-Path $root 'target\release'
+$built = if ($From) { (Resolve-Path $From).Path } else { Join-Path $root 'target\release' }
+if (-not $From) {
+    $cargo = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+    # The remaps keep the folders of whoever built the programs out of them. The C
+    # runtime goes inside them, as a new PC does not have Microsoft's.
+    $sep = [string][char]0x1f
+    $env:CARGO_ENCODED_RUSTFLAGS = "-Ctarget-feature=+crt-static$sep--remap-path-prefix=$cargo=cargo$sep--remap-path-prefix=$root=src$sep--remap-path-prefix=$env:USERPROFILE=home"
+    Push-Location $root
+    try { cargo build --release --workspace } finally { Pop-Location; Remove-Item Env:CARGO_ENCODED_RUSTFLAGS }
+    if ($LASTEXITCODE) { throw 'The build failed.' }
+}
 $files = @('skylight.exe', 'skylight-hook.exe', 'sky.exe' | ForEach-Object { Join-Path $built $_ })
 $dock = Join-Path $built 'skylight-dock.exe'
 function Get-PeResource([byte[]]$Bytes, [int]$Wanted) {
@@ -74,6 +81,14 @@ foreach ($f in $files + $dock) {
     if ($xml -notmatch 'requestedExecutionLevel[^>]*level="asInvoker"') {
         throw "$f has no manifest that says it runs as the user who opened it."
     }
+}
+if ($Programs) {
+    $to = Join-Path $root 'target\programs'
+    Remove-Item $to -Recurse -Force -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory $to | Out-Null
+    Copy-Item ($files + $dock) $to
+    "Built the programs in $to"
+    return
 }
 $files += 'Install.cmd', 'install.ps1', 'uninstall.ps1', 'path.ps1', 'old-name.ps1' | ForEach-Object { Join-Path $PSScriptRoot $_ }
 $files += (Join-Path $root 'README.md'), (Join-Path $root 'LICENSE'), (Join-Path $root 'crates\skylight\assets\ui-font-license.txt'), (Join-Path $root 'crates\skylight\assets\khmer-font-license.txt')
