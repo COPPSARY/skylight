@@ -103,4 +103,10 @@ if (-not $iscc) { throw 'The setup was not built, because its compiler (ISCC.exe
 $version = [regex]::Match((Get-Content (Join-Path $root 'Cargo.toml') -Raw), '(?m)^version = "(.+?)"').Groups[1].Value
 & $iscc /Q "/DVersion=$version" "/DBuilt=$built" (Join-Path $PSScriptRoot 'setup.iss')
 if ($LASTEXITCODE) { throw 'The setup was not built.' }
-"Packed $(Join-Path $root 'target\SkylightSetup.exe'), version $version"
+$setup = Join-Path $root 'target\SkylightSetup.exe'
+& (Join-Path $PSScriptRoot 'trim-version.ps1') $setup
+$info = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($setup)
+if ($info.ProductName -cne 'Skylight' -or $info.ProductVersion -cne $version) {
+    throw "The setup says it is '$($info.ProductName)' '$($info.ProductVersion)', which SignPath does not sign."
+}
+"Packed $setup, version $version"
