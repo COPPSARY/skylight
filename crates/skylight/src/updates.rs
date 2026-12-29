@@ -22,6 +22,8 @@ impl App {
     /// Once a minute, so the first look is a minute after the start, and the
     /// next one comes with a new day.
     pub(super) fn look_for_updates(&mut self) -> Result<()> {
+        // The others are looked for when a card comes, which the dock never has.
+        store::due(self.config.plugin_news, self.config.plugin_auto);
         if !self.config.updates || matches!(self.updates.state, Found::Loading(_)) {
             return Ok(());
         }

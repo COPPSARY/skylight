@@ -476,7 +476,6 @@ Round buds = Στρογγυλά ακουστικά
 Run `gh auth login` in a terminal to sign in = Εκτελέστε `gh auth login` σε τερματικό για σύνδεση
 Running = Εκτελείται
 Runs {command} = Εκτελεί {command}
-Comes with Skylight = Περιλαμβάνεται στο Skylight
 It keeps closing. Turn it off and on to try again = Κλείνει συνεχώς. Απενεργοποιήστε και ενεργοποιήστε το για να δοκιμάσετε ξανά
 Save = Αποθήκευση
 Save Changes = Save Changes

@@ -21,6 +21,9 @@ pub(super) fn prepare(command: &mut Command) {
 /// Windows only: here nobody has to allow that.
 pub(super) fn may_come_forward(_: u32) {}
 
+/// The same, as Skylight Control is only there on Windows.
+pub(super) fn farewell(_: &Path) {}
+
 /// Writes a file that only this user can read. It is not encrypted, as any
 /// program of the same user could get the key to it too.
 pub(super) fn keep(path: &Path, data: &[u8]) -> std::io::Result<()> {

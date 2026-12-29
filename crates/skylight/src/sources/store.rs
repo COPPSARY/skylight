@@ -2,6 +2,9 @@
 //! A maintainer looked at every version in it. The list says what each file of
 //! a plugin has to be, and only files that are exactly that are installed. It
 //! is read when the user browses it, and once a day while one from it is there.
+//!
+//! The dock and Skylight Control are in it as well. They are programs, which come from
+//! our own releases, and the list says exactly what each has to be.
 
 use super::plugins::{self, About, Act, Listed, Logo, Mark};
 use super::voice::sha256;
@@ -22,6 +25,14 @@ const FILES: (&str, &str) = ("raw.githubusercontent.com", "/COPPSARY/skylight-pl
 pub const HOME: &str = "https://github.com/COPPSARY/skylight-plugins";
 /// More or larger files than this are not in the list.
 const MOST: (usize, u64) = (20, 512 * 1024);
+/// Only these are programs, which come from our own releases.
+const PROGRAMS: [(&str, &str); 2] = [
+    (plugins::DOCK, "/COPPSARY/skylight/releases/download/"),
+    (plugins::CONTROL, "/COPPSARY/skylight-control/releases/download/"),
+];
+const RELEASES: &str = "github.com";
+/// How many programs one can have, and how large each can be.
+const LARGE: (usize, u64) = (3, 32 << 20);
 /// Seconds until the list is read again by itself.
 const DAY: u64 = 86400;
 /// Browsing again this soon shows the same list.
@@ -37,6 +48,8 @@ struct File {
     path: String,
     size: u64,
     hash: String,
+    /// Where a program is on `RELEASES`. All else is in the list's own folder.
+    from: Option<String>,
 }
 
 /// One plugin as the list has it.
@@ -169,6 +182,13 @@ fn hash(bytes: &[u8]) -> String {
     sha256(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The program `file` in one of our releases, if that is where this address leads.
+fn released(id: &str, address: &str, file: &str) -> Option<String> {
+    let place = address.strip_prefix("https://")?.strip_prefix(RELEASES)?;
+    let (tag, name) = place.strip_prefix(PROGRAMS.iter().find(|p| p.0 == id)?.1)?.split_once('/')?;
+    (good_path(tag) && !tag.contains('/') && name == file && good_path(file) && !file.contains('/') && file.ends_with(".exe")).then(|| place.into())
+}
+
 fn texts(v: &Value, most: usize) -> Vec<String> {
     v.as_array().into_iter().flatten().filter_map(|t| Some(plugins::plain(t.as_str()?, most))).filter(|t| !t.is_empty()).collect()
 }
@@ -192,10 +212,18 @@ fn entry(v: &Value) -> Option<Entry> {
         if !good_path(path) || !good_hash(hash) {
             return None;
         }
-        files.push(File { path: path.into(), size, hash: hash.into() });
+        files.push(File { path: path.into(), size, hash: hash.into(), from: None });
+    }
+    let small = files.len() <= MOST.0 && files.iter().try_fold(0u64, |all, f| all.checked_add(f.size)).is_some_and(|all| all <= MOST.1);
+    let programs = v["programs"].as_array().map_or(&[][..], |p| p);
+    for f in programs {
+        let (path, size, hash) = (f["path"].as_str()?, f["size"].as_u64()?, f["sha256"].as_str()?);
+        if size > LARGE.1 || !good_hash(hash) || programs.len() > LARGE.0 {
+            return None;
+        }
+        files.push(File { path: path.into(), size, hash: hash.into(), from: Some(released(&id, f["from"].as_str()?, path)?) });
     }
     let names: BTreeSet<_> = files.iter().map(|f| f.path.to_ascii_lowercase()).collect();
-    let small = files.len() <= MOST.0 && files.iter().try_fold(0u64, |all, f| all.checked_add(f.size)).is_some_and(|all| all <= MOST.1);
     let whole = if app { about.website.is_some() } else { numbers(&about.version).is_some() && names.contains("plugin.json") };
     let since = numbers(v["skylight"].as_str()?)?;
     (names.len() == files.len() && small && whole)
@@ -259,8 +287,32 @@ fn now() -> u64 {
 fn whole(folder: &Path, got: &Got) -> bool {
     !got.files.is_empty() && got.files.iter().all(|(path, was)| {
         let file = folder.join(path);
-        fs::metadata(&file).is_ok_and(|m| m.is_file() && m.len() <= MOST.1) && fs::read(file).is_ok_and(|b| hash(&b) == *was)
+        let Some(m) = fs::metadata(&file).ok().filter(|m| m.is_file()) else { return false };
+        if path.ends_with(".exe") {
+            return m.len() <= LARGE.1 && print(&file, &m).as_ref() == Some(was);
+        }
+        m.len() <= MOST.1 && fs::read(file).is_ok_and(|b| hash(&b) == *was)
     })
+}
+
+/// The hash of a program. It is only read again when its file changed, as the settings
+/// ask for it often.
+fn print(file: &Path, m: &fs::Metadata) -> Option<String> {
+    type Known = BTreeMap<PathBuf, (Option<SystemTime>, u64, String)>;
+    static KNOWN: Mutex<Known> = Mutex::new(BTreeMap::new());
+    let (when, size) = (m.modified().ok(), m.len());
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(k) = known.get(file).filter(|k| (k.0, k.1) == (when, size)) {
+        return Some(k.2.clone());
+    }
+    let new = hash(&fs::read(file).ok()?);
+    known.insert(file.into(), (when, size, new.clone()));
+    Some(new)
+}
+
+/// Whether it is one of our own programs and came from the list.
+pub(super) fn brought(id: &str) -> bool {
+    PROGRAMS.iter().any(|p| p.0 == id) && load(&kept_file()).got.contains_key(id)
 }
 
 // Installing.
@@ -276,24 +328,55 @@ fn waiting(plugins: &Path, id: &str) -> PathBuf {
     plugins.join(format!(".new-{id}"))
 }
 
+/// Where the files of an old version go. Those of a program that still runs can be moved
+/// but not deleted, so there may be some of an earlier time.
+fn aside(plugins: &Path, id: &str) -> PathBuf {
+    let all = (0..).map(|n| plugins.join(if n == 0 { format!(".old-{id}") } else { format!(".old-{id}-{n}") }));
+    all.into_iter().find(|old| {
+        let _ = fs::remove_dir_all(old);
+        !old.exists()
+    }).unwrap()
+}
+
+/// Deletes what was put aside, as soon as its program has ended.
+fn tidy(plugins: PathBuf) {
+    thread::spawn(move || {
+        for _ in 0..60 {
+            let old = fs::read_dir(&plugins).into_iter().flatten().flatten();
+            let old: Vec<_> = old.filter(|f| f.file_name().to_string_lossy().starts_with(".old-")).map(|f| f.path()).collect();
+            if old.iter().filter(|f| fs::remove_dir_all(f).is_err()).count() == 0 {
+                return;
+            }
+            thread::sleep(Duration::from_millis(500));
+        }
+    });
+}
+
+/// The app Skylight Control puts a plugin there that only prints a card. Whoever wants the
+/// whole of it here does not need that one any more.
+fn gives_way(id: &str, folder: &Path) -> bool {
+    let is = fs::read(folder.join("plugin.json")).ok().and_then(|t| plugins::command(&t));
+    KNOWN.iter().any(|k| k.0 == id && is.as_ref().is_some_and(|is| is == k.1))
+}
+
 /// Puts a downloaded plugin in place of the version that is there, if one is.
 /// Whatever goes wrong, that one stays.
 fn place(e: &Entry, plugins: &Path, was: Option<&Got>) -> Result<Got, &'static str> {
     let to = plugins.join(&e.id);
-    if was.is_none() && to.join("plugin.json").exists() {
+    if was.is_none() && to.join("plugin.json").exists() && !gives_way(&e.id, &to) {
         return Err(IN_THE_WAY);
     }
     let before = was.map(|w| w.files.keys().cloned().collect()).unwrap_or_default();
-    let old = plugins.join(format!(".old-{}", e.id));
+    let old = aside(plugins, &e.id);
     swap(&waiting(plugins, &e.id), &to, &old, before, &e.files).map_err(|_| NOT_SAVED)?;
     let files = e.files.iter().map(|f| (f.path.clone(), f.hash.clone())).collect();
     Ok(Got { version: e.about.version.clone(), needs: e.needs.clone(), own: e.own, files })
 }
 
-fn download(fetch: &dyn Fn(&str) -> Option<Vec<u8>>, e: &Entry, new: &Path) -> Result<(), &'static str> {
+fn download(fetch: &dyn Fn(&File) -> Option<Vec<u8>>, e: &Entry, new: &Path) -> Result<(), &'static str> {
     let _ = fs::remove_dir_all(new);
     for f in &e.files {
-        let bytes = fetch(&f.path).ok_or(NOT_REACHED)?;
+        let bytes = fetch(f).ok_or(NOT_REACHED)?;
         if bytes.len() as u64 != f.size || hash(&bytes) != f.hash {
             return Err(NOT_SAME);
         }
@@ -347,12 +430,12 @@ fn swap(new: &Path, to: &Path, old: &Path, before: BTreeSet<String>, files: &[Fi
     done
 }
 
-/// Deletes what was installed, and nothing else.
-fn take(folder: &Path, got: &Got) -> io::Result<()> {
+/// Deletes what was installed, and nothing else. A program that still runs is put aside.
+fn take(folder: &Path, got: &Got, old: &Path) -> io::Result<()> {
     // Without this one it is no plugin any more, even if another cannot go.
     let first = got.files.keys().filter(|p| *p == "plugin.json");
     for path in first.chain(got.files.keys().filter(|p| *p != "plugin.json")) {
-        match fs::remove_file(folder.join(path)) {
+        match fs::remove_file(folder.join(path)).or_else(|e| shift(&folder.join(path), &old.join(path)).map_err(|_| e)) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
         }
@@ -420,7 +503,7 @@ pub fn read(by_itself: bool, tell: bool) {
         post(Event::Store);
     }
     thread::spawn(move || {
-        let found = web::get(LIST.0, LIST.1).ok().and_then(|b| list(&b)).map(Arc::new);
+        let found = tried("plugins.json").or_else(|| web::get(LIST.0, LIST.1).ok()).and_then(|b| list(&b)).map(Arc::new);
         if let Some(found) = &found {
             note(found);
         }
@@ -460,7 +543,7 @@ fn note(found: &List) {
     let mut kept = load(&kept_file());
     kept.read = now();
     kept.apps = found.all.iter().filter(|e| e.app).filter_map(|e| Some((e.id.clone(), e.command.clone()?))).collect();
-    kept.off = found.removed.iter().filter(|(id, _)| !plugins::built_in(id)).filter(|(id, _)| kept.got.contains_key(id) || KNOWN.iter().any(|k| k.0 == id)).cloned().collect();
+    kept.off = found.removed.iter().filter(|(id, _)| kept.got.contains_key(id) || KNOWN.iter().any(|k| k.0 == id)).cloned().collect();
     for id in kept.off.keys() {
         let _ = plugins::allow(id, None);
     }
@@ -475,7 +558,7 @@ fn faces() {
         if !shelf(|s| s.open && !s.logos.contains_key(&e.id)) {
             continue;
         }
-        let bytes = fetch(&list.commit, &e.id, &logo.path).filter(|b| hash(b) == logo.hash);
+        let bytes = fetch(&list.commit, &e.id, logo).filter(|b| hash(b) == logo.hash);
         shelf(|s| {
             if s.open {
                 s.logos.insert(e.id.clone(), bytes.map_or(Face::Ready(None), Face::Bytes));
@@ -488,8 +571,23 @@ fn faces() {
     post(Event::Store);
 }
 
-fn fetch(commit: &str, id: &str, path: &str) -> Option<Vec<u8>> {
-    web::get(FILES.0, &format!("{}/{commit}/plugins/{id}/{path}", FILES.1)).ok()
+/// To try a list before it is published: a build for developers reads it from the folder
+/// in `SKYLIGHT_LIST`, as `plugins.json` and a folder with the files of each plugin.
+fn tried(name: &str) -> Option<Vec<u8>> {
+    let folder = std::env::var_os("SKYLIGHT_LIST").filter(|_| cfg!(debug_assertions))?;
+    fs::read(Path::new(&folder).join(name)).ok()
+}
+
+fn fetch(commit: &str, id: &str, f: &File) -> Option<Vec<u8>> {
+    if let Some(bytes) = tried(&format!("{id}/{}", f.path)) {
+        return Some(bytes);
+    }
+    let Some(from) = &f.from else {
+        return web::get(FILES.0, &format!("{}/{commit}/plugins/{id}/{}", FILES.1, f.path)).ok();
+    };
+    let mut all = vec![];
+    web::fetch(RELEASES, from, f.size as usize, &mut |part| { all.extend_from_slice(part); Ok(()) }).ok()?;
+    Some(all)
 }
 
 /// Installs or updates it and turns it on, after a click beside `command`.
@@ -508,10 +606,15 @@ pub fn install(id: &str, command: &[String]) {
 }
 
 fn work(list: &List, e: &Entry, clicked: bool) {
+    bring(&|f| fetch(&list.commit, &e.id, f), e, clicked);
+    post(Event::Store);
+}
+
+fn bring(fetch: &dyn Fn(&File) -> Option<Vec<u8>>, e: &Entry, clicked: bool) {
     let folder = plugins::folder();
     let new = waiting(&folder, &e.id);
     // The window waits for whoever holds the hand, so not while downloading.
-    let done = download(&|path| fetch(&list.commit, &e.id, path), e, &new).and_then(|()| {
+    let done = download(fetch, e, &new).and_then(|()| {
         let _hand = hand();
         let mut kept = load(&kept_file());
         kept.got.insert(e.id.clone(), place(e, &folder, kept.got.get(&e.id))?);
@@ -521,6 +624,11 @@ fn work(list: &List, e: &Entry, clicked: bool) {
         if clicked { plugins::allow(&e.id, e.command.clone()).map_err(|_| NOT_SAVED) } else { Ok(()) }
     });
     let _ = fs::remove_dir_all(&new);
+    if done.is_ok() {
+        // What runs is the old one.
+        plugins::let_go(&e.id);
+        tidy(folder);
+    }
     shelf(|s| {
         s.busy.remove(&e.id);
         match done {
@@ -528,7 +636,6 @@ fn work(list: &List, e: &Entry, clicked: bool) {
             Err(why) => s.trouble.insert(e.id.clone(), why),
         }
     });
-    post(Event::Store);
 }
 
 pub fn remove(id: &str) -> io::Result<()> {
@@ -540,7 +647,12 @@ pub fn remove(id: &str) -> io::Result<()> {
     let mut kept = load(&kept_file());
     let Some(got) = kept.got.get(id) else { return Ok(()) };
     plugins::allow(id, None)?;
-    take(&plugins::folder().join(id), got)?;
+    let all = plugins::folder();
+    if id == plugins::CONTROL {
+        plugins::farewell(&all.join(id));
+    }
+    take(&all.join(id), got, &aside(&all, id))?;
+    tidy(all);
     plugins::knobs::forget(id)?;
     kept.got.remove(id);
     kept.off.remove(id);
@@ -591,8 +703,6 @@ fn offer(e: &Entry, kept: &Kept, plugins: &Path, busy: bool) -> Listed {
     let there = folder.join("plugin.json").exists();
     let act = if busy {
         Some(Act::Say(tr("Installing\u{2026}").into()))
-    } else if plugins::built_in(&e.id) {
-        Some(Act::Say(tr("Comes with Skylight").into()))
     } else if e.app && there {
         Some(Act::Say(tr("Added").into()))
     } else if let (false, Some(got)) = (e.app, kept.got.get(&e.id)) {
@@ -604,7 +714,7 @@ fn offer(e: &Entry, kept: &Kept, plugins: &Path, busy: bool) -> Listed {
         } else {
             button(tr("Remove"), false, Pick::Uninstall(e.id.clone()))
         }
-    } else if there {
+    } else if there && !gives_way(&e.id, &folder) {
         Some(Act::Say(tr("Added by you").into()))
     } else if let Err(why) = fits(e) {
         Some(Act::Say(why))
@@ -634,10 +744,6 @@ pub fn judge(all: &mut [Listed]) {
     let list = shelf(|s| s.list.clone());
     let busy = shelf(|s| s.busy.clone());
     for p in all {
-        if plugins::built_in(&p.id) {
-            p.mark = Mark::Checked;
-            continue;
-        }
         let known = KNOWN.iter().find(|k| k.0 == p.id).map(|k| k.1.iter().map(|w| w.to_string()).collect());
         let app = kept.apps.get(&p.id).cloned().or(known);
         let got = kept.got.get(&p.id);
@@ -724,7 +830,7 @@ mod tests {
 
     fn bring(fetch: &dyn Fn(&str) -> Option<Vec<u8>>, e: &Entry, plugins: &Path, was: Option<&Got>) -> Result<Got, &'static str> {
         let new = waiting(plugins, &e.id);
-        let done = download(fetch, e, &new).and_then(|()| place(e, plugins, was));
+        let done = download(&|f| fetch(&f.path), e, &new).and_then(|()| place(e, plugins, was));
         let _ = fs::remove_dir_all(new);
         done
     }
@@ -827,7 +933,7 @@ mod tests {
         assert_eq!(bring(&get(&two[..1].to_vec()), &second, &dir.0, Some(&got)).err(), Some(NOT_REACHED));
         assert!(whole(&dir.0.join("mine"), &got));
         // So it does when a file cannot be moved: a folder is where one belongs.
-        let files = [File { path: "main.py".into(), size: 3, hash: hash(b"two") }, File { path: "gone.py".into(), size: 0, hash: hash(b"") }];
+        let files = [File { path: "main.py".into(), size: 3, hash: hash(b"two"), from: None }, File { path: "gone.py".into(), size: 0, hash: hash(b""), from: None }];
         fs::create_dir_all(dir.0.join("new")).unwrap();
         fs::write(dir.0.join("new/main.py"), "two").unwrap();
         assert!(swap(&dir.0.join("new"), &dir.0.join("mine"), &dir.0.join("old"), got.files.keys().cloned().collect(), &files).is_err());
@@ -837,8 +943,114 @@ mod tests {
         assert!(whole(&dir.0.join("mine"), &new));
         assert_eq!((dir.read("mine/main.py").as_deref(), dir.read("mine/lib/more.py")), (Some("two"), None));
         assert_eq!(dir.read("mine/clicks.txt").as_deref(), Some("3"));
-        take(&dir.0.join("mine"), &new).unwrap();
+        take(&dir.0.join("mine"), &new, &dir.0.join(".old-mine")).unwrap();
         assert_eq!((dir.read("mine/main.py"), dir.read("mine/clicks.txt").as_deref()), (None, Some("3")));
+    }
+
+    /// The dock as the list has it, with a program that only says so.
+    fn dock(version: &str, program: &[u8]) -> (Value, Vec<(&'static str, Vec<u8>)>) {
+        let manifest = json!({ "name": "Skylight Dock", "version": version, "command": ["skylight-dock.exe"] }).to_string().into_bytes();
+        let entry = json!({
+            "id": "skylight-dock", "kind": "folder", "name": "Skylight Dock", "author": "nithkidd", "version": version, "skylight": "0.8.6",
+            "command": { plugins::SYSTEM: ["skylight-dock.exe"] }, "updates": "skylight",
+            "files": [{ "path": "plugin.json", "size": manifest.len(), "sha256": hash(&manifest) }],
+            "programs": [{ "path": "skylight-dock.exe", "size": program.len(), "sha256": hash(program), "from": format!("https://github.com/COPPSARY/skylight/releases/download/v{version}/skylight-dock.exe") }],
+        });
+        (entry, vec![("plugin.json", manifest), ("skylight-dock.exe", program.to_vec())])
+    }
+
+    #[test]
+    fn only_our_own_programs_come_from_our_own_releases() {
+        let good = dock("1.0", b"MZ").0;
+        let e = entry(&good).unwrap();
+        assert_eq!(e.files[1].from.as_deref(), Some("/COPPSARY/skylight/releases/download/v1.0/skylight-dock.exe"));
+        let from = |a: &str| with(&good, "/programs/0/from", json!(a));
+        let ours = "https://github.com/COPPSARY/skylight/releases/download";
+        for bad in [
+            with(&good, "/id", json!("mine")), with(&good, "/id", json!("skylight-control")), with(&good, "/programs/0/size", json!((32u64 << 20) + 1)),
+            with(&good, "/programs/0/path", json!("plugin.json")), with(&good, "/programs/0/path", json!("../skylight-dock.exe")), with(&good, "/programs/0/sha256", json!("")),
+            from("https://github.com/other/skylight/releases/download/v1.0/skylight-dock.exe"), from("https://github.com.evil.com/COPPSARY/skylight/releases/download/v1.0/skylight-dock.exe"),
+            from(&format!("{ours}/v1.0/other.exe")), from(&format!("{ours}/../skylight-dock.exe")), from(&format!("{ours}/v1.0/x/skylight-dock.exe")), from(&format!("{ours}/skylight-dock.exe")),
+            from("http://github.com/COPPSARY/skylight/releases/download/v1.0/skylight-dock.exe"),
+        ] {
+            assert!(entry(&bad).is_none(), "{bad}");
+        }
+    }
+
+    /// One that runs is replaced and removed at once, and what is left of it goes when it ends.
+    #[cfg(windows)]
+    #[test]
+    fn a_program_that_runs_is_replaced_and_removed() {
+        let dir = Place::new("runs");
+        let ping = fs::read(format!("{}\\System32\\ping.exe", std::env::var("SystemRoot").unwrap())).unwrap();
+        let sent = |all: &Vec<(&'static str, Vec<u8>)>| { let all = all.clone(); move |path: &str| all.iter().find(|f| f.0 == path).map(|f| f.1.clone()) };
+        let folder = dir.0.join("skylight-dock");
+        let run = || std::process::Command::new(folder.join("skylight-dock.exe")).args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let (one, files) = dock("1.0", &ping);
+        let got = bring(&sent(&files), &entry(&one).unwrap(), &dir.0, None).unwrap();
+        assert!(whole(&folder, &got));
+        let mut first = run();
+        let mut newer = ping.clone();
+        newer.push(0);
+        let (two, files) = dock("1.1", &newer);
+        let new = bring(&sent(&files), &entry(&two).unwrap(), &dir.0, Some(&got)).unwrap();
+        assert!(whole(&folder, &new) && !whole(&folder, &got));
+        let mut second = run();
+        // The first still runs, so its file is in the way of nobody.
+        take(&folder, &new, &aside(&dir.0, "skylight-dock")).unwrap();
+        assert!(!folder.exists());
+        tidy(dir.0.clone());
+        for p in [&mut first, &mut second] {
+            p.kill().unwrap();
+            p.wait().unwrap();
+        }
+        let start = Instant::now();
+        while fs::read_dir(&dir.0).unwrap().count() > 0 {
+            assert!(start.elapsed() < Duration::from_secs(20), "something was left");
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_card_of_the_app_makes_room_for_all_of_it() {
+        let dir = Place::new("room");
+        let folder = dir.0.join("skylight-control");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("plugin.json"), json!({ "command": KNOWN[0].1 }).to_string()).unwrap();
+        assert!(gives_way("skylight-control", &folder) && !gives_way("mine", &folder));
+        fs::write(folder.join("plugin.json"), r#"{"command": ["python", "main.py"]}"#).unwrap();
+        assert!(!gives_way("skylight-control", &folder));
+    }
+
+    /// Installs those named in `TRY` from the list in `SKYLIGHT_LIST`, into the `APPDATA` it is
+    /// given, and removes them again unless `KEEP` is set.
+    #[test]
+    #[ignore]
+    fn a_list_can_be_tried() {
+        let ids = std::env::var("TRY").unwrap();
+        read(false, false);
+        while shelf(|s| s.reading) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        for id in ids.split(',') {
+            let row = |id: &str| offers().1.into_iter().find(|p| p.id == id).unwrap();
+            let Some(Act::Do { text, pick: Pick::Install(_, command), .. }) = row(id).act else { panic!("{id}: {:?}", row(id).act) };
+            println!("{id} {}: {text}, {}", row(id).about.version, row(id).note);
+            install(id, &command);
+            while shelf(|s| s.busy.contains(id)) {
+                thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(shelf(|s| s.trouble.get(id).copied()), None);
+            let mine = plugins::list().into_iter().find(|p| p.id == id).unwrap();
+            assert!(mine.on && mine.mark == Mark::Checked && brought(id), "{}", mine.note);
+            assert!(matches!(row(id).act, Some(Act::Do { pick: Pick::Uninstall(_), .. })));
+            if std::env::var_os("KEEP").is_none() {
+                remove(id).unwrap();
+                assert!(!brought(id) && !plugins::folder().join(id).join("plugin.json").exists());
+                assert!(matches!(row(id).act, Some(Act::Do { pick: Pick::Install(..), .. })));
+            }
+        }
     }
 
     #[test]

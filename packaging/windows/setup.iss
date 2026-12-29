@@ -46,18 +46,10 @@ Name: path; Description: "Add the ""sky"" command to terminals, to follow builds
 Source: "{#Built}\skylight.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Built}\skylight-hook.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Built}\sky.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Built}\skylight-dock.exe"; DestDir: "{app}"; Flags: ignoreversion
-#ifdef Control
-; A program of its own with another license, which is in its folder.
-Source: "{#Control}\*"; DestDir: "{app}\control"; Flags: ignoreversion recursesubdirs createallsubdirs
-#endif
 Source: "..\..\LICENSE"; DestDir: "{app}\licenses"; DestName: "skylight-license.txt"; Flags: ignoreversion
 Source: "..\..\crates\skylight\assets\*-font-license.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "old-name.ps1"; Flags: dontcopy
 Source: "path.ps1"; Flags: dontcopy
-
-[InstallDelete]
-Type: filesandordirs; Name: "{app}\control"
 
 [Icons]
 Name: "{userprograms}\{#App}"; Filename: "{app}\skylight.exe"
@@ -104,7 +96,7 @@ begin
     Sleep(100);
   end;
   Result := not CheckForMutexes(Running);
-  { Its helper notices a moment later, and the one that watches over the taskbar. }
+  { Its helper notices a moment later. }
   if Window <> 0 then
     Sleep(500);
 end;
@@ -230,13 +222,13 @@ begin
     MsgBox('Skylight is still open. Please quit it with a right-click on the island, then try again.', mbError, MB_OK);
 end;
 
-{ Skylight Control has a helper on some laptops. The app needs it too, if that is installed. }
+{ The plugin Skylight Control has a helper on some laptops. The app needs it too, if that is installed. }
 procedure RemoveHelper;
 var
   Code: Integer;
   Helper: String;
 begin
-  Helper := ExpandConstant('{app}\control\skylight-control-helper.exe');
+  Helper := ExpandConstant('{userappdata}\Skylight\plugins\skylight-control\skylight-control-helper.exe');
   if RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\SkylightControlHelper') and FileExists(Helper)
     and not FileExists(ExpandConstant('{localappdata}\SkylightControl\skylight-control.exe')) then
     ShellExec('runas', Helper, '--remove', '', SW_HIDE, ewWaitUntilTerminated, Code);

@@ -44,7 +44,7 @@ What differs between the systems has its own folder, with the same file names in
 | `crates/skylight/src/windows`, `src/linux`, `src/mac` | Windows, drawing, sound, keys and start-up of the island |
 | `crates/skylight-hook/src/windows`, `src/linux`, `src/mac` | How the helper programs reach the island |
 | `packaging/windows`, `packaging/linux`, `packaging/macos` | Installing, removing and packing |
-| `crates/skylight-dock` | Windows only: the dock, a plugin that comes with the island |
+| `crates/skylight-dock` | Windows only: the dock, a plugin that people install from the list |
 | `crates/skylight-compose` | Linux only: does the part of the Windows compositor that the island uses |
 | `crates/skylight-mac` | macOS only: offers the Windows calls that the island uses, on Core Animation and AppKit |
 
@@ -56,7 +56,7 @@ Each system packs its own files:
 
 | System | Script | Makes |
 |---|---|---|
-| Windows | `packaging\windows\package.ps1`, with Inno Setup installed. `-Control <folder>` adds Skylight Control | `target\SkylightSetup.exe` and `target\skylight.zip` |
+| Windows | `packaging\windows\package.ps1`, with Inno Setup installed | `target\SkylightSetup.exe`, `target\skylight.zip`, and `target\skylight-dock.exe` for the list of plugins |
 | macOS | `packaging/macos/package.sh universal` | `dist/skylight-macos.dmg` |
 | Linux | `packaging/linux/package.sh` | `dist/skylight-linux-x86_64.tar.gz`, for systems at least as new as the one it was built on |
 
@@ -66,6 +66,8 @@ For a release, GitHub does all three:
 2. Push a tag with the same number, such as `v1.2.3`. The [Downloads](../.github/workflows/downloads.yml)
    workflow builds the files and puts them in a draft release, with their checksums.
 3. Write what is new, try the files, and publish the draft.
+4. If the dock changed, offer the new one: in [skylight-plugins](https://github.com/COPPSARY/skylight-plugins), run
+   `python release.py skylight-dock v<version>` and open a pull request.
 
 Publishing is what tells the islands. Within a day they offer the release that GitHub calls the latest, so a
 pre-release reaches nobody. They need `SkylightSetup.exe`, `skylight-linux-x86_64.tar.gz`, `skylight-macos.dmg`

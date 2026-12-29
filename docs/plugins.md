@@ -44,11 +44,11 @@ Two to start from are in [examples/plugins](../examples/plugins). Both need Pyth
 
 ## The dock
 
-On Windows one plugin is there from the start, and turned off: **Skylight Dock**, a glass dock in the place of the
-taskbar. Turn it on under **Plugins**, and the gear beside it has its settings. Turn it off or quit Skylight, and the
-taskbar is back.
+**Skylight Dock** is a glass dock in the place of the taskbar, for Windows. Click **Install** beside it under **Browse
+plugins**. Skylight downloads it then, and not before. The gear beside it has its settings. Turn it off or quit
+Skylight, and the taskbar is back. **Remove** deletes it.
 
-It is a part of Skylight, so it is updated and removed with it. What it remembers is in `%APPDATA%\Skylight\dock`.
+What it remembers is in `%APPDATA%\Skylight\dock`, and stays there if you remove it.
 Unlike the other plugins it runs all the time. Skylight tells it the theme, the focus timer, how many tasks are left,
 whether you are in a call, which AI tools are at work, and what the cards of your plugins show. What you copied and
 what AI tools write is never passed on, and nobody else can listen.
@@ -56,16 +56,18 @@ what AI tools write is never passed on, and nobody else can listen.
 ## Skylight Control
 
 [Skylight Control](https://github.com/COPPSARY/skylight-control) looks after the fans, graphics, screen, battery and
-lights of a laptop. On Windows it comes with Skylight as well, turned off. It is a program of its own, with its own
-license, in the folder `control` beside Skylight.
+lights of a laptop, on Windows. Get it the same way, with **Install** under **Browse plugins**. It is a program of its
+own, with its own license.
 
-- Turn it on under **Plugins**. **Open** on its card shows the panel, and so does M4 or Ctrl+Shift+F12.
+- **Open** on its card shows the panel, and so does M4 or Ctrl+Shift+F12.
 - Skylight starts, ends and updates it. It has no icon next to the clock.
 - If you have the app too, the plugin closes it and takes over its settings, as only one of them can set the fans. If
   Skylight opens when you sign in, the app does not do that any more.
-- If the card of the app was turned on in Skylight, the plugin is on from the start.
 - The laptop keeps the fan mode and curve you chose, also when Skylight quits or crashes.
 - Without Skylight, or on its own, use the app as before.
+
+These two are the only programs in the list. Skylight takes them from the releases on our own GitHub pages, and only if
+they are exactly the files that the list names.
 
 ## Is it safe?
 

@@ -51,6 +51,7 @@ jobs:
           path: |
             target/SkylightSetup.exe
             target/skylight.zip
+            target/skylight-dock.exe
           if-no-files-found: error
 
   linux:
@@ -105,6 +106,7 @@ jobs:
         run: |
           cd files
           sha256sum SkylightSetup.exe skylight.zip skylight-linux-x86_64.tar.gz skylight-macos.dmg > SHA256SUMS.txt
+          sha256sum skylight-dock.exe >> SHA256SUMS.txt
           cat SHA256SUMS.txt
       - name: Put them in a draft release
         if: github.ref_type == 'tag'
@@ -115,4 +117,5 @@ jobs:
           cd files
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Skylight ${GITHUB_REF_NAME#v}" \
             --notes "Write what is new, try the files, then publish." \
+            skylight-dock.exe \
             SkylightSetup.exe skylight.zip skylight-linux-x86_64.tar.gz skylight-macos.dmg SHA256SUMS.txt

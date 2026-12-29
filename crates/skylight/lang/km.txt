@@ -490,7 +490,6 @@ Round, cut straight across, or cut on two sides = "មូល កាត់ត្�
 Run `gh auth login` in a terminal to sign in = សូមដំណើរការ `gh auth login` ក្នុង terminal ដើម្បីចូលគណនី
 Running = កំពុងដំណើរការ
 Runs {command} = ដំណើរការ {command}
-Comes with Skylight = មកជាមួយ Skylight
 It keeps closing. Turn it off and on to try again = វាបិទខ្លួនឯងជាបន្តបន្ទាប់។ បិទ រួចបើកវាឡើងវិញ ដើម្បីសាកម្ដងទៀត
 Save = រក្សាទុក
 Save Changes = Save Changes
