@@ -291,6 +291,11 @@ impl State {
         self.expanded = Some(kind);
     }
 
+    /// Whether there is something of it to open.
+    pub fn has(&self, kind: Kind) -> bool {
+        self.live.contains(&kind) || self.ready.contains(&kind)
+    }
+
     /// Keeps what an alert shows open, as if the user had opened it.
     pub fn adopt(&mut self) {
         self.expanded = self.alert.take().or(self.expanded);

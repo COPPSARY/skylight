@@ -40,6 +40,10 @@ pub struct Field {
     /// Stands in an empty text.
     pub hint: String,
     pub kind: Kind,
+    /// The title of the group that starts with it, if one does.
+    pub group: String,
+    /// Another setting, and what it has to be for this one to matter.
+    when: Option<(String, Value)>,
     first: Value,
 }
 
@@ -84,10 +88,15 @@ pub fn fields(manifest: &Value) -> Vec<Field> {
         };
         // Two that look the same could not be told apart.
         if !label.is_empty() && all.len() < MOST && all.iter().all(|f| f.id != id && f.label != label) {
-            all.push(Field { id: id.into(), label, note: get("note", 90), hint: get("hint", 40), kind, first });
+            all.push(Field { id: id.into(), label, note: get("note", 90), hint: get("hint", 40), group: get("group", 40), when: when(&v["when"]), kind, first });
         }
     }
     all
+}
+
+/// `{ "id": "look", "is": "own" }`, or a list of what it can be.
+fn when(v: &Value) -> Option<(String, Value)> {
+    Some((v["id"].as_str()?.into(), v.get("is")?.clone()))
 }
 
 /// With the space in front of it, if it has one.
@@ -97,15 +106,24 @@ fn visible_unit(unit: &str) -> String {
 }
 
 impl Field {
-    /// What is kept, if it still fits, or else what the plugin begins with.
-    fn fit(&self, kept: Option<&Value>) -> Value {
-        let good = kept.filter(|v| match self.kind {
+    /// Whether it matters, as the others are now.
+    pub fn counts(&self, values: &Map<String, Value>) -> bool {
+        self.when.as_ref().is_none_or(|(id, is)| values.get(id).is_none_or(|v| v == is || is.as_array().is_some_and(|all| all.contains(v))))
+    }
+
+    /// Whether it can have this value.
+    pub fn fits(&self, v: &Value) -> bool {
+        match self.kind {
             Kind::Switch => v.is_boolean(),
             Kind::Number(from, to, _) => v.as_u64().is_some_and(|n| (from as u64..=to as u64).contains(&n)),
             Kind::Choice(_) | Kind::Text | Kind::Secret => v.is_string(),
             Kind::Button => false,
-        });
-        good.unwrap_or(&self.first).clone()
+        }
+    }
+
+    /// What is kept, if it still fits, or else what the plugin begins with.
+    fn fit(&self, kept: Option<&Value>) -> Value {
+        kept.filter(|v| self.fits(v)).unwrap_or(&self.first).clone()
     }
 }
 

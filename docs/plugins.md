@@ -6,6 +6,8 @@ A plugin adds a card of its own to the island. It is a folder with a small progr
 Skylight runs the program now and then, reads the card it prints, and draws it in your theme.
 
 - [Use one](#use-one)
+- [The dock](#the-dock)
+- [Skylight Control](#skylight-control)
 - [Is it safe?](#is-it-safe)
 - [Make one](#make-one)
 - [plugin.json](#pluginjson)
@@ -39,6 +41,31 @@ Click **Open the plugins folder**, put the folder of the plugin in it, then come
 | Linux | `~/.config/Skylight/plugins` |
 
 Two to start from are in [examples/plugins](../examples/plugins). Both need Python.
+
+## The dock
+
+On Windows one plugin is there from the start, and turned off: **Skylight Dock**, a glass dock in the place of the
+taskbar. Turn it on under **Plugins**, and the gear beside it has its settings. Turn it off or quit Skylight, and the
+taskbar is back.
+
+It is a part of Skylight, so it is updated and removed with it. What it remembers is in `%APPDATA%\Skylight\dock`.
+Unlike the other plugins it runs all the time. Skylight tells it the theme, the focus timer, how many tasks are left,
+whether you are in a call, which AI tools are at work, and what the cards of your plugins show. What you copied and
+what AI tools write is never passed on, and nobody else can listen.
+
+## Skylight Control
+
+[Skylight Control](https://github.com/COPPSARY/skylight-control) looks after the fans, graphics, screen, battery and
+lights of a laptop. On Windows it comes with Skylight as well, turned off. It is a program of its own, with its own
+license, in the folder `control` beside Skylight.
+
+- Turn it on under **Plugins**. **Open** on its card shows the panel, and so does M4 or Ctrl+Shift+F12.
+- Skylight starts, ends and updates it. It has no icon next to the clock.
+- If you have the app too, the plugin closes it and takes over its settings, as only one of them can set the fans. If
+  Skylight opens when you sign in, the app does not do that any more.
+- If the card of the app was turned on in Skylight, the plugin is on from the start.
+- The laptop keeps the fan mode and curve you chose, also when Skylight quits or crashes.
+- Without Skylight, or on its own, use the app as before.
 
 ## Is it safe?
 
@@ -130,14 +157,22 @@ of Skylight shows them:
 | `type` | What the user sees | What the program gets |
 |---|---|---|
 | `switch` | A switch | `true` or `false` |
-| `choice` | A list with up to 15 `options`, each a word or an `id` with a `label` | The `id` |
+| `choice` | Up to three short `options` side by side, or a list with up to 15, each a word or an `id` with a `label` | The `id` |
 | `number` | A slider from `min` to `max`, with `unit` behind the number | A whole number |
 | `text` | A field to type in, with `hint` in it while it is empty | The text |
 | `secret` | The same for a key or a token. It is not shown again, and can be removed | The text |
 | `button` | A row to click | A run with `SKYLIGHT_ACTION` set to its `id`, while the plugin is on |
 
 Each needs an `id`, a `type` and a `label`, and no two can have the same `id` or `label`. `default` is what it begins
-with, but not for a secret. All but `choice` and `number` can have a `note`. There can be up to 24.
+with, but not for a secret. There can be up to 24. All of them can also have:
+
+| Name | What |
+|---|---|
+| `note` | A few words below the label |
+| `group` | Starts a new group with this title, which goes on until the next one |
+| `when` | Shows it only while another setting has a value: `{ "id": "unit", "is": "c" }`, or a list of values |
+
+Older versions of Skylight leave out `group`, `when`, and the `note` of a `choice` or `number`.
 
 Each run gets all of them as JSON in `SKYLIGHT_SETTINGS`, and a change runs the program at once:
 

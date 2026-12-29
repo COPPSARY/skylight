@@ -17,6 +17,7 @@ pub mod fastpair;
 pub mod favicon;
 pub mod github;
 pub mod levels;
+pub mod link;
 pub mod lyrics;
 pub mod media;
 pub mod memory;
@@ -112,6 +113,8 @@ pub enum Event {
     Volume,
     /// A Bluetooth device came or went, or told its battery level.
     Device(bluetooth::Device),
+    /// Headphones came or went, or told how full they are.
+    Worn,
     /// The next picture of a device that moves on its card.
     Frame(crate::views::device::Frame),
     /// The system's number for the power mode now in effect.
@@ -141,6 +144,10 @@ pub enum Event {
     Behind(Pane, Box<behind::Shot>),
     /// The user wants to see the settings of this plugin.
     PluginSettings(String),
+    /// A plugin changed settings of its own.
+    PluginChose(String, serde_json::Map<String, serde_json::Value>),
+    /// What the dock wants.
+    Dock(link::Ask),
     /// A plugin ran.
     Plugin(plugins::News),
     /// The list of plugins was read, or one of them installed.

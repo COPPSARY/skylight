@@ -567,6 +567,18 @@ impl Ai {
         }
     }
 
+    /// What each session does, if that matters now, and the processes whose window
+    /// it is in.
+    pub fn told(&self) -> Vec<(Phase, &[u32])> {
+        let now = ai::now();
+        self.model.list().into_iter().filter_map(|(_, s)| Some((s.current(now)?, s.pids.as_slice()))).collect()
+    }
+
+    /// How much of the fullest short limit is used, in percent.
+    pub fn used(&self) -> Option<u32> {
+        self.model.fullest(ai::now()).map(|u| (u * 100.0).round() as u32)
+    }
+
     /// True while there is something to tell about a tool at work.
     pub fn telling(&self) -> bool {
         self.teller.told().is_some()

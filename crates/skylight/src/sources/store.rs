@@ -460,7 +460,7 @@ fn note(found: &List) {
     let mut kept = load(&kept_file());
     kept.read = now();
     kept.apps = found.all.iter().filter(|e| e.app).filter_map(|e| Some((e.id.clone(), e.command.clone()?))).collect();
-    kept.off = found.removed.iter().filter(|(id, _)| kept.got.contains_key(id) || KNOWN.iter().any(|k| k.0 == id)).cloned().collect();
+    kept.off = found.removed.iter().filter(|(id, _)| !plugins::built_in(id)).filter(|(id, _)| kept.got.contains_key(id) || KNOWN.iter().any(|k| k.0 == id)).cloned().collect();
     for id in kept.off.keys() {
         let _ = plugins::allow(id, None);
     }
@@ -591,6 +591,8 @@ fn offer(e: &Entry, kept: &Kept, plugins: &Path, busy: bool) -> Listed {
     let there = folder.join("plugin.json").exists();
     let act = if busy {
         Some(Act::Say(tr("Installing\u{2026}").into()))
+    } else if plugins::built_in(&e.id) {
+        Some(Act::Say(tr("Comes with Skylight").into()))
     } else if e.app && there {
         Some(Act::Say(tr("Added").into()))
     } else if let (false, Some(got)) = (e.app, kept.got.get(&e.id)) {
@@ -632,6 +634,10 @@ pub fn judge(all: &mut [Listed]) {
     let list = shelf(|s| s.list.clone());
     let busy = shelf(|s| s.busy.clone());
     for p in all {
+        if plugins::built_in(&p.id) {
+            p.mark = Mark::Checked;
+            continue;
+        }
         let known = KNOWN.iter().find(|k| k.0 == p.id).map(|k| k.1.iter().map(|w| w.to_string()).collect());
         let app = kept.apps.get(&p.id).cloned().or(known);
         let got = kept.got.get(&p.id);

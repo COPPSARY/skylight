@@ -9,14 +9,21 @@ $from = $PSScriptRoot
 if (-not (Test-Path (Join-Path $from 'skylight.exe'))) { $from = Join-Path $PSScriptRoot '..\..\target\release' }
 $to = Join-Path $env:LOCALAPPDATA 'Skylight'
 $exe = Join-Path $to 'skylight.exe'
-$files = 'skylight.exe', 'skylight-hook.exe', 'sky.exe'
+$files = 'skylight.exe', 'skylight-hook.exe', 'sky.exe', 'skylight-dock.exe'
 foreach ($f in $files) {
     if (-not (Test-Path (Join-Path $from $f))) { throw "$f is missing. Run: cargo build --release --workspace" }
 }
 Get-Process skylight -ErrorAction SilentlyContinue | Stop-Process
 Start-Sleep -Milliseconds 500
+# The dock ends with it, once the taskbar is back.
+Get-Process skylight-dock -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $to 'skylight-dock.exe') } | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $to | Out-Null
 foreach ($f in $files) { Copy-Item (Join-Path $from $f) $to -Force }
+# Skylight Control, if it was packed too.
+$control = Join-Path $to 'control'
+Get-Process skylight-control -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $control 'skylight-control.exe') } | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue
+if (Test-Path $control) { Remove-Item $control -Recurse }
+if (Test-Path (Join-Path $from 'control')) { Copy-Item (Join-Path $from 'control') $to -Recurse }
 & (Join-Path $PSScriptRoot 'old-name.ps1') -Hook (Join-Path $to 'skylight-hook.exe')
 & (Join-Path $PSScriptRoot 'path.ps1') -Add $to
 $link = (New-Object -ComObject WScript.Shell).CreateShortcut(

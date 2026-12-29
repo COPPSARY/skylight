@@ -14,6 +14,11 @@ pub(super) fn prepare(command: &mut Command) {
     command.creation_flags(CREATE_NO_WINDOW);
 }
 
+/// Lets a program bring its window forward, which only the one the user is in can allow.
+pub(super) fn may_come_forward(pid: u32) {
+    let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid) };
+}
+
 /// Writes a file that only this user of this PC can read.
 pub(super) fn keep(path: &Path, data: &[u8]) -> std::io::Result<()> {
     std::fs::write(path, crate::sources::voice::sealed(data, true)?)
@@ -36,8 +41,18 @@ impl Drop for Group {
 
 impl Group {
     pub(super) fn of(child: &Child) -> Self {
+        Self::with(child, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+    }
+
+    /// Only the program itself. What it starts lives on, such as the apps that the
+    /// user opens from the dock, and what brings the taskbar back after it.
+    pub(super) fn alone(child: &Child) -> Self {
+        Self::with(child, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK)
+    }
+
+    fn with(child: &Child, flags: JOB_OBJECT_LIMIT) -> Self {
         let me = Self(unsafe { CreateJobObjectW(None, PCWSTR::null()) }.unwrap_or_default());
-        me.limit(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE);
+        me.limit(flags);
         let _ = unsafe { AssignProcessToJobObject(me.0, HANDLE(child.as_raw_handle())) };
         me
     }

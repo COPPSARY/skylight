@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 #[cfg_attr(target_os = "macos", path = "../mac/sources/bluetooth.rs")]
 #[cfg_attr(target_os = "linux", path = "../linux/sources/bluetooth.rs")]
 mod os;
+#[cfg(windows)]
+pub use os::again;
 pub use os::start;
 
 /// Headsets tell their battery level a moment after connecting.
@@ -77,6 +79,10 @@ impl Kind {
             Self::Headphones if is(&["headset", "gaming", "blackshark", "arctis", "cloud ii", "evolve"]) => Self::Headset,
             _ => self,
         }
+    }
+
+    fn worn(self) -> bool {
+        matches!(self, Self::Earbuds | Self::Headphones | Self::Headset)
     }
 
     fn sleepy(self) -> bool {
@@ -235,12 +241,25 @@ fn here(device: &Device) {
         None if device.on => all.push(device.clone()),
         None => {}
     }
+    drop(all);
+    if device.kind.worn() {
+        super::post(super::Event::Worn);
+    }
+}
+
+/// How full the batteries of something that is connected are.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn charged(name: &str, battery: Battery) {
+    if let Some(d) = HERE.lock().unwrap().iter_mut().find(|d| d.name == name) {
+        d.battery = battery;
+    }
+    super::post(super::Event::Worn);
 }
 
 /// What is connected and worn, so that its look can be chosen.
 pub fn worn() -> Vec<Device> {
     let all = HERE.lock().unwrap();
-    all.iter().filter(|d| matches!(d.kind, Kind::Earbuds | Kind::Headphones | Kind::Headset)).cloned().collect()
+    all.iter().filter(|d| d.kind.worn()).cloned().collect()
 }
 
 /// Decides which of the system's messages are worth a word.

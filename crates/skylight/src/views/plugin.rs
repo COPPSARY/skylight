@@ -299,6 +299,11 @@ impl Plugins {
         Ok(!gone.is_empty())
     }
 
+    /// What they show, by plugin.
+    pub fn cards(&self) -> impl Iterator<Item = &(String, Card)> {
+        self.deck.cards.iter()
+    }
+
     /// Whether there is a card, and one for the closed island.
     pub fn state(&self) -> (bool, bool) {
         (!self.deck.cards.is_empty(), self.deck.cards.iter().any(|c| c.1.live))

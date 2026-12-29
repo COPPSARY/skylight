@@ -22,6 +22,7 @@ settings files of tools already connected.
 |---|---|
 | `crates/skylight` | The island |
 | `crates/skylight-hook` | `skylight-hook`, which AI tools call, and the `sky` command |
+| `crates/skylight-dock` | Windows only: the dock, a program of its own that the island starts and ends |
 | `crates/skylight-compose` | Linux only: stands in for the part of the Windows compositor the views use |
 | `crates/skylight-mac` | macOS only: the same part, and the other Windows calls the island makes, on Core Animation and AppKit |
 | `crates/skylight/lang` | Embedded language files (see [docs/languages.md](docs/languages.md)) |

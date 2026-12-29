@@ -18,6 +18,9 @@ pub(super) fn prepare(command: &mut Command) {
     }
 }
 
+/// Windows only: here nobody has to allow that.
+pub(super) fn may_come_forward(_: u32) {}
+
 /// Writes a file that only this user can read. It is not encrypted, as any
 /// program of the same user could get the key to it too.
 pub(super) fn keep(path: &Path, data: &[u8]) -> std::io::Result<()> {
@@ -36,6 +39,11 @@ pub(super) struct Group(i32);
 impl Group {
     pub(super) fn of(child: &Child) -> Self {
         Self(child.id() as i32)
+    }
+
+    /// For the dock, which is there on Windows only.
+    pub(super) fn alone(child: &Child) -> Self {
+        Self::of(child)
     }
 
     pub(super) fn kill(self) {

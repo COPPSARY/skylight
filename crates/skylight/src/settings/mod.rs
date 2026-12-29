@@ -132,11 +132,13 @@ const SETTLE: Duration = Duration::from_millis(350);
 pub enum Item {
     /// Starts a new group, with a small title above it.
     Head(&'static str),
+    /// The same, with a title that a plugin gave it.
+    Group(String),
     Row(Row),
-    Slide { label: Cow<'static, str>, unit: Cow<'static, str>, range: (u32, u32), at: u32, what: Slide },
-    Choice { label: &'static str, note: String, options: Vec<&'static str>, at: Option<usize>, what: Which },
+    Slide { label: Cow<'static, str>, note: String, unit: Cow<'static, str>, range: (u32, u32), at: u32, what: Slide },
+    Choice { label: Cow<'static, str>, note: String, options: Vec<Cow<'static, str>>, at: Option<usize>, what: Which },
     /// One of several, from a list that opens on a click.
-    List { label: Cow<'static, str>, options: Vec<Cow<'static, str>>, at: Option<usize>, what: Which },
+    List { label: Cow<'static, str>, note: String, options: Vec<Cow<'static, str>>, at: Option<usize>, what: Which },
     /// Built-in themes, followed by user-created custom themes, followed by the
     /// special `Custom` tile (always last).
     Themes {
@@ -189,9 +191,10 @@ impl Item {
     fn height(&self) -> f32 {
         match self {
             Self::Head(title) if title.is_empty() => 16.0,
-            Self::Head(_) => 40.0,
+            Self::Group(title) if title.is_empty() => 16.0,
+            Self::Head(_) | Self::Group(_) => 40.0,
             Self::Row(r) if !r.note.is_empty() => 56.0,
-            Self::Choice { note, .. } if !note.is_empty() => 58.0,
+            Self::Choice { note, .. } | Self::Slide { note, .. } | Self::List { note, .. } if !note.is_empty() => 58.0,
             Self::Link { .. } => LINK,
             Self::Plugin(p) => if p.about.text.is_empty() { 66.0 } else { 85.0 },
             Self::Hint(_) => 34.0,
@@ -463,8 +466,8 @@ fn act(p: &Listed, right: f32, y: f32) -> Option<(Area, &Act)> {
 }
 
 /// Widths of the parts of a choice, from the text in them.
-fn parts(options: &[&str]) -> Vec<f32> {
-    options.iter().map(|o| units(o) * 7.1 + 22.0).collect()
+fn parts(options: &[impl AsRef<str>]) -> Vec<f32> {
+    options.iter().map(|o| units(o.as_ref()) * 7.1 + 22.0).collect()
 }
 
 pub struct Settings {
@@ -746,6 +749,7 @@ impl Settings {
             Page::Search => tr("Search"),
             _ => tr(SECTIONS[section(page)].name),
         };
+        let grew = items.len() != self.items.len();
         self.items = items;
         self.mark_item();
         self.theme = theme.clone();
@@ -759,6 +763,12 @@ impl Settings {
             let sheet: Visual = self.sheet.cast()?;
             run1(ui, &sheet, "Offset.Y", &[(0.0, to + 14.0 * ui.scale), (1.0, to)], 300)?;
             run1(ui, &sheet, "Opacity", &[(0.0, 0.0), (1.0, 1.0)], 200)?;
+        } else if grew && ui.motion && page != Page::Search {
+            // Rows came or went, so others are elsewhere. That is easier on the eyes.
+            run1(ui, &self.sheet.cast()?, "Opacity", &[(0.0, 0.35), (1.0, 1.0)], 220)?;
+        }
+        if turned {
+            self.forget_list(ui)?;
         }
         self.draw(ui)
     }
@@ -1030,7 +1040,7 @@ impl Settings {
                     }
                 }
                 if let Item::List { options, .. } = item {
-                    areas.push(list_areas(options, r.start).0);
+                    areas.push(list_areas(options, &r).0);
                 }
                 let key = matches!(item, Item::Key { .. }).then_some((n, usize::MAX));
                 areas.iter().position(|a| inside(*a, at)).map(|i| (n, i)).or(key)
@@ -1318,7 +1328,7 @@ impl Settings {
                 self.slide(i, x, false)
             }
             Item::List { options, .. } => {
-                if !inside(list_areas(options, from).0, (x, y)) {
+                if !inside(list_areas(options, &(from..from + self.items[i].height())).0, (x, y)) {
                     return None;
                 }
                 self.unfolded = Some(i);
@@ -1626,7 +1636,7 @@ mod tests {
         let themes = Item::Themes { active_preset: Some(0), active_custom: None, custom: vec![] };
         assert_eq!(tiles(&themes, 0.0..600.0).len(), PRESETS.len());
 
-        let pills = Item::Choice { label: "Style".into(), note: String::new(), options: vec!["Island", "Notch"], at: Some(0), what: Which::Style };
+        let pills = Item::Choice { label: "Style".into(), note: String::new(), options: vec!["Island".into(), "Notch".into()], at: Some(0), what: Which::Style };
         let both = tiles(&pills, 100.0..158.0);
         assert!(both[1].1 == Pick::Choose(Which::Style, 1));
         assert_eq!((both[0].0 .1, both[0].0 .3), (100.0, 58.0));

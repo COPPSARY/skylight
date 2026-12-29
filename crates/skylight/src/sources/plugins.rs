@@ -5,16 +5,17 @@
 
 use super::ai::visible;
 use super::clips::What as Copied;
-use super::{picture, post, store, Event};
+use super::{link, picture, post, store, Event};
 use crate::config::Config;
 use crate::i18n::{fill, tr};
 use crate::views::menu::Pick;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::channel;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 use std::{fs, io, thread};
@@ -38,6 +39,18 @@ const EVERY: (u64, u64, u64) = (5, 60, 86400);
 const LATER: Duration = Duration::from_secs(600);
 /// Its last card stays through fewer failures than this in a row.
 const PATIENCE: u32 = 3;
+/// One that stays on, such as the dock, is well after running for this long.
+const WELL: Duration = Duration::from_secs(60);
+/// Pauses before it is started again. After more failures in a row it is not.
+const AGAIN: [Duration; 2] = [Duration::from_millis(100), Duration::from_secs(2)];
+/// It ends with this code to be started again at once.
+const ANEW: i32 = 10;
+/// How long it may take to put things back when it is told to end.
+const GRACE: Duration = Duration::from_millis(1500);
+/// What the dock is called among the plugins.
+pub const DOCK: &str = "skylight-dock";
+/// The same for Skylight Control, which looks after the laptop.
+const CONTROL: &str = "skylight-control";
 /// Longest command that fits in the settings, where the user agrees to it.
 pub(super) const SHOWN: f32 = 60.0;
 /// What this system is called in a manifest.
@@ -183,6 +196,8 @@ struct Plugin {
     every: Duration,
     logo: Option<Logo>,
     settings: Vec<Field>,
+    /// Runs all the time and talks over a line, instead of printing a card.
+    stays: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -192,6 +207,8 @@ enum Trouble {
     Much,
     Code(Option<i32>),
     Junk,
+    /// One that should stay on ended, again and again.
+    Ended,
 }
 
 impl Trouble {
@@ -203,6 +220,7 @@ impl Trouble {
             Self::Code(Some(code)) => fill(tr("Failed with code {code}"), &[("code", code)]),
             Self::Code(None) => tr("Failed").into(),
             Self::Junk => tr("What it printed is not a card").into(),
+            Self::Ended => tr("It keeps closing. Turn it off and on to try again").into(),
         }
     }
 }
@@ -229,7 +247,12 @@ pub(super) fn words(v: &Value) -> Option<Vec<String>> {
 fn agreed(file: &Path) -> Agreed {
     let read = fs::read(file).ok().and_then(|t| serde_json::from_slice::<Value>(&t).ok());
     let all = read.as_ref().and_then(Value::as_object).into_iter().flatten();
-    all.filter_map(|(id, command)| Some((id.clone(), words(command)?))).collect()
+    let mut all: Agreed = all.filter_map(|(id, command)| Some((id.clone(), words(command)?))).collect();
+    // The file stays as it is until the user changes something, for an older version that reads it too.
+    if let Some(new) = control().and_then(|c| c.plugin.ok()).filter(|p| inherits(&all, &p.command)) {
+        all.insert(CONTROL.into(), new.command);
+    }
+    all
 }
 
 fn agree(file: &Path, all: &Agreed) -> io::Result<()> {
@@ -315,7 +338,7 @@ fn manifest(id: &str, folder: &Path, text: &[u8]) -> (String, Result<Plugin, &'s
         return (name, Err("Its command is too long to show here"));
     }
     let every = Duration::from_secs(v["interval"].as_u64().unwrap_or(EVERY.1).clamp(EVERY.0, EVERY.2));
-    (name.clone(), Ok(Plugin { id: id.into(), name, command, folder: folder.into(), every, logo: None, settings: knobs::fields(&v) }))
+    (name.clone(), Ok(Plugin { id: id.into(), name, command, folder: folder.into(), every, logo: None, settings: knobs::fields(&v), stays: false }))
 }
 
 /// What the manifest tells about the plugin. Whatever is wrong with it is left out.
@@ -352,6 +375,75 @@ struct Found {
     logo: Option<Logo>,
     /// What is wrong, if it cannot be switched on.
     plugin: Result<Plugin, &'static str>,
+}
+
+/// The dock, which comes with the island for Windows. Its program is beside this one.
+#[cfg(windows)]
+fn dock() -> Option<Found> {
+    static LOGO: OnceLock<Option<Logo>> = OnceLock::new();
+    let folder = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    if !folder.join("skylight-dock.exe").is_file() {
+        return None;
+    }
+    let text = include_bytes!("../../../skylight-dock/plugin.json");
+    let logo = LOGO.get_or_init(|| picture::logo_in(include_bytes!("../../../skylight-dock/assets/logo.png")).map(Arc::new)).clone();
+    let (name, plugin) = manifest(DOCK, &folder, text);
+    let about = About { version: env!("CARGO_PKG_VERSION").into(), ..about(&json(text).ok()?) };
+    let plugin = plugin.map(|p| Plugin { logo: logo.clone(), stays: true, ..p });
+    Some(Found { id: DOCK.into(), name, about, logo, plugin })
+}
+
+#[cfg(not(windows))]
+fn dock() -> Option<Found> {
+    None
+}
+
+/// Skylight Control, which is a program of its own with another license. All of it is
+/// in one folder beside this program, which it tells about itself.
+#[cfg(windows)]
+fn control() -> Option<Found> {
+    control_in(&std::env::current_exe().ok()?.with_file_name("control"))
+}
+
+#[cfg(windows)]
+fn control_in(folder: &Path) -> Option<Found> {
+    if !folder.join("skylight-control.exe").is_file() {
+        return None;
+    }
+    let text = fs::read(folder.join("plugin.json")).ok()?;
+    let logo = logo(folder);
+    let (name, plugin) = manifest(CONTROL, folder, &text);
+    let plugin = plugin.map(|p| Plugin { logo: logo.clone(), stays: true, ..p });
+    Some(Found { id: CONTROL.into(), name, about: about(&json(&text).ok()?), logo, plugin })
+}
+
+#[cfg(not(windows))]
+fn control() -> Option<Found> {
+    None
+}
+
+/// What comes with the island.
+fn ours() -> impl Iterator<Item = Found> {
+    dock().into_iter().chain(control())
+}
+
+/// Whether it comes with the island, so nobody else made it.
+pub(super) fn built_in(id: &str) -> bool {
+    [DOCK, CONTROL].contains(&id) && ours().any(|p| p.id == id)
+}
+
+/// Every plugin there is. No other can take the place of one that comes with the island.
+fn everything() -> Vec<Found> {
+    let mut all: Vec<_> = ours().collect();
+    let others: Vec<_> = find(&folder()).into_iter().filter(|p| all.iter().all(|o| o.id != p.id)).collect();
+    all.extend(others);
+    all
+}
+
+/// The app Skylight Control had a plugin here that only printed its card. Whoever used that
+/// one uses the one that comes with the island now, and not both.
+fn inherits(agreed: &Agreed, command: &[String]) -> bool {
+    agreed.get(CONTROL).is_some_and(|old| old != command && old.len() == 2 && old[1] == "card")
 }
 
 /// Every plugin in `folder`.
@@ -408,7 +500,7 @@ fn card(name: &str, text: &str) -> Option<Card> {
 
 /// Ends a run from another thread.
 #[derive(Default)]
-struct Stop(Mutex<(bool, Option<Group>)>);
+struct Stop(Mutex<(bool, Option<Group>)>, AtomicU32);
 
 impl Stop {
     fn lock(&self) -> MutexGuard<'_, (bool, Option<Group>)> {
@@ -417,13 +509,14 @@ impl Stop {
 
     /// Starts the program, unless it was called off. Whoever ends it meanwhile
     /// waits, so none slips through.
-    fn start(&self, command: &mut Command) -> io::Result<Child> {
+    fn start(&self, command: &mut Command, group: fn(&Child) -> Group) -> io::Result<Child> {
         let mut me = self.lock();
         if me.0 {
             return Err(io::ErrorKind::Interrupted.into());
         }
         let child = command.spawn()?;
-        me.1 = Some(Group::of(&child));
+        self.1.store(child.id(), Ordering::Relaxed);
+        me.1 = Some(group(&child));
         Ok(child)
     }
 
@@ -443,14 +536,23 @@ impl Stop {
     }
 }
 
-/// Runs the program of a plugin and returns what it printed.
-fn output(plugin: &Plugin, action: Option<&str>, stop: &Stop, limit: Duration) -> Result<Vec<u8>, Trouble> {
+/// The program of a plugin, ready to start.
+fn prepared(plugin: &Plugin) -> Command {
     let program = Path::new(&plugin.command[0]);
-    // A bare name is looked up as usual, a path starts at the plugin.
-    let program = if program.components().count() > 1 { plugin.folder.join(program) } else { program.into() };
-    let mut command = Command::new(program);
+    // A bare name is looked up as usual, and a path starts at the plugin. One
+    // that comes with the island is never looked for elsewhere.
+    let here = plugin.stays || program.components().count() > 1;
+    let mut command = Command::new(if here { plugin.folder.join(program) } else { program.into() });
     command.args(&plugin.command[1..]).current_dir(&plugin.folder);
     command.env("SKYLIGHT_PLUGIN_ID", &plugin.id).env("SKYLIGHT_PLUGIN_DIR", &plugin.folder);
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    sys::prepare(&mut command);
+    command
+}
+
+/// Runs the program of a plugin and returns what it printed.
+fn output(plugin: &Plugin, action: Option<&str>, stop: &Stop, limit: Duration) -> Result<Vec<u8>, Trouble> {
+    let mut command = prepared(plugin);
     match action {
         Some(action) => command.env("SKYLIGHT_ACTION", action),
         None => command.env_remove("SKYLIGHT_ACTION"),
@@ -461,10 +563,8 @@ fn output(plugin: &Plugin, action: Option<&str>, stop: &Stop, limit: Duration) -
     } else {
         command.env("SKYLIGHT_SETTINGS", Value::Object(knobs::values(&plugin.id, &plugin.settings)).to_string());
     }
-    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    sys::prepare(&mut command);
     let start = Instant::now();
-    let mut child = stop.start(&mut command).map_err(|e| Trouble::Start(e.to_string()))?;
+    let mut child = stop.start(&mut command, Group::of).map_err(|e| Trouble::Start(e.to_string()))?;
     if let Some(mut stdin) = child.stdin.take() {
         let input = json!({
             "id": plugin.id,
@@ -535,6 +635,43 @@ fn run(plugin: &Plugin, action: Option<&str>, stop: &Stop, limit: Duration) -> R
     Ok(Some(Card { logo: plugin.logo.clone(), ..card }))
 }
 
+/// Runs one that stays on and talks with it, until either of them hangs up.
+fn stay(plugin: &Plugin, stop: &Arc<Stop>, line: &Arc<link::Line>, hear: impl Fn(link::Ask)) -> Trouble {
+    let mut command = prepared(plugin);
+    // Where it keeps what it remembers.
+    if let Some(home) = Config::path().parent() {
+        command.env("SKYLIGHT_DIR", home);
+    }
+    let mut child = match stop.start(&mut command, Group::alone) {
+        Ok(child) => child,
+        Err(e) => return Trouble::Start(e.to_string()),
+    };
+    line.tell("settings", Value::Object(knobs::values(&plugin.id, &plugin.settings)));
+    let (over, wait) = channel::<()>();
+    let writer = child.stdin.take().map(|to| {
+        let (line, stop) = (line.clone(), stop.clone());
+        thread::spawn(move || {
+            line.write(to);
+            // It hears that nobody is there any more, and puts things back first.
+            if wait.recv_timeout(GRACE) == Err(RecvTimeoutError::Timeout) {
+                stop.halt();
+            }
+        })
+    });
+    if let Some(from) = child.stdout.take() {
+        link::read(BufReader::new(from), hear);
+    }
+    line.end();
+    let start = Instant::now();
+    while matches!(child.try_wait(), Ok(None)) && start.elapsed() < GRACE {
+        thread::sleep(Duration::from_millis(10));
+    }
+    drop(over);
+    stop.halt();
+    let _ = writer.map(|w| w.join());
+    Trouble::Code(child.wait().ok().and_then(|s| s.code()))
+}
+
 // Running all of them.
 
 struct Job {
@@ -544,6 +681,9 @@ struct Job {
     next: Instant,
     /// Set while it runs.
     stop: Option<Arc<Stop>>,
+    /// The same for one that stays on, and since when it runs.
+    line: Option<Arc<link::Line>>,
+    since: Instant,
     /// A button that was clicked.
     action: Option<String>,
     /// A setting changed, so it runs again at once.
@@ -554,6 +694,17 @@ struct Job {
     trouble: Option<Trouble>,
 }
 
+impl Job {
+    /// Ends it. One that stays on is asked to end by itself first.
+    fn halt(&self) {
+        match (&self.line, &self.stop) {
+            (Some(line), _) => line.end(),
+            (_, Some(stop)) => stop.halt(),
+            _ => {}
+        }
+    }
+}
+
 #[derive(Default)]
 struct Jobs {
     all: Vec<Job>,
@@ -562,6 +713,8 @@ struct Jobs {
     awake: bool,
     /// The island quits.
     over: bool,
+    /// How many of those that stay on run, also when they are on their way out.
+    staying: usize,
 }
 
 struct Host {
@@ -593,8 +746,8 @@ impl Host {
         }
         jobs.all.retain(|job| {
             let stays = wanted.contains(&job.plugin);
-            if let Some(stop) = job.stop.as_ref().filter(|_| !stays) {
-                stop.halt();
+            if !stays {
+                job.halt();
             }
             stays
         });
@@ -602,7 +755,7 @@ impl Host {
             if jobs.all.iter().all(|j| j.plugin.id != plugin.id) {
                 jobs.stamps += 1;
                 let stamp = jobs.stamps;
-                jobs.all.push(Job { plugin, stamp, next: Instant::now(), stop: None, action: None, again: false, options: BTreeMap::new(), fails: 0, trouble: None });
+                jobs.all.push(Job { plugin, stamp, next: Instant::now(), stop: None, line: None, since: Instant::now(), action: None, again: false, options: BTreeMap::new(), fails: 0, trouble: None });
             }
         }
         if !jobs.all.is_empty() && !jobs.awake {
@@ -619,6 +772,7 @@ impl Host {
         while !jobs.over && !jobs.all.is_empty() {
             let now = Instant::now();
             let mut next: Option<Instant> = None;
+            let mut stayed = 0;
             for job in jobs.all.iter_mut().filter(|j| j.stop.is_none()) {
                 if job.next > now {
                     next = Some(next.map_or(job.next, |n| n.min(job.next)));
@@ -627,6 +781,24 @@ impl Host {
                 let stop = Arc::new(Stop::default());
                 job.stop = Some(stop.clone());
                 job.again = false;
+                if job.plugin.stays {
+                    let line = Arc::new(link::Line::default());
+                    (job.line, job.since) = (Some(line.clone()), now);
+                    stayed += 1;
+                    let (me, plugin, stamp) = (self.clone(), job.plugin.clone(), job.stamp);
+                    thread::spawn(move || {
+                        let trouble = if plugin.id == DOCK {
+                            link::open(&line);
+                            let trouble = stay(&plugin, &stop, &line, link::heard);
+                            link::close(&line);
+                            trouble
+                        } else {
+                            stay(&plugin, &stop, &line, |ask| me.told(stamp, &plugin, ask))
+                        };
+                        me.left(stamp, trouble);
+                    });
+                    continue;
+                }
                 let (me, plugin, stamp, action) = (self.clone(), job.plugin.clone(), job.stamp, job.action.take());
                 // Its own thread, so a slow one holds up no other.
                 thread::spawn(move || {
@@ -634,6 +806,7 @@ impl Host {
                     me.ran(stamp, came);
                 });
             }
+            jobs.staying += stayed;
             jobs = match next {
                 Some(at) => self.changed.wait_timeout(jobs, at - now).unwrap_or_else(|e| e.into_inner()).0,
                 None => self.changed.wait(jobs).unwrap_or_else(|e| e.into_inner()),
@@ -682,9 +855,52 @@ impl Host {
         self.changed.notify_all();
     }
 
+    /// One that stays on, and is not the dock, only has a card and settings.
+    fn told(&self, stamp: u64, plugin: &Plugin, ask: link::Ask) {
+        let what = match ask {
+            link::Ask::Card(new) => match card(&plugin.name, &new.to_string()) {
+                Some(card) if !card.hidden => What::Card(Box::new(Card { logo: plugin.logo.clone(), ..card })),
+                _ => What::Nothing,
+            },
+            link::Ask::Set(new) => return post(Event::PluginChose(plugin.id.clone(), new)),
+            _ => return,
+        };
+        (self.tell)(News { id: plugin.id.clone(), stamp, what });
+    }
+
+    /// One that stays on ended.
+    fn left(&self, stamp: u64, trouble: Trouble) {
+        let mut jobs = self.lock();
+        jobs.staying -= 1;
+        self.changed.notify_all();
+        // Told to.
+        let Some(job) = jobs.all.iter_mut().find(|j| j.stamp == stamp) else { return };
+        (job.stop, job.line) = (None, None);
+        // The screen is another one now, for which it begins anew.
+        if trouble == Trouble::Code(Some(ANEW)) && job.since.elapsed() >= GRACE {
+            job.next = Instant::now();
+            return;
+        }
+        job.fails = if job.since.elapsed() >= WELL { 1 } else { job.fails + 1 };
+        if let Some(pause) = AGAIN.get(job.fails as usize - 1) {
+            job.next = Instant::now() + *pause;
+            return;
+        }
+        job.next = Instant::now() + LATER * 1000;
+        job.trouble = Some(if matches!(trouble, Trouble::Start(_)) { trouble } else { Trouble::Ended });
+        // Its card would tell what is not true any more.
+        let what = if job.plugin.id == CONTROL { What::Nothing } else { What::Failed };
+        (self.tell)(News { id: job.plugin.id.clone(), stamp, what });
+    }
+
     fn click(&self, id: &str, action: &str) {
         let mut jobs = self.lock();
         if let Some(job) = jobs.all.iter_mut().find(|j| j.plugin.id == id) {
+            if job.plugin.stays {
+                // The user is here, and what they asked for may be a window of the other program.
+                job.stop.iter().for_each(|s| sys::may_come_forward(s.1.load(Ordering::Relaxed)));
+                return job.line.iter().for_each(|l| l.click(action));
+            }
             job.action = Some(action.into());
             job.next = Instant::now();
             self.changed.notify_all();
@@ -694,6 +910,10 @@ impl Host {
     /// Runs it now, as what it goes by changed.
     fn again(&self, id: &str) {
         if let Some(job) = self.lock().all.iter_mut().find(|j| j.plugin.id == id) {
+            if job.plugin.stays {
+                let all = Value::Object(knobs::values(id, &job.plugin.settings));
+                return job.line.iter().for_each(|l| l.tell("settings", all.clone()));
+            }
             (job.again, job.next) = (true, Instant::now());
             self.changed.notify_all();
         }
@@ -702,10 +922,10 @@ impl Host {
     fn stop(&self) {
         let mut jobs = self.lock();
         jobs.over = true;
-        for stop in jobs.all.drain(..).filter_map(|j| j.stop) {
-            stop.halt();
-        }
+        jobs.all.drain(..).for_each(|job| job.halt());
         self.changed.notify_all();
+        // Time for the dock to bring the taskbar back.
+        let _ = self.changed.wait_timeout_while(jobs, GRACE * 2, |j| j.staying > 0);
     }
 }
 
@@ -718,7 +938,7 @@ pub fn sync() {
     if agreed.is_empty() && HOST.get().is_none() {
         return;
     }
-    let on = find(&folder()).into_iter().filter_map(|p| p.plugin.ok()).filter(|p| agreed.get(&p.id) == Some(&p.command));
+    let on = everything().into_iter().filter_map(|p| p.plugin.ok()).filter(|p| agreed.get(&p.id) == Some(&p.command));
     HOST.get_or_init(|| Host::new(LIMIT, Box::new(|news| post(Event::Plugin(news))))).sync(on.collect());
 }
 
@@ -739,12 +959,35 @@ pub fn click(id: &str, action: &str) {
     host.click(id, action);
 }
 
-/// Changes a setting of `id`. The plugin hears of it once that is `done`.
+/// Changes a setting of `id`. The plugin hears of it once that is `done`, and one that
+/// stays on also while a slider still moves.
 pub fn set(id: &str, field: &Field, value: Value, done: bool) -> io::Result<()> {
     knobs::set(id, field, value, done)?;
-    if let Some(host) = HOST.get().filter(|_| done) {
+    let live = |h: &Host| h.lock().all.iter().any(|j| j.plugin.id == id && j.plugin.stays);
+    if let Some(host) = HOST.get().filter(|h| done || live(h)) {
         host.again(id);
     }
+    Ok(())
+}
+
+/// The plugin changed settings of its own, such as the dock when it was resized.
+pub fn choose(id: &str, new: &serde_json::Map<String, Value>) {
+    let fields = HOST.get().and_then(|h| h.lock().all.iter().find(|j| j.plugin.id == id).map(|j| j.plugin.settings.clone()));
+    for f in fields.into_iter().flatten() {
+        if let Some(value) = new.get(&f.id).filter(|v| f.fits(v)) {
+            // Not written is not worth a message: it is as it was next time.
+            let _ = knobs::set(id, &f, value.clone(), true);
+        }
+    }
+    if let Some(host) = HOST.get() {
+        host.again(id);
+    }
+}
+
+/// Switches it off, which the user can also do in the plugin itself.
+pub fn off(id: &str) -> io::Result<()> {
+    allow(id, None)?;
+    sync();
     Ok(())
 }
 
@@ -762,7 +1005,7 @@ pub fn fresh(news: &News) -> bool {
 pub fn list() -> Vec<Listed> {
     let agreed = agreed(&agreed_file());
     let (mark, act, offered) = (Mark::None, None, false);
-    let mut all: Vec<_> = find(&folder()).into_iter().map(|Found { id, name, about, logo, plugin }| match plugin {
+    let mut all: Vec<_> = everything().into_iter().map(|Found { id, name, about, logo, plugin }| match plugin {
         Ok(p) => {
             let on = agreed.get(&id) == Some(&p.command);
             let mut settings = p.settings;
@@ -777,7 +1020,8 @@ pub fn list() -> Vec<Listed> {
             let trouble = HOST.get().filter(|_| on).and_then(|h| {
                 h.lock().all.iter().find(|j| j.plugin.id == id)?.trouble.as_ref().map(Trouble::say)
             });
-            let note = trouble.unwrap_or_else(|| fill(tr("Runs {command}"), &[("command", &shown(&p.command))]));
+            let own = p.stays.then(|| tr("Comes with Skylight").into());
+            let note = trouble.or(own).unwrap_or_else(|| fill(tr("Runs {command}"), &[("command", &shown(&p.command))]));
             Listed { id, name, about, logo, on, command: Some(p.command), settings, alone: false, note, mark, act: act.clone(), offered }
         }
         Err(why) => Listed { id, name, about, logo, on: false, command: None, settings: vec![], alone: false, note: tr(why).into(), mark, act: act.clone(), offered },
@@ -846,7 +1090,7 @@ mod tests {
     /// One that prints the file `card.json` in its folder.
     fn prints(folder: &Path, id: &str) -> Plugin {
         let command = command(&["cmd", "/C", "type", "card.json"], &["cat", "card.json"]);
-        Plugin { id: id.into(), name: id.into(), command, folder: folder.into(), every: Duration::from_secs(60), logo: None, settings: vec![] }
+        Plugin { id: id.into(), name: id.into(), command, folder: folder.into(), every: Duration::from_secs(60), logo: None, settings: vec![], stays: false }
     }
 
     #[test]
@@ -885,6 +1129,134 @@ mod tests {
         let (send, get) = channel();
         let send = Mutex::new(send);
         (Host::new(limit, Box::new(move |n| { let _ = send.lock().unwrap().send(n); })), get)
+    }
+
+    /// One that stays on and runs these words of PowerShell.
+    #[cfg(windows)]
+    fn stays(label: &str, script: &str) -> Plugin {
+        let shell = format!("{}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", std::env::var("SystemRoot").unwrap());
+        let command = [shell.as_str(), "-NoProfile", "-Command", script].map(String::from).to_vec();
+        Plugin { command, stays: true, ..prints(&temp(label), label) }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn one_that_stays_talks_until_it_is_told_to_end() {
+        let plugin = stays("test-stays", r#"
+            [Console]::Out.WriteLine('{"ask":"hello"}')
+            while ($null -ne ($l = [Console]::In.ReadLine())) { if ($l -match 'undo') { [Console]::Out.WriteLine('{"ask":"timer"}') } }
+            exit 7"#);
+        let (line, stop) = (Arc::new(link::Line::default()), Arc::new(Stop::default()));
+        let (send, get) = channel();
+        let talk = thread::spawn({
+            let line = line.clone();
+            move || stay(&plugin, &stop, &line, move |ask| send.send(ask).unwrap())
+        });
+        assert_eq!(get.recv_timeout(SOON), Ok(link::Ask::Hello));
+        line.click("undo");
+        assert_eq!(get.recv_timeout(SOON), Ok(link::Ask::Timer));
+        line.end();
+        // It ended by itself, as its own code came back.
+        assert_eq!(talk.join().unwrap(), Trouble::Code(Some(7)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn one_that_stays_can_have_a_card() {
+        let plugin = stays("test-card", r#"
+            [Console]::Out.WriteLine('{"ask":"card","card":{"title":"Silent"}}')
+            while ($null -ne ($l = [Console]::In.ReadLine())) { if ($l -match 'turbo') { [Console]::Out.WriteLine('{"ask":"card","card":{"title":"Turbo"}}') } }"#);
+        let (host, get) = host(SOON);
+        host.sync(vec![plugin]);
+        let title = || match get.recv_timeout(SOON).unwrap().what {
+            What::Card(card) => card.title,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(title(), "Silent");
+        host.click("test-card", "set mode turbo");
+        assert_eq!(title(), "Turbo");
+        host.stop();
+        assert_eq!(host.lock().staying, 0, "it ended by itself");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn control_is_there_if_its_folder_is() {
+        let folder = temp("control");
+        assert!(control_in(&folder).is_none());
+        fs::write(folder.join("plugin.json"), r#"{"name": "Skylight Control", "version": "1.2", "command": ["skylight-control.exe", "--plugin"]}"#).unwrap();
+        assert!(control_in(&folder).is_none(), "without its program");
+        fs::write(folder.join("skylight-control.exe"), "").unwrap();
+        let found = control_in(&folder).unwrap();
+        let plugin = found.plugin.unwrap();
+        assert_eq!((found.id.as_str(), found.about.version.as_str(), plugin.stays), (CONTROL, "1.2", true));
+        // Nobody can put another program in its place by naming one that is looked up.
+        assert_eq!(Path::new(prepared(&plugin).get_program()), folder.join("skylight-control.exe"));
+    }
+
+    #[test]
+    fn whoever_used_the_card_of_control_uses_the_new_one() {
+        let new: Vec<String> = ["skylight-control.exe", "--plugin"].map(String::from).to_vec();
+        let had = |words: &[&str]| Agreed::from([(CONTROL.to_string(), words.iter().map(|w| w.to_string()).collect())]);
+        assert!(inherits(&had(&["../../../../Local/SkylightControl/skylight-control.exe", "card"]), &new));
+        // Never used, switched off, or done already.
+        assert!(!inherits(&Agreed::new(), &new));
+        assert!(!inherits(&had(&["skylight-control.exe", "--plugin"]), &new));
+        // Something else that has its name.
+        assert!(!inherits(&had(&["python", "main.py"]), &new));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn one_that_does_not_listen_is_ended() {
+        let plugin = stays("test-deaf", "[Console]::Out.WriteLine('{\"ask\":\"hello\"}'); Start-Sleep 60");
+        let (line, stop) = (Arc::new(link::Line::default()), Arc::new(Stop::default()));
+        let (send, get) = channel();
+        let talk = thread::spawn({
+            let line = line.clone();
+            move || stay(&plugin, &stop, &line, move |ask| send.send(ask).unwrap())
+        });
+        get.recv_timeout(SOON).unwrap();
+        let start = Instant::now();
+        line.end();
+        talk.join().unwrap();
+        assert!((GRACE..GRACE * 4).contains(&start.elapsed()), "{:?}", start.elapsed());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn one_that_keeps_ending_is_left_alone() {
+        let (host, get) = host(SOON);
+        host.sync(vec![stays("test-ends", "exit 3")]);
+        let news = get.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert_eq!(news.what, What::Failed);
+        let jobs = host.lock();
+        assert_eq!((jobs.all[0].fails, &jobs.all[0].trouble, jobs.staying), (3, &Some(Trouble::Ended), 0));
+        assert!(jobs.all[0].next > Instant::now() + LATER);
+    }
+
+    /// If the island crashes, Windows ends the dock. What brings the taskbar back
+    /// has to live on, and so have the apps that were opened from the dock.
+    #[cfg(windows)]
+    #[test]
+    fn what_the_dock_started_outlives_the_island() {
+        let runs = |pid: u32| {
+            let list = Command::new("tasklist").args(["/NH", "/FO", "CSV", "/FI", &format!("PID eq {pid}")]).output().unwrap();
+            String::from_utf8_lossy(&list.stdout).contains(&format!("\"{pid}\""))
+        };
+        let plugin = stays("test-lives", "$p = Start-Process ping '-n 60 127.0.0.1' -WindowStyle Hidden -PassThru; [Console]::Out.WriteLine($p.Id); Start-Sleep 60");
+        let mut child = prepared(&plugin).spawn().unwrap();
+        let group = Group::alone(&child);
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut BufReader::new(child.stdout.take().unwrap()), &mut line).unwrap();
+        let other: u32 = line.trim().parse().unwrap();
+        assert!(runs(other));
+        // The same as when the island is gone without a word.
+        drop(group);
+        child.wait().unwrap();
+        let lives = runs(other);
+        let _ = Command::new("taskkill").args(["/F", "/PID", &other.to_string()]).output();
+        assert!(lives);
     }
 
     fn read(text: &str) -> (String, Result<Plugin, &'static str>) {
@@ -1105,7 +1477,7 @@ mod tests {
         let (host, news) = host(SOON);
         // Never due, so only the calls below count.
         host.lock().all.push(Job {
-            plugin: prints(Path::new("."), "p"), stamp: 1, next: Instant::now(), stop: None, action: None, again: false, options: BTreeMap::new(), fails: 0, trouble: None,
+            plugin: prints(Path::new("."), "p"), stamp: 1, next: Instant::now(), stop: None, line: None, since: Instant::now(), action: None, again: false, options: BTreeMap::new(), fails: 0, trouble: None,
         });
         for what in [What::Failed, What::Failed, What::Nothing] {
             host.ran(1, Err(Trouble::Slow));

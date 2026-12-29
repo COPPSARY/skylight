@@ -375,7 +375,7 @@ pub(super) fn colourful(what: Slide) -> bool {
 }
 
 /// Where each option of a choice is.
-pub(super) fn choice_areas(options: &[&str], middle: f32) -> Vec<Area> {
+pub(super) fn choice_areas(options: &[impl AsRef<str>], middle: f32) -> Vec<Area> {
     let widths = parts(options);
     let mut x = X + W - INSET - widths.iter().sum::<f32>();
     widths.into_iter().map(|w| { x += w; (x - w, middle - 15.0, w, 30.0) }).collect()

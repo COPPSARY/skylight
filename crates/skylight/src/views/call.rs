@@ -97,6 +97,11 @@ impl Call {
         Ok(me)
     }
 
+    /// The app, its processes, and since when.
+    pub fn told(&self) -> (&str, &[u32], i64) {
+        (&self.data.name, &self.data.pids, self.data.since)
+    }
+
     pub fn remove(&self, main: &Shape, bubble: &Shape) -> Result<()> {
         let put = main.content.Children()?;
         put.Remove(&self.card.visual)?;

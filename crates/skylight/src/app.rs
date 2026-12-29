@@ -44,6 +44,8 @@ use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::UI::Composition::{CompositionStretch, CompositionSurfaceBrush};
 
+#[path = "dock.rs"]
+mod dock;
 #[path = "options.rs"]
 mod options;
 #[path = "shelf.rs"]
@@ -1060,6 +1062,7 @@ impl App {
 
     /// Brings the screen in line with the state.
     fn refresh(&mut self) -> Result<()> {
+        self.tell_dock();
         self.camera = self.windows.camera();
         let below = self.below();
         let split = self.split();
@@ -1511,6 +1514,7 @@ impl App {
                         self.status(Status::Device(device))?;
                     }
                 }
+                Event::Worn => self.tell_dock(),
                 Event::Frame(frame) => {
                     if let Some(view) = &mut self.views.status {
                         view.frame(&self.ui, frame)?;
@@ -1538,7 +1542,12 @@ impl App {
                     self.status(Status::App(alert))?;
                 }
                 Event::GitHub { generation, news } => self.github(generation, news)?,
+                Event::Dock(ask) => self.dock(ask)?,
                 Event::Plugin(news) => self.plugin(news)?,
+                Event::PluginChose(id, new) => {
+                    plugins::choose(&id, &new);
+                    self.fill_settings(Some(Page::Plugin), None)?;
+                }
                 Event::PluginSettings(id) => {
                     self.plugin_page = Some(id);
                     self.open_settings(Page::Plugin)?;

@@ -128,6 +128,21 @@ impl Focus {
         self.draw(ui)
     }
 
+    /// The Unix second when the round ends if it runs, the seconds left if it does
+    /// not, and whether it is a break.
+    pub fn told(&self) -> (Option<i64>, Option<i64>, bool) {
+        let until = match self.clock.state {
+            State::Running(end) => Some(end),
+            _ => None,
+        };
+        let left = until.is_none().then(|| self.clock.left(now()));
+        (until, left, self.clock.resting)
+    }
+
+    pub fn length(&self) -> i64 {
+        self.clock.length()
+    }
+
     pub fn live(&self) -> bool {
         self.clock.state != State::Ready
     }

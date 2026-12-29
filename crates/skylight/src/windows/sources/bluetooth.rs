@@ -1,10 +1,10 @@
 //! Windows keeps the list of devices, classic and low energy.
 
-use super::{Battery, Device, Kind, Maker, Told, SETTLE};
+use super::{charged, Battery, Device, Kind, Maker, Told, SETTLE};
 use crate::sources::{apple, fastpair, post, Event};
 use std::collections::HashMap;
 use std::sync::mpsc::channel;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::core::{Interface, Result, GUID, HSTRING};
 use windows::Devices::Bluetooth::Advertisement::*;
@@ -28,16 +28,46 @@ const SURE: Duration = Duration::from_millis(900);
 struct Shared {
     /// Watchers that listed what was already connected.
     ready: [bool; 2],
-    known: HashMap<String, Device>,
+    known: HashMap<String, (Device, Option<GUID>)>,
     told: Told,
+    /// When the levels were last read again.
+    read: Option<Instant>,
+}
+
+static SHARED: OnceLock<Arc<Mutex<Shared>>> = OnceLock::new();
+/// Reading keeps the radio busy for a moment, and batteries take their time.
+const APART: Duration = Duration::from_secs(120);
+
+/// Reads the levels of what is worn again, for someone who looks at them now.
+pub fn again() {
+    let Some(shared) = SHARED.get() else { return };
+    let mut s = shared.lock().unwrap();
+    if s.read.is_some_and(|r| r.elapsed() < APART) {
+        return;
+    }
+    let mut worn: Vec<_> = s.known.iter().filter(|(_, d)| d.0.kind.worn()).map(|(id, d)| (HSTRING::from(id.as_str()), d.clone())).collect();
+    worn.dedup_by(|a, b| a.1 .0.name == b.1 .0.name);
+    if worn.is_empty() {
+        return;
+    }
+    s.read = Some(Instant::now());
+    std::thread::spawn(move || {
+        unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
+        for (id, (device, container)) in worn {
+            let modern = id.to_string_lossy().contains("BluetoothLE");
+            if let Some(battery) = parts(&device, &id, modern).or_else(|| level(&container?).ok().map(Battery::of)) {
+                charged(&device.name, battery);
+            }
+        }
+    });
 }
 
 pub fn start() {
     crate::sources::work("bluetooth", || {
         unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
-        let shared = Arc::new(Mutex::new(Shared::default()));
+        let shared = SHARED.get_or_init(Arc::default);
         // They work for as long as they are kept.
-        let _watchers = [watch(false, &shared), watch(true, &shared)];
+        let _watchers = [watch(false, shared), watch(true, shared)];
         loop {
             std::thread::park();
         }
@@ -66,11 +96,13 @@ fn watch(modern: bool, shared: &Arc<Mutex<Shared>>) -> Result<DeviceWatcher> {
         super::here(&device);
         let news = {
             let mut s = mine.lock().unwrap();
-            s.known.insert(id.to_string_lossy(), device.clone());
+            s.known.insert(id.to_string_lossy(), (device.clone(), container.as_ref().ok().copied()));
             s.ready[modern as usize] && s.told.news(&device.name, device.kind, true, Instant::now())
         };
         if news {
             post(Event::Device(device.clone()));
+        }
+        if news || device.kind.worn() {
             // Not here, or the next device would have to wait.
             std::thread::spawn(move || {
                 unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
@@ -79,7 +111,10 @@ fn watch(modern: bool, shared: &Arc<Mutex<Shared>>) -> Result<DeviceWatcher> {
                     level(&container.ok()?).ok().map(Battery::of)
                 });
                 if let Some(battery) = battery {
-                    post(Event::Device(Device { battery, ..device }));
+                    charged(&device.name, battery);
+                    if news {
+                        post(Event::Device(Device { battery, ..device }));
+                    }
                 }
             });
         }
@@ -89,9 +124,9 @@ fn watch(modern: bool, shared: &Arc<Mutex<Shared>>) -> Result<DeviceWatcher> {
     watcher.Removed(&TypedEventHandler::<DeviceWatcher, DeviceInformationUpdate>::new(move |_, gone| {
         let id = gone.ok()?.Id()?.to_string_lossy();
         let mut s = mine.lock().unwrap();
-        if let Some(device) = s.known.remove(&id) {
+        if let Some((device, _)) = s.known.remove(&id) {
             // The other half of the same device may still be connected.
-            let half = s.known.values().any(|k| k.name == device.name);
+            let half = s.known.values().any(|k| k.0.name == device.name);
             if !half {
                 super::here(&Device { on: false, ..device.clone() });
             }

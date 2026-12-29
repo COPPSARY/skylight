@@ -82,7 +82,7 @@ impl Settings {
         let mut groups = vec![];
         for (_, item, r) in self.placed() {
             match item {
-                Item::Head(_) | Item::Hint(_) | Item::Path(_) | Item::Guide(_) => groups.extend(group.take()),
+                Item::Head(_) | Item::Group(_) | Item::Hint(_) | Item::Path(_) | Item::Guide(_) => groups.extend(group.take()),
                 _ => group = Some(group.map_or(r.start, |g| g.start)..r.end),
             }
         }
@@ -93,7 +93,7 @@ impl Settings {
         let mut first = true;
         for (_, item, r) in self.placed() {
             let (y, h) = (r.start, r.end - r.start);
-            if matches!(item, Item::Head(_) | Item::Hint(_) | Item::Path(_)) {
+            if matches!(item, Item::Head(_) | Item::Group(_) | Item::Hint(_) | Item::Path(_)) {
                 first = true;
             } else {
                 if !first {
@@ -123,7 +123,8 @@ impl Settings {
         let over = self.held.is_none()
             && self.spot().is_some_and(|(px, py)| (X..X + W).contains(&px) && (y..y + h).contains(&py));
         match item {
-            Item::Head(title) => {
+            Item::Head(_) | Item::Group(_) => {
+                let title = match item { Item::Group(title) => title, Item::Head(title) => *title, _ => "" };
                 let area = (X + INSET, y + h - 26.0, W, 20.0);
                 c.text.draw(c.dc, title, style(12.5, 600.0, Align::Left), area, &c.white(QUIET)?)
             }
@@ -156,8 +157,8 @@ impl Settings {
                     End::Nothing => Ok(()),
                 }
             }
-            Item::Slide { label, unit, at, what, .. } => {
-                self.label(c, label, "", y, h, 190.0, white, 1.0)?;
+            Item::Slide { label, note, unit, at, what, .. } => {
+                self.label(c, label, note, y, h, W - INSET * 2.0 - SLIDER - if note.is_empty() { 92.0 } else { 70.0 }, white, 1.0)?;
                 let x = right - SLIDER;
                 let value = format!("{at}{unit}");
                 c.text.draw(c.dc, &value, style(13.5, 540.0, Align::Right), (x - 92.0, y, 78.0, h), &c.white(0.55)?)?;
@@ -198,9 +199,9 @@ impl Settings {
                 }
                 Ok(())
             }
-            Item::List { label, options, at, .. } => {
-                let button = list_areas(options, y).0;
-                self.label(c, label, "", y, h, button.0 - X - INSET * 2.0, white, 1.0)?;
+            Item::List { label, note, options, at, .. } => {
+                let button = list_areas(options, &(y..y + h)).0;
+                self.label(c, label, note, y, h, button.0 - X - INSET * 2.0, white, 1.0)?;
                 let lit = self.spot().is_some_and(|p| inside(button, p)) || self.open_list().is_some();
                 c.card(button, 14.0, &c.white(if lit { 0.16 } else { 0.09 })?);
                 let text = (button.0 + 14.0, button.1, button.2 - 42.0, button.3);

@@ -116,10 +116,10 @@ fn nearly(typed: &str, word: &str) -> bool {
 fn says(item: &Item) -> Option<(&str, String)> {
     Some(match item {
         Item::Row(row) if row.pick.is_some() => (&row.label, row.note.clone()),
-        Item::Slide { label, .. } => (label, String::new()),
+        Item::Slide { label, note, .. } => (label, note.clone()),
         Item::Key { label, .. } => (label, String::new()),
         Item::Choice { label, note, options, .. } => (label, format!("{note} {}", options.join(" "))),
-        Item::List { label, options, .. } => (label, options.join(" ")),
+        Item::List { label, note, options, .. } => (label, format!("{note} {}", options.join(" "))),
         Item::Link { label, note, .. } => (label, note.clone()),
         Item::Plugin(p) => (&p.name, p.about.text.clone()),
         // They have no name but that of their group.

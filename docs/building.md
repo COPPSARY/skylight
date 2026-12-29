@@ -23,8 +23,9 @@ cargo build --release --workspace
 cargo test --workspace --locked
 ```
 
-The programs are then in `target/release`: `skylight`, `skylight-hook` and `sky`. Quit an installed
-island before you start your own, as only one runs at a time.
+The programs are then in `target/release`: `skylight`, `skylight-hook` and `sky`, and on
+Windows also `skylight-dock`. Quit an installed island before you start your own, as only one
+runs at a time.
 
 ## Install your build
 
@@ -43,6 +44,7 @@ What differs between the systems has its own folder, with the same file names in
 | `crates/skylight/src/windows`, `src/linux`, `src/mac` | Windows, drawing, sound, keys and start-up of the island |
 | `crates/skylight-hook/src/windows`, `src/linux`, `src/mac` | How the helper programs reach the island |
 | `packaging/windows`, `packaging/linux`, `packaging/macos` | Installing, removing and packing |
+| `crates/skylight-dock` | Windows only: the dock, a plugin that comes with the island |
 | `crates/skylight-compose` | Linux only: does the part of the Windows compositor that the island uses |
 | `crates/skylight-mac` | macOS only: offers the Windows calls that the island uses, on Core Animation and AppKit |
 
@@ -54,7 +56,7 @@ Each system packs its own files:
 
 | System | Script | Makes |
 |---|---|---|
-| Windows | `packaging\windows\package.ps1`, with Inno Setup installed | `target\SkylightSetup.exe` and `target\skylight.zip` |
+| Windows | `packaging\windows\package.ps1`, with Inno Setup installed. `-Control <folder>` adds Skylight Control | `target\SkylightSetup.exe` and `target\skylight.zip` |
 | macOS | `packaging/macos/package.sh universal` | `dist/skylight-macos.dmg` |
 | Linux | `packaging/linux/package.sh` | `dist/skylight-linux-x86_64.tar.gz`, for systems at least as new as the one it was built on |
 

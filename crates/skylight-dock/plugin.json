@@ -1,0 +1,32 @@
+{
+  "name": "Skylight Dock",
+  "description": "A glass dock in place of the taskbar",
+  "author": "nithkidd",
+  "command": ["skylight-dock.exe"],
+  "settings": [
+    { "group": "Look", "id": "look", "type": "choice", "label": "Style", "note": "The island's theme, or glass of its own", "default": "island", "options": [
+      { "id": "island", "label": "Island" }, { "id": "own", "label": "Own glass" }] },
+    { "id": "frost", "type": "choice", "label": "Glass", "note": "How much shows through", "when": { "id": "look", "is": "own" }, "default": "50", "options": [
+      { "id": "15", "label": "Clear" }, { "id": "50", "label": "Medium" }, { "id": "85", "label": "Solid" }] },
+    { "id": "size", "type": "number", "label": "Icon size", "note": "Or pull the dock's upper edge", "default": 36, "min": 24, "max": 72 },
+    { "id": "grow", "type": "number", "label": "Size under the pointer", "note": "At 100% icons stay still", "default": 130, "min": 100, "max": 220, "unit": "%" },
+
+    { "group": "Behaviour", "id": "hide", "type": "choice", "label": "Auto hide", "note": "Rest on the lower edge or press Win+T to call it", "default": "never", "options": [
+      { "id": "never", "label": "Off" }, { "id": "apps", "label": "Over apps" }, { "id": "always", "label": "Always" }] },
+    { "id": "slim", "type": "switch", "label": "Slim while you work", "note": "When a window fills the screen", "default": true },
+    { "id": "screens", "type": "switch", "label": "On every screen", "note": "Each dock has the windows that are there", "default": false },
+
+    { "group": "On the icons", "id": "previews", "type": "switch", "label": "Window previews", "note": "Live pictures when you point at an app", "default": true },
+    { "id": "badges", "type": "switch", "label": "Badges", "note": "How many messages wait in an app", "default": true },
+    { "id": "voices", "type": "switch", "label": "Sound of each app", "note": "Marks what you hear. Scroll on an icon to change its volume", "default": true },
+    { "id": "jobs", "type": "switch", "label": "AI status", "note": "Blue works, green is done, orange waits for you", "default": true },
+    { "id": "groups", "type": "switch", "label": "Folders and groups", "note": "Drag a folder in, or hold one icon over another", "default": true },
+    { "id": "bin", "type": "switch", "label": "Recycle Bin", "note": "At the end of the dock", "default": true },
+
+    { "group": "Control center", "id": "status", "type": "switch", "label": "Clock and status", "note": "The capsule in the corner, which opens it", "default": true },
+    { "id": "now", "type": "switch", "label": "Cards for now", "note": "Calls, headphones, a low battery and what plays", "default": true },
+
+    { "group": "Windows", "id": "replace", "type": "switch", "label": "Replace the taskbar", "note": "It is back when the dock is off", "default": true },
+    { "id": "keys", "type": "switch", "label": "Windows shortcuts", "note": "The Windows key, and Win with A, N or X, open the dock's own", "default": true }
+  ]
+}
