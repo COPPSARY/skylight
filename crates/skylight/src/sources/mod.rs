@@ -53,6 +53,7 @@ mod pipewire;
 #[path = "../linux/sources/bus.rs"]
 pub mod bus;
 pub mod store;
+pub mod switches;
 
 /// The Core Audio calls that several Mac sources share.
 #[cfg(target_os = "macos")]
@@ -111,6 +112,8 @@ pub enum Event {
     Update(update::News),
     /// Master volume or output device changed.
     Volume,
+    /// Something that a special key of the keyboard changes is different now.
+    Switched,
     /// A Bluetooth device came or went, or told its battery level.
     Device(bluetooth::Device),
     /// Headphones came or went, or told how full they are.

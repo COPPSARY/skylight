@@ -241,6 +241,8 @@ unsafe extern "system" fn input_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
             let dark = unsafe { power::dark(l) } == Some(true);
             with(|a| a.sleeps(dark, a.locked))
         }
+        #[cfg(windows)]
+        WM_POWERBROADCAST if w.0 as u32 == PBT_POWERSETTINGCHANGE && unsafe { switches::lit(l) } => with(App::look_at_switches),
         // Also sent when someone else signs in, which changes nothing here.
         #[cfg(windows)]
         WM_WTSSESSION_CHANGE => match w.0 as u32 {

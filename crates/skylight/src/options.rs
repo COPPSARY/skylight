@@ -642,6 +642,13 @@ impl App {
                 if c.power {
                     items.push(slide(tr("Low battery at"), "%", (5, 50), c.low, Slide::Low));
                 }
+                let keys = if cfg!(target_os = "macos") { "Caps Lock" } else { tr("Caps Lock, Num Lock and Scroll Lock") };
+                items.push(on(tr("Lock keys"), c.locks, Pick::Locks, keys));
+                items.push(on(tr("Microphone mute"), c.mics, Pick::Mics, ""));
+                items.push(on(tr("Keyboard language"), c.layouts, Pick::Layouts, tr("The system shows this too")));
+                // A Mac lets no app ask how bright its screen is.
+                let levels = if cfg!(target_os = "macos") { tr("Volume") } else { tr("Volume and brightness") };
+                items.push(on(levels, c.levels, Pick::Levels, tr("The system shows this too")));
                 items.push(on(tr("Bluetooth devices"), c.devices, Pick::Devices, tr("Headphones, earbuds, keyboards and more")));
                 if c.devices {
                     for (i, d) in bluetooth::worn().into_iter().take(4).enumerate() {
@@ -1504,6 +1511,10 @@ impl App {
             Pick::VisitNotice => c.visit_notice ^= true,
             Pick::Power => c.power ^= true,
             Pick::Devices => c.devices ^= true,
+            Pick::Locks => c.locks ^= true,
+            Pick::Mics => c.mics ^= true,
+            Pick::Layouts => c.layouts ^= true,
+            Pick::Levels => c.levels ^= true,
             Pick::GitHub => c.github ^= true,
             Pick::GitHubChecks => c.github_checks ^= true,
             Pick::GitHubReviewRequests => c.github_review_requests ^= true,

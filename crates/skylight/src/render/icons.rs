@@ -53,6 +53,9 @@ pub const SPEAKER: Icon = Icon {
     line: "M14.4 9 C16 10.7 16 13.3 14.4 15 M17.2 6.6 C20.3 9.6 20.3 14.4 17.2 17.4",
     pen: (1.6, 1.8),
 };
+pub const SPEAKER_OFF: Icon = Icon {
+    fill: "M3.5 9.8 L6.5 9.8 L10.8 6 L10.8 18 L6.5 14.2 L3.5 14.2 Z", line: "M15 9.4 L20.2 14.6 M20.2 9.4 L15 14.6", pen: (1.6, 1.8),
+};
 pub const HEADPHONES: Icon = Icon {
     fill: "M5 14 L7 14 L7 18.6 L5 18.6 Z M17 14 L19 14 L19 18.6 L17 18.6 Z",
     line: "M4.4 15 C3.4 1.8 20.6 1.8 19.6 15", pen: (2.2, 1.9),
@@ -212,6 +215,13 @@ pub const KEYBOARD: Icon = Icon {
     fill: "", pen: (0.0, 1.8),
     line: "M5 6.6 L19 6.6 C20.4 6.6 21 7.4 21 8.6 L21 15.4 C21 16.6 20.4 17.4 19 17.4 L5 17.4 C3.6 17.4 3 16.6 3 15.4 L3 8.6 C3 7.4 3.6 6.6 5 6.6 Z \
            M6.8 10.2 L6.81 10.2 M10.2 10.2 L10.21 10.2 M13.6 10.2 L13.61 10.2 M17 10.2 L17.01 10.2 M8.6 14 L15.4 14",
+};
+/// A padlock, shut and open.
+pub const LOCK: Icon = Icon {
+    fill: "M7 11.4 L17 11.4 L17 18.8 L7 18.8 Z", line: "M8.6 11 L8.6 8 C8.6 3.4 15.4 3.4 15.4 8 L15.4 11", pen: (2.4, 1.9),
+};
+pub const UNLOCK: Icon = Icon {
+    fill: "M7 11.4 L17 11.4 L17 18.8 L7 18.8 Z", line: "M8.6 11 L8.6 7 C8.6 2.8 14.4 2.4 15.3 6.2", pen: (2.4, 1.9),
 };
 pub const PHONE: Icon = Icon {
     fill: "", line: "M9 3 L15 3 C16.6 3 17.4 3.8 17.4 5.4 L17.4 18.6 C17.4 20.2 16.6 21 15 21 L9 21 C7.4 21 6.6 20.2 6.6 18.6 L6.6 5.4 C6.6 3.8 7.4 3 9 3 Z M11 5.6 L13 5.6",

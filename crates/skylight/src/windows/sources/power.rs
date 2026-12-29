@@ -26,7 +26,10 @@ pub fn start(window: HWND) -> Result<()> {
     }
     unsafe {
         WTSRegisterSessionNotification(window, 0);
-        for what in [GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING, GUID_POWER_SAVING_STATUS, GUID_SESSION_DISPLAY_STATUS] {
+        for what in [
+            GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING, GUID_POWER_SAVING_STATUS, GUID_SESSION_DISPLAY_STATUS,
+            GUID_DEVICE_POWER_POLICY_VIDEO_BRIGHTNESS,
+        ] {
             RegisterPowerSettingNotification(HANDLE(window.0), &what, DEVICE_NOTIFY_WINDOW_HANDLE)?;
         }
         let mut handle = std::ptr::null_mut();
