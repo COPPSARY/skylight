@@ -155,7 +155,9 @@ pub(super) fn touchpad_flipped() -> bool {
     if let Some((_, flipped)) = KNOWN.get().filter(|k| k.0.elapsed() < FRESH) {
         return flipped;
     }
-    let flipped = if crate::kde::session() {
+    let flipped = if crate::hyprland::session() {
+        crate::hyprland::natural_scroll()
+    } else if crate::kde::session() {
         crate::kde::natural_scroll()
     } else {
         asked("org.gnome.desktop.peripherals.touchpad", "natural-scroll").as_deref() != Some("false")
@@ -165,6 +167,9 @@ pub(super) fn touchpad_flipped() -> bool {
 }
 
 pub(super) fn animations_on() -> bool {
+    if crate::hyprland::session() {
+        return crate::hyprland::animations_on();
+    }
     if crate::kde::session() {
         return crate::kde::animations_on();
     }

@@ -3,6 +3,7 @@
 //! starting this program with `--key`. KDE Plasma instead tells the running
 //! island itself, see `kde`.
 
+use crate::hyprland;
 use crate::kde;
 use std::process::{Command, Stdio};
 
@@ -64,6 +65,9 @@ fn variant(text: &str) -> String {
 /// Adds `keys` as shortcuts 1, 2, 3… and returns those that could not be,
 /// which usually means something else has them.
 pub fn set(_: u32, keys: &[String]) -> Vec<String> {
+    if hyprland::session() {
+        return hyprland::set_keys(keys);
+    }
     if kde::session() {
         return kde::set_keys(keys);
     }
@@ -104,6 +108,9 @@ pub fn set(_: u32, keys: &[String]) -> Vec<String> {
 }
 
 pub fn clear(_: u32, count: usize) {
+    if hyprland::session() {
+        return hyprland::clear_keys(count);
+    }
     if kde::session() {
         return kde::clear_keys(count);
     }
@@ -111,8 +118,11 @@ pub fn clear(_: u32, count: usize) {
 }
 
 /// Takes them out of every desktop, as Skylight is removed. The user may have
-/// had it on GNOME before. KDE has none left once the island is gone.
+/// had it on GNOME before. KDE and Hyprland have none left once the island is gone.
 pub fn forget(count: usize) {
+    if hyprland::session() {
+        hyprland::clear_keys(count);
+    }
     if kde::session() {
         kde::clear_keys(count);
     }
@@ -135,6 +145,9 @@ fn clear_gnome(count: usize) {
 /// Gives the shortcuts back as the island leaves. KDE would keep them from
 /// every other app. They are set again at the next start.
 pub fn stop(count: usize) {
+    if hyprland::session() {
+        hyprland::clear_keys(count);
+    }
     if kde::session() {
         kde::clear_keys(count);
     }
