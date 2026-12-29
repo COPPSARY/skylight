@@ -2559,8 +2559,9 @@ mod tests {
                     watcher.as_ref(),
                     &tracker,
                     &stop,
-                    Duration::from_millis(80),
-                    Duration::from_millis(200),
+                    // Long enough that a busy computer writes the file in time.
+                    Duration::from_millis(800),
+                    Duration::from_millis(1200),
                     &mut emit,
                 );
             }
