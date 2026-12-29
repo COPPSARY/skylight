@@ -1318,23 +1318,25 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn what_the_dock_started_outlives_the_island() {
-        let runs = |pid: u32| {
-            let list = Command::new("tasklist").args(["/NH", "/FO", "CSV", "/FI", &format!("PID eq {pid}")]).output().unwrap();
-            String::from_utf8_lossy(&list.stdout).contains(&format!("\"{pid}\""))
-        };
+        use windows::core::Owned;
+        use windows::Win32::Foundation::WAIT_TIMEOUT;
+        use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE};
+
         let plugin = stays("test-lives", "$p = Start-Process ping '-n 60 127.0.0.1' -WindowStyle Hidden -PassThru; [Console]::Out.WriteLine($p.Id); Start-Sleep 60");
         let mut child = prepared(&plugin).spawn().unwrap();
         let group = Group::alone(&child);
         let mut line = String::new();
         std::io::BufRead::read_line(&mut BufReader::new(child.stdout.take().unwrap()), &mut line).unwrap();
-        let other: u32 = line.trim().parse().unwrap();
-        assert!(runs(other));
+        let pid = line.trim().parse().unwrap();
+        // Hold a handle to the exact process we started, even if Windows reuses its PID.
+        let other = unsafe { Owned::new(OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, pid).unwrap()) };
+        let runs = || unsafe { WaitForSingleObject(*other, 0) == WAIT_TIMEOUT };
+        assert!(runs());
         // The same as when the island is gone without a word.
         drop(group);
         child.wait().unwrap();
-        let lives = runs(other);
-        let _ = Command::new("taskkill").args(["/F", "/PID", &other.to_string()]).output();
-        assert!(lives);
+        assert!(runs());
+        unsafe { TerminateProcess(*other, 0).unwrap() };
     }
 
     fn read(text: &str) -> (String, Result<Plugin, &'static str>) {
