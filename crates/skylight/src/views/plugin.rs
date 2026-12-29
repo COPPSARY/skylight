@@ -268,7 +268,7 @@ impl Plugins {
             keys: vec![],
         };
         for _ in 0..ACTIONS {
-            me.keys.push(Bead::button(ui, &me.card.visual.cast()?)?);
+            me.keys.push(Bead::button(ui, &me.card.visual.cast()?, false)?);
         }
         for (layer, w) in [(&me.card, W), (&me.pill, COMPACT)] {
             layer.visual.SetOffset(ui.v3((left(w), 0.0)))?;

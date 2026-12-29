@@ -1,0 +1,8 @@
+[package]
+name = "skylight-lens"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Blurs what is behind the glass, and bends it along the edge."

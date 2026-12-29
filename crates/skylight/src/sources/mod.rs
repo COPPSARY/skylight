@@ -25,6 +25,7 @@ pub mod memory;
 #[cfg_attr(target_os = "linux", path = "../linux/sources/mixer.rs")]
 pub mod mixer;
 pub mod notices;
+pub mod phone;
 pub mod picture;
 pub mod peek;
 pub mod launcher;
@@ -98,6 +99,10 @@ pub enum Event {
     Pins(Option<Vec<clips::Clip>>),
     /// About files that are dragged, copied or on the shelf.
     Shelf(shelf::News),
+    /// About a phone that sends files.
+    Phone(phone::News),
+    /// Where its files go from now on.
+    PhoneFolder(std::path::PathBuf),
     /// The apps that are installed, or an icon of one.
     Launcher(launcher::News),
     /// What was dragged out of the island is let go.

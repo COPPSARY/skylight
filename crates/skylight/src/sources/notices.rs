@@ -24,6 +24,9 @@ pub struct Notice {
     pub round: bool,
 }
 
+/// In place of an app, for files that a phone sent.
+pub const PHONE: &str = "skylight-phone";
+
 /// The chat app that is offered by name.
 pub const CHAT: &str = "Telegram";
 

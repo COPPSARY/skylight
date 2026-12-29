@@ -88,11 +88,29 @@ impl Ui {
         start(on, "Offset", &a)
     }
 
+    /// The same for a size.
+    pub fn put_size<T: Param<CompositionObject>>(&self, on: T, to: Vector2) -> Result<()> {
+        let a = self.c.CreateVector2KeyFrameAnimation()?;
+        a.InsertKeyFrame(1.0, to)?;
+        a.SetDuration(ms(1))?;
+        start(on, "Size", &a)
+    }
+
     /// For things that answer a finger, which swing a little more.
     pub fn lively<T: Param<CompositionObject>>(&self, on: T, what: &str, to: Vector3) -> Result<()> {
         let s = self.c.CreateSpringVector3Animation()?;
         s.SetPeriod(ms(if self.motion { PERIOD } else { 10 }))?;
         s.SetDampingRatio(if self.motion { 0.58 } else { 1.0 })?;
+        s.SetFinalValue(&IReference::from(to))?;
+        start(on, what, &s)
+    }
+
+    /// Right behind something that moves in steps. Not for a finger: each start is
+    /// from a standstill, and a mouse moves hundreds of times a second.
+    pub fn near<T: Param<CompositionObject>>(&self, on: T, what: &str, to: Vector3) -> Result<()> {
+        let s = self.c.CreateSpringVector3Animation()?;
+        s.SetPeriod(ms(if self.motion { PERIOD * 9 / 20 } else { 10 }))?;
+        s.SetDampingRatio(if self.motion { DAMPING } else { 1.0 })?;
         s.SetFinalValue(&IReference::from(to))?;
         start(on, what, &s)
     }

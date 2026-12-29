@@ -1,0 +1,442 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>Skylight</title>
+<style>
+:root { --back: #000; --card: #1b1b1e; --ink: #fff; --soft: #a0a0a8; --line: #333338; --go: #63b3ff; --done: #4cd07d; --bad: #ff7a70; }
+@media (prefers-color-scheme: light) {
+  :root { --back: #f3f3f6; --card: #fff; --ink: #111114; --soft: #65656e; --line: #e0e0e6; --go: #0a6fd6; --done: #1b8f4b; --bad: #c9362b; }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; min-height: 100vh; background: var(--back); color: var(--ink);
+  font: 17px/1.4 system-ui, sans-serif; -webkit-text-size-adjust: 100%;
+  padding: max(28px, env(safe-area-inset-top)) 20px max(28px, env(safe-area-inset-bottom));
+}
+main { max-width: 480px; margin: 0 auto; }
+h1 { font-size: 26px; line-height: 1.2; margin: 0 0 20px; }
+p { margin: 0; }
+.soft { color: var(--soft); font-size: 15px; }
+.card { background: var(--card); border-radius: 22px; padding: 24px 20px; }
+#digits { font-size: 56px; font-weight: 700; letter-spacing: 10px; text-indent: 10px; font-variant-numeric: tabular-nums; margin: 6px 0; }
+#wait, #end { text-align: center; }
+#send, #go {
+  display: block; width: 100%; border: 0; font-family: inherit; text-align: center; background: var(--ink); color: var(--back);
+  font-weight: 650; font-size: 19px; border-radius: 999px; padding: 17px; cursor: pointer;
+}
+#send, #go { transition: transform .18s, background .18s; }
+#send:active, #go:active { transform: scale(.97); opacity: .85; }
+#pick { position: absolute; width: 1px; height: 1px; opacity: 0; }
+#pick:focus-visible + #send { outline: 3px solid var(--go); outline-offset: 3px; }
+#called { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; color: var(--soft); font-size: 15px; }
+#called input, #first {
+  flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 14px; background: var(--card); color: var(--ink);
+  font: inherit; font-size: 17px; font-weight: 600; padding: 11px 14px;
+}
+#first { width: 100%; margin: 18px 0 14px; background: var(--back); padding: 15px 16px; }
+#ask h2 { font-size: 21px; margin: 0 0 6px; }
+#called input:focus, #first:focus { outline: 2px solid var(--go); border-color: transparent; }
+#sum { text-align: center; font-weight: 600; margin-bottom: 10px; padding: 16px; color: var(--done); animation: come .35s cubic-bezier(.2, 1.3, .4, 1); }
+#sum.bad { color: var(--bad); }
+@keyframes come { from { transform: scale(.92); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { #sum { animation: none; } }
+#tip { text-align: center; margin: 12px 0 22px; }
+#pace { display: flex; justify-content: space-between; width: fit-content; gap: 10px; margin: -8px auto 18px; padding: 8px 16px; border-radius: 999px; background: var(--card); color: var(--soft); font-size: 14px; }
+#pace b { color: var(--ink); font-variant-numeric: tabular-nums; }
+ul { list-style: none; margin: 0; padding: 0; }
+li { background: var(--card); border-radius: 16px; padding: 14px 16px; margin-bottom: 10px; }
+.name { overflow-wrap: anywhere; font-weight: 550; }
+.bar { height: 6px; border-radius: 3px; background: var(--line); margin: 10px 0 8px; overflow: hidden; }
+.bar i { display: block; height: 100%; width: 0; background: var(--go); border-radius: 3px; }
+.done .bar { display: none; }
+.done .said { color: var(--done); }
+.bad .said { color: var(--bad); }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title"></h1>
+  <label id="called" hidden><span></span><input id="name" maxlength="28" autocomplete="off" autocapitalize="words" enterkeyhint="done"></label>
+  <form id="ask" class="card" hidden>
+    <h2></h2>
+    <p class="soft"></p>
+    <input id="first" maxlength="28" autocomplete="off" autocapitalize="words" enterkeyhint="go">
+    <button id="go"></button>
+  </form>
+  <section id="wait" class="card" hidden>
+    <p id="click"></p>
+    <p id="digits"></p>
+    <p id="same" class="soft"></p>
+  </section>
+  <section id="in" hidden>
+    <input id="pick" type="file" multiple>
+    <label for="pick" id="send"></label>
+    <p id="tip" class="soft"></p>
+    <p id="pace" hidden><span></span><b></b></p>
+    <p id="sum" class="card" role="status" hidden></p>
+    <ul id="list"></ul>
+  </section>
+  <section id="end" class="card" role="alert" hidden></section>
+</main>
+<script>
+"use strict";
+const WORDS = {/*words*/};
+const PIECE = 32 * 1024 * 1024;
+// How often the computer is asked how much of a piece is there.
+const LOOK = 400;
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(go => setTimeout(go, ms));
+
+// Browsers have their own SHA-256, but not for pages that came over plain HTTP.
+const [START, ROUND] = (() => {
+  const primes = [];
+  for (let n = 2; primes.length < 64; n++) if (primes.every(p => n % p)) primes.push(n);
+  const part = x => ((x - Math.floor(x)) * 4294967296) | 0;
+  return [primes.slice(0, 8).map(p => part(Math.sqrt(p))), primes.map(p => part(Math.cbrt(p)))];
+})();
+const utf8 = text => new TextEncoder().encode(text);
+const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+const unhex = text => Uint8Array.from(text.match(/../g), b => parseInt(b, 16));
+
+function sha256(bytes) {
+  const all = new Uint8Array(((bytes.length + 72) >> 6) << 6);
+  all.set(bytes);
+  all[bytes.length] = 128;
+  const view = new DataView(all.buffer), h = START.slice(), w = new Int32Array(64);
+  view.setUint32(all.length - 8, Math.floor(bytes.length / 536870912));
+  view.setUint32(all.length - 4, bytes.length << 3);
+  const turn = (x, n) => (x >>> n) | (x << (32 - n));
+  for (let at = 0; at < all.length; at += 64) {
+    for (let i = 0; i < 64; i++) {
+      if (i < 16) { w[i] = view.getInt32(at + i * 4); continue; }
+      const a = w[i - 15], b = w[i - 2];
+      w[i] = w[i - 16] + (turn(a, 7) ^ turn(a, 18) ^ (a >>> 3)) + w[i - 7] + (turn(b, 17) ^ turn(b, 19) ^ (b >>> 10));
+    }
+    let [a, b, c, d, e, f, g, k] = h;
+    for (let i = 0; i < 64; i++) {
+      const x = (k + (turn(e, 6) ^ turn(e, 11) ^ turn(e, 25)) + ((e & f) ^ (~e & g)) + ROUND[i] + w[i]) | 0;
+      const y = ((turn(a, 2) ^ turn(a, 13) ^ turn(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+      k = g; g = f; f = e; e = (d + x) | 0; d = c; c = b; b = a; a = (x + y) | 0;
+    }
+    [a, b, c, d, e, f, g, k].forEach((v, i) => { h[i] = (h[i] + v) | 0; });
+  }
+  const out = new DataView(new ArrayBuffer(32));
+  h.forEach((v, i) => out.setInt32(i * 4, v));
+  return new Uint8Array(out.buffer);
+}
+
+function hmac(key, text) {
+  const pad = (with_, rest) => {
+    const all = new Uint8Array(64 + rest.length).fill(with_, 0, 64);
+    key.forEach((b, i) => { all[i] ^= b; });
+    all.set(rest, 64);
+    return sha256(all);
+  };
+  return pad(0x5c, pad(0x36, utf8(text)));
+}
+
+// What this page asks for, signed. Each number is used once.
+let last = 0;
+function signed(key, method, target, long, hash) {
+  last = Math.max(last + 1, Date.now());
+  const whole = target.includes("?") ? target : target + "?";
+  return last + "." + hex(hmac(key, `${method} ${whole}\n${last}\n${long}\n${hash}`));
+}
+
+class Over extends Error {}
+class Full extends Error {}
+class Closed extends Error {}
+
+function check(status, said) {
+  if (status === 403) throw new Over();
+  if (status === 507) throw new Full();
+  if (status === 503) throw new Closed();
+  if (status !== 200 && status !== 409) throw new Error(status);
+  return said;
+}
+
+async function ask(key, method, target, body = "") {
+  const bytes = utf8(body);
+  const answer = await fetch(target, {
+    method, body: method === "GET" ? undefined : bytes,
+    headers: { "X-Skylight": signed(key, method, target, bytes.length, hex(sha256(bytes))) },
+  });
+  return check(answer.status, await answer.json().catch(() => ({})));
+}
+
+// How much of a file is there, or 0 if it cannot be told now.
+const there = (key, id) => ask(key, "GET", `/have?id=${id}`).then(said => said.have || 0, () => 0);
+
+// With this one the browser tells how far it is, which `fetch` does not.
+// Safari on a phone may not notice the answer to a large piece for a long time, though
+// all of it arrived. So the computer is asked as well, and whoever knows first counts.
+function put(key, id, from, piece, moved) {
+  const target = `/part?id=${id}&at=${from}`;
+  return new Promise((good, bad) => {
+    const ask = new XMLHttpRequest();
+    ask.open("PUT", target);
+    ask.setRequestHeader("X-Skylight", signed(key, "PUT", target, piece.size, "-"));
+    ask.setRequestHeader("Content-Type", "application/octet-stream");
+    // Nothing moved for a while: the connection is dead, though nobody said so.
+    let quiet, over = false;
+    const alive = () => { clearTimeout(quiet); quiet = setTimeout(() => ask.abort(), 20000); };
+    // What the browser took is not there yet, so only the computer is believed.
+    ask.upload.onprogress = alive;
+    ask.onloadend = () => {
+      clearTimeout(quiet);
+      if (over) return;
+      over = true;
+      try { good(check(ask.status, JSON.parse(ask.responseText || "{}"))); } catch (e) { bad(e); }
+    };
+    alive();
+    ask.send(piece);
+    (async () => {
+      for (let had = from; !over; ) {
+        await sleep(LOOK);
+        const have = over ? 0 : await there(key, id);
+        if (over) return;
+        if (have > had) { had = have; alive(); moved(have - from); }
+        if (have < from + piece.size) continue;
+        over = true;
+        clearTimeout(quiet);
+        ask.abort();
+        good({ have });
+      }
+    })();
+  });
+}
+
+// Something that is not kept, so that the computer can tell how fast the connection is.
+function trial() {
+  const piece = new Uint8Array(4 << 20);
+  const headers = { "X-Skylight": signed(key, "PUT", "/speed", piece.length, "-") };
+  fetch("/speed", { method: "PUT", body: piece, headers }).catch(() => {});
+}
+
+function show(which) {
+  for (const id of ["ask", "wait", "in", "end"]) $(id).hidden = id !== which;
+  $("called").hidden = which === "end" || which === "ask";
+}
+
+function end(text) {
+  $("end").textContent = text;
+  show("end");
+}
+
+const size = n => {
+  const units = ["B", "KB", "MB", "GB"];
+  let i = 0;
+  while (n >= 1000 && i < 3) { n /= 1000; i++; }
+  return (i && n < 100 ? n.toFixed(1) : Math.round(n)) + " " + units[i];
+};
+
+const left = time => time < 60 ? WORDS.seconds.replace("{}", Math.max(1, Math.round(time))) : WORDS.minutes.replace("{}", Math.ceil(time / 60));
+const bits = speed => (speed * 8 / 1e6).toFixed(speed < 1.25e6 ? 1 : 0) + " Mbps";
+
+// How fast the connection is, in a small field of its own.
+function pace(speed) {
+  $("pace").hidden = !speed;
+  if (speed) $("pace").lastChild.textContent = bits(speed);
+}
+
+// The files, one after another.
+const queue = [];
+let key, sending = false;
+
+function row(file) {
+  const line = document.createElement("li"), name = document.createElement("p");
+  const bar = document.createElement("div"), fill = document.createElement("i"), said = document.createElement("p");
+  name.className = "name";
+  name.textContent = file.name;
+  bar.className = "bar";
+  bar.append(fill);
+  said.className = "said soft";
+  said.textContent = WORDS.waiting;
+  line.append(name, bar, said);
+  $("list").prepend(line);
+  const say = (kind, text) => { line.className = item.kind = kind; said.textContent = text; };
+  // The speed over the last two seconds or so, from what the computer has.
+  let seen = [];
+  const at = n => {
+    const now = performance.now();
+    if (seen.length && n < seen[seen.length - 1][1]) seen = [];
+    seen.push([now, n]);
+    while (seen.length > 2 && now - seen[0][0] > 2000) seen.shift();
+    const time = (now - seen[0][0]) / 1000, speed = time > 0.3 ? (n - seen[0][1]) / time : 0;
+    fill.style.width = (file.size ? n / file.size * 100 : 100) + "%";
+    if (speed) pace(speed);
+    const parts = [`${file.size ? Math.floor(n / file.size * 100) : 100}%`, `${size(n)} / ${size(file.size)}`];
+    say("", parts.concat(speed ? left((file.size - n) / speed) : []).join(" \u00b7 "));
+  };
+  const good = () => say("done", WORDS.done);
+  const item = { file, say, at, good, stuck: false };
+  return item;
+}
+
+const mark = f => `${f.name}\n${f.size}\n${f.lastModified}`;
+
+async function send(item) {
+  let tries = 0, best = -1;
+  while (true) {
+    const { file } = item;
+    try {
+      const about = JSON.stringify({ name: file.name, size: file.size, date: file.lastModified });
+      let { id, have, there } = await ask(key, "POST", "/start", about);
+      // It came, but this page did not hear of it.
+      if (there) return item.good();
+      while (have < file.size) {
+        if (have > best) { best = have; tries = 0; }
+        item.at(have);
+        const from = have;
+        ({ have } = await put(key, id, from, file.slice(from, from + PIECE), n => item.at(Math.min(from + n, file.size))));
+      }
+      await ask(key, "POST", `/done?id=${id}`);
+      return item.good();
+    } catch (e) {
+      if (e instanceof Over) throw e;
+      if (e instanceof Full) return item.say("bad", WORDS.full);
+      if (e instanceof Closed) return item.say("bad", WORDS.folder);
+      if (++tries > 6) {
+        // The computer answers, so it is the file that this page lost hold of.
+        if (await ask(key, "GET", "/state").then(() => true, () => false)) {
+          item.stuck = true;
+          return item.say("bad", WORDS.pick);
+        }
+        tries = 6;
+      }
+      item.say("", WORDS.again);
+      await sleep(Math.min(500 * 2 ** tries, 8000));
+    }
+  }
+}
+
+// How many of the files that were chosen since the last time are there.
+let here = 0;
+
+function sum() {
+  const missing = queue.some(q => q.begun && !q.there);
+  $("sum").className = missing ? "card bad" : "card";
+  $("sum").textContent = missing ? WORDS.some : here === 1 ? WORDS.one : WORDS.all.replace("{}", here);
+  $("sum").hidden = false;
+  if (navigator.vibrate) navigator.vibrate(missing ? [60, 80, 60] : 40);
+}
+
+async function work() {
+  if (sending) return;
+  sending = true;
+  here = 0;
+  $("sum").hidden = true;
+  try {
+    for (let item; (item = queue.find(q => !q.begun)); ) {
+      item.begun = true;
+      await send(item);
+      item.there = item.kind === "done";
+      if (item.there) here++;
+    }
+    await ask(key, "POST", "/all").catch(e => { if (e instanceof Over) throw e; });
+    sum();
+  } catch (e) {
+    if (!(e instanceof Over)) throw e;
+    end(WORDS.over);
+  } finally {
+    sending = false;
+  }
+}
+
+// The browser keeps the name for the next time.
+function keep(name) {
+  try { localStorage.setItem("name", name); } catch {}
+}
+
+// Asks for it once, before the computer hears of this phone.
+function first() {
+  const [title, why] = $("ask").children;
+  title.textContent = WORDS.ask;
+  why.textContent = WORDS.why;
+  $("first").placeholder = WORDS.example;
+  $("first").setAttribute("aria-label", WORDS.ask);
+  $("go").textContent = WORDS.go;
+  show("ask");
+  return new Promise(go => {
+    $("ask").onsubmit = e => {
+      e.preventDefault();
+      const name = $("first").value.trim();
+      if (name) keep(name);
+      $("first").blur();
+      go(name);
+    };
+  });
+}
+
+$("name").onchange = async () => {
+  const name = $("name").value.trim();
+  if (name) keep(name);
+  if (name) await ask(key, "POST", "/name", JSON.stringify({ name })).catch(() => {});
+};
+$("name").onkeydown = e => { if (e.key === "Enter") $("name").blur(); };
+
+$("pick").onchange = () => {
+  for (const file of $("pick").files) {
+    const stuck = queue.find(q => q.stuck && mark(q.file) === mark(file));
+    if (stuck) Object.assign(stuck, { file, stuck: false, begun: false });
+    else queue.push(row(file));
+  }
+  $("pick").value = "";
+  work();
+};
+
+async function main() {
+  $("title").textContent = WORDS.title;
+  $("click").textContent = WORDS.wait;
+  $("same").textContent = WORDS.same;
+  $("send").textContent = WORDS.send;
+  $("tip").textContent = WORDS.open;
+  $("called").firstChild.textContent = WORDS.called;
+  $("pace").firstChild.textContent = WORDS.speed;
+  const code = location.hash.slice(1);
+  if (!/^[0-9a-f]{32}$/.test(code)) return end(WORDS.over);
+
+  // Stays the same when the page is loaded again.
+  let device;
+  try { device = sessionStorage.getItem(code); } catch {}
+  if (!device) {
+    device = hex(crypto.getRandomValues(new Uint8Array(16)));
+    try { sessionStorage.setItem(code, device); } catch {}
+  }
+  let name, back;
+  try { name = localStorage.getItem("name"); back = sessionStorage.getItem("in"); } catch {}
+  key = hmac(unhex(code), "phone " + device);
+  $("digits").textContent = String(new DataView(hmac(key, "digits").buffer).getUint32(0) % 10000).padStart(4, "0");
+
+  // Loaded again, the computer knows it already.
+  if (!name && back !== code) name = await first();
+  try { sessionStorage.setItem("in", code); } catch {}
+
+  let known = false, lost = 0, tried = false;
+  while (true) {
+    try {
+      const said = known ? await ask(key, "GET", "/state") : await ask(unhex(code), "POST", "/hello", JSON.stringify({ device, name }));
+      if (said.name && document.activeElement !== $("name")) $("name").value = said.name;
+      known = true;
+      lost = 0;
+      show(said.in ? "in" : "wait");
+      if (said.in && !tried && !sending) trial();
+      tried = said.in;
+      // While something is sent, that tells it more often.
+      if (!sending) pace(said.speed);
+      await sleep(said.in ? 3000 : 1000);
+    } catch (e) {
+      if (e instanceof Over) return end(WORDS.over);
+      if (++lost > 4 && !sending) end(WORDS.lost);
+      await sleep(2000);
+    }
+  }
+}
+main();
+</script>
+</body>
+</html>

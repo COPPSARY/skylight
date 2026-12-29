@@ -364,9 +364,9 @@ const fn plain(
 
 pub const PRESETS: [Preset; 16] = [
     plain("Black", Back::Solid, [0, 0, 0], 100, 0, 100, 13, 0),
-    plain("Glass", Back::Glass, [16, 17, 22], 42, 26, 150, 42, 30),
-    plain("Frosted", Back::Glass, [30, 34, 42], 64, 46, 125, 30, 18),
-    plain("Clear", Back::Glass, [0, 0, 0], 26, 7, 125, 58, 42),
+    plain("Glass", Back::Glass, [16, 17, 22], 34, 9, 150, 50, 40),
+    plain("Frosted", Back::Glass, [30, 34, 42], 56, 30, 125, 34, 24),
+    plain("Clear", Back::Glass, [0, 0, 0], 18, 3, 120, 62, 48),
     plain("Graphite", Back::Solid, [30, 30, 33], 100, 0, 100, 16, 10),
     plain("Midnight", Back::Solid, [10, 18, 48], 100, 0, 100, 20, 16),
     plain("Plum", Back::Solid, [38, 14, 52], 100, 0, 100, 20, 16),
@@ -479,6 +479,17 @@ impl Theme {
         [to_hsv(self.tint), to_hsv(self.line)]
     }
 
+
+    /// The three themes of glass as they were before their edge was real, which a
+    /// settings file has in numbers, are the ones of today.
+    pub fn renewed(mut self) -> Self {
+        let old = [(1, [42, 26, 150, 42, 30]), (2, [64, 46, 125, 30, 18]), (3, [26, 7, 125, 58, 42])];
+        let now = [self.cover, self.blur, self.vivid, self.edge, self.shine];
+        if let Some(p) = old.iter().find(|o| o.1 == now).map(|o| &PRESETS[o.0]).filter(|p| (p.back, p.tint) == (self.back, self.tint)) {
+            [self.cover, self.blur, self.vivid, self.edge, self.shine] = [p.cover, p.blur, p.vivid, p.edge, p.shine];
+        }
+        self
+    }
 
     /// Puts values from a file edited by hand back into range.
     pub fn tidy(mut self) -> Self {
@@ -735,5 +746,14 @@ mod tests {
             assert_eq!(cover_tint(none_case, black, 20, false), None);
             assert_eq!(cover_tint(none_case, PAPER, 100, true), None);
         }
+    }
+
+    #[test]
+    fn old_glass_is_todays_glass() {
+        let old = Theme { back: Back::Glass, tint: [16, 17, 22], cover: 42, blur: 26, vivid: 150, edge: 42, shine: 30, ..Default::default() };
+        assert_eq!(old.clone().renewed().preset(), Some(1));
+        // One that the user changed stays theirs.
+        let own = Theme { blur: 20, ..old };
+        assert_eq!(own.clone().renewed(), own);
     }
 }

@@ -17,6 +17,12 @@ use crate::render::blur;
 pub(super) const ROUND: f32 = 42.0;
 const BLUR: f32 = 15.0;
 const VIVID: f32 = 1.55;
+
+/// What is done to the picture of what is behind it.
+#[cfg(windows)]
+pub fn haze(scale: f32) -> lens::Haze {
+    lens::Haze { blur: BLUR * scale, rim: 4.0 * scale, vivid: VIVID, dim: 0.0 }
+}
 /// Nearly black, with a little blue.
 const TINT: Rgb = (0.022, 0.022, 0.030);
 
@@ -52,6 +58,12 @@ pub(super) struct Glass {
     tint: CompositionColorBrush,
     #[cfg(windows)]
     rim: (SpriteVisual, CompositionNineGridBrush, CompositionSurfaceBrush),
+    /// What the edge is drawn from.
+    #[cfg(windows)]
+    edge: Option<lens::Pane>,
+    /// The plain edge, for when there is nothing to bend.
+    #[cfg(windows)]
+    line: ShapeVisual,
     /// How bright it was behind the last time.
     light: f32,
     black: f32,
@@ -99,10 +111,13 @@ impl Glass {
             image.SetStretch(CompositionStretch::Fill)?;
             brush.SetSource(&image)?;
             brush.SetIsCenterHollow(true)?;
-            (sheet(&brush.cast()?)?, brush, image)
+            (brush, image)
         };
         let tint = c.CreateColorBrush()?;
         sheet(&tint.cast()?)?;
+        // It has the colour of the glass in it already.
+        #[cfg(windows)]
+        let rim = (sheet(&rim.0.cast()?)?, rim.0, rim.1);
 
         // Light on the edge, from above on the left.
         let line = c.CreateLinearGradientBrush()?;
@@ -127,6 +142,10 @@ impl Glass {
             root, pane, image, tint,
             #[cfg(windows)]
             rim,
+            #[cfg(windows)]
+            edge: None,
+            #[cfg(windows)]
+            line: edge,
             light: 1.0, black,
         };
         me.see_through(false)?;
@@ -142,7 +161,10 @@ impl Glass {
         }
         self.pane.SetOpacity(if on { 1.0 } else { 0.0 })?;
         #[cfg(windows)]
-        self.rim.0.SetOpacity(if on { 1.0 - self.black } else { 0.0 })?;
+        {
+            self.rim.0.SetOpacity(if on { 1.0 - self.black } else { 0.0 })?;
+            self.line.SetOpacity(if on { self.black } else { 1.0 })?;
+        }
         let cover = match (on, apple_glass()) {
             (false, _) => 1.0,
             (true, true) => mix(APPLE, 1.0, self.black),
@@ -151,30 +173,37 @@ impl Glass {
         self.tint.SetColor(color(TINT, cover))
     }
 
-    pub fn set_black(&mut self, ui: &Ui, black: f32, shot: Option<&Shot>) -> Result<()> {
+    /// Draws the edge from what is behind it.
+    #[cfg(windows)]
+    fn polish(&mut self, ui: &Ui, real: (u32, u32)) -> Result<()> {
+        let Some(pane) = &self.edge else { return Ok(()) };
+        let body = lens::Body { left: 0.0, size: (real.0 as f32, real.1 as f32), up: 0.0, round: ROUND * ui.scale, scale: ui.scale };
+        let look = lens::Look {
+            tint: [TINT.2, TINT.1, TINT.0].map(|v| (v * 255.0) as u8), cover: cover(self.black, self.light),
+            light: [255; 3], edge: 0.5, pen: ui.scale, shine: 0.35, fine: 1.5,
+        };
+        let f = lens::frame(pane, &body, &look);
+        ui.gpu.show(&self.rim.2, &f.pixels, f.size)?;
+        self.rim.1.SetInsetsWithValues(f.inset, f.inset, f.inset, f.inset)?;
+        self.rim.1.SetInsetScales(f.per)
+    }
+
+    pub fn set_black(&mut self, ui: &Ui, black: f32, shot: Option<&mut Shot>) -> Result<()> {
         self.black = black;
         self.show(ui, shot)
     }
 
     /// Shows what is behind the window. Without a picture there is only black.
-    pub fn show(&mut self, ui: &Ui, shot: Option<&Shot>) -> Result<()> {
+    pub fn show(&mut self, ui: &Ui, shot: Option<&mut Shot>) -> Result<()> {
         let Some(shot) = shot.filter(|_| self.black < 1.0) else { return self.see_through(false) };
         #[cfg(windows)]
         {
-            let per = |real: u32, size: u32| real as f32 / size.max(1) as f32;
-            let per = (per(shot.real.0, shot.size.0), per(shot.real.1, shot.size.1));
-            let soft = |much: f32| lens::soften(&shot.pixels, shot.size, BLUR * much * ui.scale / per.0, VIVID);
-            let pixels = soft(1.0);
-            self.light = light(&pixels);
-            self.image.SetSurface(&ui.gpu.picture(&pixels, shot.size)?)?;
-            let pane = lens::Pane { pixels: soft(lens::RIM), size: shot.size, per };
-            let body = lens::Body {
-                left: 0.0, size: (shot.real.0 as f32, shot.real.1 as f32), up: 0.0, round: ROUND * ui.scale, scale: ui.scale,
-            };
-            let f = lens::frame(&pane, &body, [255; 3], 0.5);
-            self.rim.2.SetSurface(&ui.gpu.picture(&f.pixels, f.size)?)?;
-            self.rim.1.SetInsetsWithValues(f.inset, f.inset, f.inset, f.inset)?;
-            self.rim.1.SetInsetScales(f.per)?;
+            self.light = light(&shot.pixels);
+            ui.gpu.show(&self.image, &shot.pixels, shot.size)?;
+            if !shot.rim.is_empty() {
+                self.edge = Some(shot.pane());
+            }
+            self.polish(ui, shot.real)?;
         }
         #[cfg(not(windows))]
         {

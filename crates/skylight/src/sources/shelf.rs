@@ -108,6 +108,8 @@ pub struct Item {
 pub struct List {
     items: Vec<Item>,
     next: u64,
+    /// What the user took off last, and where it was.
+    off: Vec<(usize, Item)>,
 }
 
 fn same(a: &Path, b: &Path) -> bool {
@@ -167,6 +169,35 @@ impl List {
 
     pub fn remove(&mut self, gone: impl Fn(&Item) -> bool) {
         self.items.retain(|i| !gone(i));
+    }
+
+    /// The user takes these off, which can be taken back.
+    pub fn take_off(&mut self, gone: impl Fn(&Item) -> bool) {
+        let off: Vec<(usize, Item)> = self.items.iter().enumerate().filter(|(_, i)| gone(i)).map(|(at, i)| (at, i.clone())).collect();
+        if !off.is_empty() {
+            self.off = off;
+            self.remove(gone);
+        }
+    }
+
+    /// How many can be put back.
+    pub fn off(&self) -> usize {
+        self.off.len()
+    }
+
+    /// Puts them back to where they were.
+    pub fn put_back(&mut self) {
+        for (at, item) in std::mem::take(&mut self.off) {
+            // It may have come again by itself.
+            if !self.items.iter().any(|i| i.what.same(&item.what)) {
+                self.items.insert(at.min(self.items.len()), item);
+            }
+        }
+    }
+
+    /// They are gone for good.
+    pub fn forget(&mut self) {
+        self.off = vec![];
     }
 
     /// Some were looked for. What left on purpose goes, the rest is marked.
@@ -266,6 +297,25 @@ mod tests {
 
     fn files(paths: &[&str]) -> Vec<Thing> {
         paths.iter().map(|p| Thing::File(p.into())).collect()
+    }
+
+    #[test]
+    fn what_was_taken_off_comes_back_to_its_place() {
+        let mut list = List::default();
+        list.add(files(&["a", "b", "c", "d"]), false);
+        let before: Vec<u64> = list.items().iter().map(|i| i.id).collect();
+        list.take_off(|i| i.id == before[1] || i.id == before[3]);
+        assert_eq!((list.items().len(), list.off()), (2, 2));
+        // Nothing more was taken off, so the last ones can still come back.
+        list.take_off(|_| false);
+        list.put_back();
+        assert_eq!(list.items().iter().map(|i| i.id).collect::<Vec<_>>(), before);
+        assert_eq!(list.off(), 0);
+        // One that came again meanwhile is there only once.
+        list.take_off(|_| true);
+        list.add(files(&["c"]), false);
+        list.put_back();
+        assert_eq!(list.items().len(), 4);
     }
 
     #[test]
