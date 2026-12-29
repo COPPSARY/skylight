@@ -205,7 +205,7 @@ from GitHub. While something from the list is installed and on, it gets the list
 in the settings. As with any download, GitHub sees your internet address. Nothing else is sent.
 
 **Lyrics.** Synced lyrics send the song title, artist and length to an online lyrics
-service. Turn them off in settings. Titles from a web
+service. Turn them off in the settings, or in the Windows setup. Titles from a web
 browser are not sent unless you made the browser your favourite player.
 
 **Updates.** The island asks GitHub after it opens, and then once a day, which release is the newest. The request
