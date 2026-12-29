@@ -335,6 +335,11 @@ impl Text {
         Ok(self.broken(text, s, width).len() as f32 * self.metrics(s).1)
     }
 
+    /// Height of each of the lines that `height` adds up.
+    pub fn line_heights(&self, text: &str, s: Style, width: f32) -> Result<Vec<f32>> {
+        Ok(vec![self.metrics(s).1; self.broken(text, s, width).len()])
+    }
+
     /// Draws over several lines from the top of the box, trimmed to fit it.
     pub fn wrap(&self, dc: &Dc, text: &str, s: Style, area: (f32, f32, f32, f32), brush: &Brush) -> Result<()> {
         let (x, y, w, h) = area;
