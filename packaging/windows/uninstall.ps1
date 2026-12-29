@@ -25,6 +25,8 @@ if (Test-Path $control) {
     Remove-Item $control -Recurse
 }
 if ((Test-Path $to) -and -not (Get-ChildItem $to)) { Remove-Item $to }
+Remove-Item (Join-Path $env:LOCALAPPDATA 'Skylight-update') -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item (Join-Path $env:LOCALAPPDATA 'Skylight-setup') -Recurse -Force -ErrorAction SilentlyContinue
 if ($Settings) {
     foreach ($f in 'settings.txt', 'usage.json', 'update.txt') {
         Remove-Item (Join-Path $env:APPDATA "Skylight\$f") -ErrorAction SilentlyContinue

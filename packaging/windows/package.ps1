@@ -16,10 +16,64 @@ try { cargo build --release --workspace } finally { Pop-Location; Remove-Item En
 if ($LASTEXITCODE) { throw 'The build failed.' }
 $built = Join-Path $root 'target\release'
 $files = @('skylight.exe', 'skylight-hook.exe', 'sky.exe', 'skylight-dock.exe' | ForEach-Object { Join-Path $built $_ })
+function Get-PeResource([byte[]]$Bytes, [int]$Wanted) {
+    $pe = [BitConverter]::ToInt32($Bytes, 0x3c)
+    $sections = [BitConverter]::ToUInt16($Bytes, $pe + 6)
+    $optional = [BitConverter]::ToUInt16($Bytes, $pe + 20)
+    $magic = [BitConverter]::ToUInt16($Bytes, $pe + 24)
+    $directory = $pe + 24 + $(if ($magic -eq 0x20b) { 112 } else { 96 })
+    $rva = [BitConverter]::ToUInt32($Bytes, $directory + 16)
+    if ($rva -eq 0) { return $null }
+    $table = $pe + 24 + $optional
+    function Offset([uint32]$At) {
+        for ($i = 0; $i -lt $sections; $i++) {
+            $entry = $table + $i * 40
+            $va = [BitConverter]::ToUInt32($Bytes, $entry + 12)
+            $raw = [BitConverter]::ToUInt32($Bytes, $entry + 20)
+            $size = [BitConverter]::ToUInt32($Bytes, $entry + 16)
+            if ($At -ge $va -and $At -lt ($va + $size)) { return [int]($raw + ($At - $va)) }
+        }
+        return -1
+    }
+    $root = Offset $rva
+    if ($root -lt 0) { return $null }
+    $named = [BitConverter]::ToUInt16($Bytes, $root + 12)
+    $ids = [BitConverter]::ToUInt16($Bytes, $root + 14)
+    for ($i = 0; $i -lt ($named + $ids); $i++) {
+        $id = [BitConverter]::ToUInt32($Bytes, $root + 16 + $i * 8)
+        $child = [BitConverter]::ToUInt32($Bytes, $root + 20 + $i * 8)
+        if (($id -band 0x7fffffff) -ne $Wanted -or ($child -band 0x80000000) -eq 0) { continue }
+        $branch = $root + [int]($child -band 0x7fffffff)
+        $leaf = [BitConverter]::ToUInt32($Bytes, $branch + 20)
+        if (($leaf -band 0x80000000) -ne 0) {
+            $branch = $root + [int]($leaf -band 0x7fffffff)
+            $leaf = [BitConverter]::ToUInt32($Bytes, $branch + 20)
+        }
+        $data = $root + [int]$leaf
+        $at = Offset ([BitConverter]::ToUInt32($Bytes, $data))
+        $size = [BitConverter]::ToUInt32($Bytes, $data + 4)
+        if ($at -lt 0) { return $null }
+        return ,$Bytes[$at..($at + $size - 1)]
+    }
+    return $null
+}
 foreach ($f in $files) {
-    $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($f))
+    $bytes = [IO.File]::ReadAllBytes($f)
+    $text = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
     if ($text.Contains($env:USERPROFILE)) { throw "$f still contains $env:USERPROFILE" }
     if ($text.Contains('VCRUNTIME140')) { throw "$f needs the Visual C++ runtime, which a new PC does not have." }
+    $info = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($f)
+    $version = Get-PeResource $bytes 16
+    $wide = if ($version) { [Text.Encoding]::Unicode.GetString([byte[]]$version) } else { '' }
+    if ($info.ProductName -ne 'Skylight' -or -not $info.FileVersion -or -not $version -or -not $wide.Contains('ProductName') -or -not $wide.Contains('FileVersion')) {
+        throw "$f has no version resource. Windows treats an unsigned program without one as unfinished."
+    }
+    $manifest = Get-PeResource $bytes 24
+    if (-not $manifest) { throw "$f has no manifest that says it runs as the user who opened it." }
+    $xml = [Text.Encoding]::UTF8.GetString([byte[]]$manifest)
+    if ($xml -notmatch 'requestedExecutionLevel[^>]*level="asInvoker"') {
+        throw "$f has no manifest that says it runs as the user who opened it."
+    }
 }
 $files += 'Install.cmd', 'install.ps1', 'uninstall.ps1', 'path.ps1', 'old-name.ps1' | ForEach-Object { Join-Path $PSScriptRoot $_ }
 $files += (Join-Path $root 'README.md'), (Join-Path $root 'LICENSE'), (Join-Path $root 'crates\skylight\assets\ui-font-license.txt'), (Join-Path $root 'crates\skylight\assets\khmer-font-license.txt')

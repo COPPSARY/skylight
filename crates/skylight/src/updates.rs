@@ -16,18 +16,26 @@ pub(super) struct Updates {
     answered: Option<i64>,
     /// When it may be asked again. Nothing yet means at the first chance.
     next: Option<Instant>,
+    /// Leftover setup files are removed once, a minute after the start.
+    cleaned: bool,
 }
 
 impl App {
     /// Once a minute, so the first look is a minute after the start, and the
     /// next one comes with a new day.
     pub(super) fn look_for_updates(&mut self) -> Result<()> {
-        if !self.config.updates || matches!(self.updates.state, Found::Loading(_)) {
+        // A download in progress still needs the folder. Otherwise the first
+        // minute is late enough that the setup or installer is done with it,
+        // including when the user has turned automatic updates off.
+        if matches!(self.updates.state, Found::Loading(_)) {
             return Ok(());
         }
-        if self.updates.next.is_none() {
-            // The setup or installer is done with its files by now.
+        if !self.updates.cleaned {
             update::clean();
+            self.updates.cleaned = true;
+        }
+        if !self.config.updates {
+            return Ok(());
         }
         let now = Instant::now();
         let new_day = self.updates.answered != Some(update::day(ai::now()));

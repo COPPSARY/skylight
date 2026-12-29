@@ -1705,7 +1705,7 @@ fn label(tool: usize) -> String {
 
 /// One of something for each tool.
 fn each<T>(make: impl Fn(usize) -> Result<T>) -> Result<[T; TOOLS]> {
-    Ok([make(0)?, make(1)?, make(2)?, make(3)?])
+    Ok([make(0)?, make(1)?, make(2)?, make(3)?, make(4)?, make(5)?])
 }
 
 /// Short length of time, such as "45 s" or "2 h".
