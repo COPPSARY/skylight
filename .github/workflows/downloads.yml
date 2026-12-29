@@ -116,15 +116,28 @@ jobs:
           output-artifact-directory: target/signed-setup
           # Someone has to approve it at SignPath first.
           wait-for-completion-timeout-in-seconds: 7200
-      - name: All of them are signed
-        if: env.POLICY
+      - if: env.POLICY
+        run: Copy-Item target\signed-setup\SkylightSetup.exe target -Force
+        shell: powershell
+      - name: The setup installs
         timeout-minutes: 10
         run: |
-          Copy-Item target\signed-setup\SkylightSetup.exe target -Force
+          # An update from the app leaves the settings alone, and only /LYRICS=no turns lyrics off.
+          $settings = "$env:APPDATA\Skylight\settings.txt"
+          $line = @()
+          foreach ($more in '', '/LYRICS=no', '') {
+              $setup = Start-Process target\SkylightSetup.exe "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS=`"`" $more" -Wait -PassThru
+              if ($setup.ExitCode) { throw "The setup stopped with $($setup.ExitCode)." }
+              $line += if (Test-Path $settings) { (Get-Content $settings | Where-Object { $_ }) -join '; ' } else { 'none' }
+          }
+          "Settings after each: $($line -join ' | ')"
+          if (($line -join '|') -cne 'none|lyrics = no|lyrics = no') { throw 'The setup changed the settings when it should not, or did not when it should.' }
+        shell: powershell
+      - name: All of them are signed
+        if: env.POLICY
+        run: |
           Expand-Archive target\skylight.zip target\unpacked
-          # What the setup installs has to be signed too, and it has to work after all this.
-          $setup = Start-Process target\SkylightSetup.exe '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS=""' -Wait -PassThru
-          if ($setup.ExitCode) { throw "The signed setup stopped with $($setup.ExitCode)." }
+          # What the setup installed has to be signed too.
           $files = @(Get-Item target\SkylightSetup.exe, target\skylight-dock.exe) + @(Get-ChildItem target\unpacked -Filter *.exe) +
               @(Get-Item "$env:LOCALAPPDATA\Skylight\*" -Include skylight.exe, skylight-hook.exe, sky.exe)
           if ($files.Count -ne 8) { throw "There are $($files.Count) files to look at, not 8." }
