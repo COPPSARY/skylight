@@ -181,7 +181,10 @@ impl Windows {
         let scale = scale_of(&conn, root);
         let init_w = (CANVAS.0 * scale).round() as u32;
         let init_h = ((CANVAS.1 + TOP) * scale).round() as u32;
-        let layer = crate::wayland::LayerWindow::open(init_w, init_h, 0);
+        // KDE Plasma has layer shell too, but keeps the X window that it was made for.
+        let layer = (!crate::kde::session())
+            .then(|| crate::wayland::LayerWindow::open(init_w, init_h, screen.width_in_pixels.into()))
+            .flatten();
         let x = Arc::new(X { conn, root, window, atoms, gc, clear: (visual, colors) });
         MINE.set(Some(x.clone()));
         let me = Self {
@@ -298,7 +301,8 @@ impl Windows {
         SPACE.store((screen.3 as f32 / self.scale) as u32, Relaxed);
         let (width, height) = self.size();
         if let Some(layer) = self.layer.borrow_mut().as_mut() {
-            layer.resize(u32::from(width), u32::from(height), 0);
+            let all = self.x.conn.get_geometry(self.x.root).map_err(failed)?.reply().map_err(failed)?.width;
+            layer.resize(u32::from(width), u32::from(height), all.into());
             return Ok(());
         }
         let aux = ConfigureWindowAux::new()
@@ -401,9 +405,49 @@ impl Windows {
         self.layer.borrow().as_ref().map(|l| l.fd())
     }
 
+    /// True while some of those have been read and not yet taken.
+    pub fn wayland_waiting(&self) -> bool {
+        self.layer.borrow().as_ref().is_some_and(|l| l.waiting())
+    }
+
     /// Drains pending Wayland pointer events from the layer-shell surface.
     pub fn poll_wayland(&self) -> Vec<crate::wayland::PointerEvent> {
-        self.layer.borrow_mut().as_mut().map_or_else(Vec::new, |l| l.dispatch())
+        let heard = self.layer.borrow_mut().as_mut().map(|l| l.dispatch());
+        match heard {
+            None => vec![],
+            Some(Some(events)) => events,
+            Some(None) => {
+                eprintln!("Skylight: lost the Wayland surface, so the island is an X window now");
+                let _ = self.leave_wayland();
+                vec![crate::wayland::PointerEvent::Leave]
+            }
+        }
+    }
+
+    /// Goes back to the X window.
+    fn leave_wayland(&self) -> Result<()> {
+        self.layer.borrow_mut().take();
+        self.told.set(None);
+        self.place()?;
+        self.settle();
+        if self.shown.get() {
+            self.x.conn.map_window(self.x.window).map_err(failed)?;
+        }
+        self.tell()?;
+        self.flush()
+    }
+
+    /// Takes or refuses what was dragged onto the layer surface and let go.
+    pub fn drop_here(&self, wanted: bool) -> bool {
+        self.layer.borrow_mut().as_mut().is_some_and(|l| l.drop_here(wanted))
+    }
+
+    /// Begins the drag out of the island that was asked for, if one was.
+    pub fn carry(&self) {
+        let Some(offers) = crate::wayland::pending() else { return };
+        if !self.layer.borrow_mut().as_mut().is_some_and(|l| l.carry(offers)) {
+            crate::sources::post(crate::sources::Event::Dropped);
+        }
     }
 
     fn flush(&self) -> Result<()> {

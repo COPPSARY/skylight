@@ -131,18 +131,33 @@ click brings a window to the front. Shortcuts are set in KDE's own list of globa
 
 Glass is clear rather than blurred. `gsettings` is not needed.
 
+## Hyprland, Sway and other layer-shell desktops
+
+Where the desktop has the layer-shell protocol, as Hyprland, Sway, niri, River and labwc do, the island is a surface of
+its own on top of every workspace. KDE Plasma has it too, but keeps the window described above.
+
+On Hyprland, shortcuts and bringing a window to the front work without setting anything up. A shortcut that your own
+binds already use is left to them.
+
+With the Caelestia shell, the island can follow its colours. Add this line to
+`~/.config/Skylight/settings.txt` and start Skylight again. It replaces the theme you chose each time the colours change:
+
+```
+follow_caelestia = yes
+```
+
 ## What is different
 
 It looks and works the same as on Windows, but the desktop keeps some things from it:
 
 | | On Linux |
 |---|---|
-| Auto hide | Outside KDE Plasma, without the [extension](#the-gnome-extension), so on other desktops and before GNOME 45, it only hides by itself over X apps. To keep it out of the way everywhere, choose **Always** for **Auto hide**, under **Island** |
+| Auto hide | Outside KDE Plasma and Hyprland, without the [extension](#the-gnome-extension), so on other desktops and before GNOME 45, it only hides by itself over X apps. To keep it out of the way everywhere, choose **Always** for **Auto hide**, under **Island** |
 | Glass | Clear instead of blurred on KDE Plasma, and elsewhere without the extension |
 | Screenshots | It cannot be left out of screenshots and screen sharing |
-| Shortcuts | Added to the custom shortcuts of GNOME, or the global shortcuts of KDE Plasma |
+| Shortcuts | Added to the custom shortcuts of GNOME, the global shortcuts of KDE Plasma, or the binds of a running Hyprland |
 | Clipboard | It hears of copies through X11. On Wayland, the desktop passes on what other apps copy, and some may only do so while an X11 window is in use |
-| Shelf | On Wayland, some desktops may only tell the island of a drag once it is above it. Then drag onto the closed island, and it opens |
+| Shelf | On Wayland, some desktops may only tell the island of a drag once it is above it. Then drag onto the closed island, and it opens. Sway 1.10 carries no drag from an app that runs through XWayland to a Wayland surface, the island included |
 | Chat messages | No photo, and the desktop decides whether it shows a pop-up |
 | Voice chat sign-in | Kept in a file only you can read, but not encrypted |
 | Its own memory use | About 15 to 25 MB |
@@ -170,7 +185,7 @@ It looks and works the same as on Windows, but the desktop keeps some things fro
 | An update was not installed | The version you had is kept. Click **Open page**, download the package and install it. The new version may need a newer system than yours |
 | It covers the clock | Set **Auto hide** to **Always**, under **Island** |
 | The waveform is flat, or volume and calls do not work | Install the programs [above](#what-it-needs). Your sound has to run through PipeWire |
-| Shortcuts do nothing | They need KDE Plasma, or GNOME and `gsettings`. On another desktop, add a shortcut that runs `~/.local/share/Skylight/skylight --key 1`: 1 opens or closes, 2 is the next player, 3 plays or pauses, 4 opens the clipboard |
+| Shortcuts do nothing | They need KDE Plasma, Hyprland, or GNOME and `gsettings`. On another desktop, add a shortcut that runs `~/.local/share/Skylight/skylight --key 1`: 1 opens or closes, 2 is the next player, 3 plays or pauses, 4 opens the clipboard |
 | `sky` is not found | Sign out and in again, or add `~/.local/bin` to your `PATH` |
 
 Something else? [Open an issue](https://github.com/COPPSARY/skylight/issues/new/choose), and say which

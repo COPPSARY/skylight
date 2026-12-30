@@ -289,20 +289,33 @@ impl Net {
         all
     }
 
-    fn pictures(&self) -> [(Atom, &'static str); 4] {
-        let a = &self.atoms;
-        [(self.board.atoms.PNG, "png"), (a.JPEG, "jpg"), (a.WEBP, "webp"), (a.GIF, "gif")]
+    /// The atom that X knows a kind by.
+    fn atom(&self, kind: &str) -> Atom {
+        let (a, b) = (&self.atoms, &self.board.atoms);
+        match kind {
+            URIS => b.URIS,
+            MOZ => a.MOZ,
+            "image/png" => b.PNG,
+            "image/jpeg" => a.JPEG,
+            "image/webp" => a.WEBP,
+            "image/gif" => a.GIF,
+            "UTF8_STRING" => b.UTF8_STRING,
+            "TEXT" => b.TEXT,
+            "text/plain" => a.PLAIN,
+            "STRING" => AtomEnum::STRING.into(),
+            _ => x11rb::NONE,
+        }
     }
 
-    fn texts(&self) -> [Atom; 4] {
-        [self.board.atoms.UTF8_STRING, self.board.atoms.TEXT, self.atoms.PLAIN, AtomEnum::STRING.into()]
+    /// Whether what is offered holds any of `wanted`.
+    fn offers(&self, kinds: &[Atom], kind: &str) -> bool {
+        let atom = self.atom(kind);
+        atom != x11rb::NONE && kinds.contains(&atom)
     }
 
-    /// Whether the island opens for it. A text is dragged too often within one
-    /// app for that, and cells of a table are offered as a picture as well.
+    /// Whether the island opens for what is offered as `kinds`.
     fn opens(&self, kinds: &[Atom]) -> bool {
-        let has = |k: Atom| kinds.contains(&k);
-        has(self.board.atoms.URIS) || has(self.atoms.MOZ) || (self.pictures().iter().any(|p| has(p.0)) && !self.texts().into_iter().any(has))
+        opens(|kind| self.offers(kinds, kind))
     }
 
     fn say(&self, to: Window, what: Atom, rest: [u32; 4]) {
@@ -319,7 +332,7 @@ impl Net {
         if what == self.atoms.XdndEnter {
             let few = data[2..].iter().copied().filter(|k| *k != x11rb::NONE).collect();
             let kinds = if data[1] & 1 != 0 { self.kinds(from) } else { few };
-            let good = from != OURS.load(SeqCst) && (self.opens(&kinds) || self.texts().iter().any(|t| kinds.contains(t)));
+            let good = from != OURS.load(SeqCst) && (self.opens(&kinds) || TEXTS.iter().any(|t| self.offers(&kinds, t)));
             self.guest = Some(Guest { from, kinds, good, above: false });
             if good {
                 self.haul.get_or_insert(Haul { from, since: Instant::now(), wanted: None, held: false, loose: None });
@@ -365,42 +378,8 @@ impl Net {
 
     /// Everything that was dropped.
     fn take(&self, kinds: &[Atom], time: u32) -> Option<Vec<Thing>> {
-        let has = |k: Atom| kinds.contains(&k);
-        let ask = |k: Atom| has(k).then(|| self.board.ask(self.atoms.XdndSelection, k, time, LARGE, ANSWER)).flatten();
-        let list = ask(self.board.atoms.URIS).unwrap_or_default();
-        let files = paths(&list);
-        if !files.is_empty() {
-            return Some(files.into_iter().map(Thing::File).collect());
-        }
-        let link = ask(self.atoms.MOZ).and_then(|b| {
-            // The address, and on the next line what it is called.
-            let both = wide(&b);
-            let mut lines = both.lines();
-            Thing::link(lines.next()?, lines.next().unwrap_or_default())
-        });
-        let mut links: Vec<Thing> = link.into_iter().collect();
-        if links.is_empty() {
-            links = String::from_utf8_lossy(&list).lines().filter_map(|l| Thing::link(l, "")).collect();
-        }
-        let text = self.texts().into_iter().find(|k| has(*k));
-        if text.is_none() || !links.is_empty() {
-            for (kind, end) in self.pictures() {
-                if let Some(path) = ask(kind).filter(|b| !b.is_empty()).and_then(|b| parcel::put(&parcel::room()?, &called(&links, end), &b)) {
-                    return Some(vec![Thing::File(path)]);
-                }
-            }
-        }
-        if !links.is_empty() {
-            return Some(links);
-        }
-        let bytes = ask(text?)?;
-        // The oldest kind of text has a set of letters of its own.
-        let text = String::from_utf8(bytes).unwrap_or_else(|e| e.into_bytes().iter().map(|b| *b as char).collect());
-        let text: String = text.trim_end_matches('\0').chars().take(LONG).collect();
-        if text.trim().is_empty() {
-            return None;
-        }
-        Some(vec![Thing::link(&text, "").unwrap_or(Thing::Text(text))])
+        let ask = |kind: &str| self.board.ask(self.atoms.XdndSelection, self.atom(kind), time, LARGE, ANSWER);
+        taken(|kind| self.offers(kinds, kind), ask)
     }
 
     /// Files that were just copied elsewhere, and whether they were cut.
@@ -415,6 +394,75 @@ impl Net {
         let files = paths(&ask(a.URIS)?);
         let cut = (has(a.GNOME_FILES) && ask(a.GNOME_FILES)?.starts_with(b"cut")) || (has(a.KDE_FILES) && ask(a.KDE_FILES)?.starts_with(b"1"));
         (!files.is_empty()).then_some((files, cut))
+    }
+}
+
+/// The names of what can be dragged.
+const URIS: &str = "text/uri-list";
+const MOZ: &str = "text/x-moz-url";
+const PICTURES: [(&str, &str); 4] = [("image/png", "png"), ("image/jpeg", "jpg"), ("image/webp", "webp"), ("image/gif", "gif")];
+/// Best first.
+const TEXTS: [&str; 5] = ["text/plain;charset=utf-8", "UTF8_STRING", "TEXT", "text/plain", "STRING"];
+
+/// Whether the island takes something offered as `kind`.
+pub fn wants(kind: &str) -> bool {
+    kind == URIS || kind == MOZ || PICTURES.iter().any(|p| p.0 == kind) || TEXTS.contains(&kind)
+}
+
+/// Whether the island opens for it. A text is dragged too often within one
+/// app for that, and cells of a table are offered as a picture as well.
+fn opens(has: impl Fn(&str) -> bool) -> bool {
+    has(URIS) || has(MOZ) || (PICTURES.iter().any(|p| has(p.0)) && !TEXTS.iter().any(|t| has(t)))
+}
+
+/// Everything in what was dropped. `has` says which kinds it is offered as, and
+/// `ask` gets one of them.
+pub fn taken(has: impl Fn(&str) -> bool, ask: impl Fn(&str) -> Option<Vec<u8>>) -> Option<Vec<Thing>> {
+    let ask = |kind: &str| has(kind).then(|| ask(kind)).flatten();
+    let list = ask(URIS).unwrap_or_default();
+    let files = paths(&list);
+    if !files.is_empty() {
+        return Some(files.into_iter().map(Thing::File).collect());
+    }
+    let link = ask(MOZ).and_then(|b| {
+        // The address, and on the next line what it is called.
+        let both = wide(&b);
+        let mut lines = both.lines();
+        Thing::link(lines.next()?, lines.next().unwrap_or_default())
+    });
+    let mut links: Vec<Thing> = link.into_iter().collect();
+    if links.is_empty() {
+        links = String::from_utf8_lossy(&list).lines().filter_map(|l| Thing::link(l, "")).collect();
+    }
+    let text = TEXTS.into_iter().find(|k| has(k));
+    if text.is_none() || !links.is_empty() {
+        for (kind, end) in PICTURES {
+            if let Some(path) = ask(kind).filter(|b| !b.is_empty()).and_then(|b| parcel::put(&parcel::room()?, &called(&links, end), &b)) {
+                return Some(vec![Thing::File(path)]);
+            }
+        }
+    }
+    if !links.is_empty() {
+        return Some(links);
+    }
+    let bytes = ask(text?)?;
+    // The oldest kind of text has a set of letters of its own.
+    let text = String::from_utf8(bytes).unwrap_or_else(|e| e.into_bytes().iter().map(|b| *b as char).collect());
+    let text: String = text.trim_end_matches('\0').chars().take(LONG).collect();
+    if text.trim().is_empty() {
+        return None;
+    }
+    Some(vec![Thing::link(&text, "").unwrap_or(Thing::Text(text))])
+}
+
+/// Tells the shelf what a drag of Wayland left on it.
+pub fn landed(things: Option<Vec<Thing>>) {
+    match things.filter(|t| !t.is_empty()) {
+        Some(things) => {
+            post(Told::Shelf(News::Dropped(things)));
+            post(Told::Shelf(News::Above(false)));
+        }
+        None => post(Told::Shelf(News::Over)),
     }
 }
 
@@ -475,22 +523,32 @@ pub fn address(path: &Path) -> String {
 /// All of these in every way another app may want them.
 pub fn offer(board: &Board, things: &[Thing]) -> Option<Vec<(Atom, Vec<u8>)>> {
     let a = &board.atoms;
+    let atom = |name: &str| match name {
+        URIS => Some(a.URIS),
+        MOZ => Some(Atoms::new(&board.conn).ok()?.reply().ok()?.MOZ),
+        "TEXT" => Some(a.TEXT),
+        _ => Some(a.UTF8_STRING),
+    };
+    kinds(things)?.into_iter().map(|(name, bytes)| Some((atom(name)?, bytes))).collect()
+}
+
+/// The same by the names of the kinds.
+pub fn kinds(things: &[Thing]) -> Option<Vec<(&'static str, Vec<u8>)>> {
     if things.iter().any(|t| t.path().is_some()) {
         let list: String = parcel::files(things)?.iter().map(|p| address(p) + "\r\n").collect();
-        return Some(vec![(a.URIS, list.into_bytes())]);
+        return Some(vec![(URIS, list.into_bytes())]);
     }
     let mut all = vec![];
     let links: Vec<(&String, &String)> = things.iter().filter_map(|t| if let Thing::Link { url, title } = t { Some((url, title)) } else { None }).collect();
     if links.len() == things.len() {
-        all.push((a.URIS, links.iter().map(|l| format!("{}\r\n", l.0)).collect::<String>().into_bytes()));
+        all.push((URIS, links.iter().map(|l| format!("{}\r\n", l.0)).collect::<String>().into_bytes()));
         if let [(url, title)] = links[..] {
-            let moz = Atoms::new(&board.conn).ok()?.reply().ok()?.MOZ;
             let title = if title.is_empty() { url } else { title };
-            all.push((moz, format!("{url}\n{title}").encode_utf16().flat_map(u16::to_ne_bytes).collect()));
+            all.push((MOZ, format!("{url}\n{title}").encode_utf16().flat_map(u16::to_ne_bytes).collect()));
         }
     }
     let text = things.iter().map(Thing::text).collect::<Vec<_>>().join("\n");
-    all.extend([a.UTF8_STRING, a.TEXT].map(|kind| (kind, text.clone().into_bytes())));
+    all.extend(["UTF8_STRING", "TEXT"].map(|kind| (kind, text.clone().into_bytes())));
     Some(all)
 }
 

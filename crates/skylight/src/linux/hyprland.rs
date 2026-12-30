@@ -42,6 +42,21 @@ fn request(command: &str) -> Option<String> {
     Some(out)
 }
 
+fn accepted(command: &str) -> bool {
+    request(command).is_some_and(|r| r.trim() == "ok")
+}
+
+/// Whether this Hyprland is set up in Lua, as current ones are. It then takes
+/// commands in Lua only, and has no `keyword`.
+fn lua() -> bool {
+    accepted("/eval return true")
+}
+
+/// Text as Lua reads it between quotes.
+fn lua_text(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n"))
+}
+
 /// Processes with a window anywhere, also on another workspace.
 static PIDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 /// Set when the island leaves so the event reader stops.
@@ -163,21 +178,17 @@ fn relevant(line: &str) -> bool {
     )
 }
 
-/// Disables Hyprland blur/shadow/border on Skylight's transparent canvas and
-/// pins it across workspaces. Tries Hyprland 0.57+ Lua `eval`, then legacy
-/// `keyword windowrule` for older versions.
+/// Disables Hyprland blur, shadow and border on the little window that holds
+/// the keyboard, and on the island where it is an X window. The settings window
+/// keeps the look of every other window.
 fn apply_rules() {
-    let lua = "hl.window_rule({ match = { class = \"^Skylight$\" }, no_blur = true, no_shadow = true, border_size = 0, pin = true })";
-    if request(&format!("eval {lua}")).is_some_and(|r| r.trim() == "ok") {
+    let title = "^Skylight( keyboard)?$";
+    let lua = format!("hl.window_rule({{ match = {{ title = \"{title}\" }}, no_blur = true, no_shadow = true, border_size = 0, pin = true }})");
+    if accepted(&format!("/eval {lua}")) {
         return;
     }
-    for rule in [
-        "noblur, class:^(Skylight)$",
-        "noshadow, class:^(Skylight)$",
-        "noborder, class:^(Skylight)$",
-        "pin, class:^(Skylight)$",
-    ] {
-        let _ = request(&format!("keyword windowrule {rule}"));
+    for rule in ["noblur", "noshadow", "noborder", "pin"] {
+        let _ = request(&format!("/keyword windowrule {rule}, title:{title}"));
     }
 }
 
@@ -203,8 +214,12 @@ pub fn watch(keep: fn(Option<Vec<Told>>)) {
                 break;
             }
             let Ok(line) = line else { break };
+            // Loading its settings afresh drops what was added while it ran.
             if line.starts_with("configreloaded>>") {
                 apply_rules();
+                let mut keys = KEYS.lock().unwrap();
+                keys.old.clear();
+                bind(&mut keys);
             }
             if relevant(&line) {
                 report();
@@ -226,7 +241,11 @@ pub fn raise(pids: &[u32]) -> bool {
         return false;
     };
     drop(known);
-    request(&format!("dispatch focuswindow pid:{pid}")).is_some_and(|r| r.trim() == "ok")
+    if lua() {
+        accepted(&format!("/dispatch hl.dsp.focus({{ window = \"pid:{pid}\" }})"))
+    } else {
+        accepted(&format!("/dispatch focuswindow pid:{pid}"))
+    }
 }
 
 // Preferences.
@@ -247,9 +266,9 @@ pub fn animations_on() -> bool {
 
 // Shortcuts.
 
-/// Reads "Ctrl+Alt+I" into Hyprland's bind syntax: `"CTRL ALT, I"`.
-/// Needs at least one of Ctrl, Alt or Win.
-fn parse_key(text: &str) -> Option<String> {
+/// Reads "Ctrl+Alt+I" into the keys held and the one pressed, as Hyprland
+/// names them. Needs at least one of Ctrl, Alt or Win.
+fn parse_key(text: &str) -> Option<(Vec<&'static str>, String)> {
     let (mut mods, mut key, mut strong) = (Vec::new(), None, false);
     for part in text.split('+').map(|p| p.trim().to_uppercase()) {
         match part.as_str() {
@@ -274,39 +293,114 @@ fn parse_key(text: &str) -> Option<String> {
             }
         }
     }
-    key.filter(|_| strong).map(|k| format!("{}, {k}", mods.join(" ")))
+    key.filter(|_| strong).map(|k| (mods, k))
 }
 
-static BOUND: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Who already answers to these keys, going by Hyprland's list of binds:
+/// whether anyone else does, and whether Skylight does.
+fn holders(binds: &str, held: &[&str], key: &str) -> (bool, bool) {
+    let bits = |m: &&str| match *m {
+        "SHIFT" => 1,
+        "CTRL" => 4,
+        "ALT" => 8,
+        "SUPER" => 64,
+        _ => 0,
+    };
+    let mask = held.iter().map(bits).fold(0u64, |all, one| all | one);
+    let binds: Vec<serde_json::Value> = serde_json::from_str(binds).unwrap_or_default();
+    let (mut others, mut ours) = (false, false);
+    for bind in &binds {
+        let text = |name: &str| bind.get(name).and_then(|v| v.as_str()).unwrap_or("");
+        let same = bind.get("modmask").and_then(|v| v.as_u64()) == Some(mask) && text("key").eq_ignore_ascii_case(key);
+        // Those in a submap only answer while it is open.
+        if !same || !text("submap").is_empty() {
+            continue;
+        }
+        let mine = text("description").starts_with("Skylight ")
+            || (text("arg").contains("skylight") && text("arg").contains(" --key "));
+        if mine {
+            ours = true;
+        } else {
+            others = true;
+        }
+    }
+    (others, ours)
+}
+
+struct Keys {
+    /// What the settings ask for, to be added again when Hyprland forgets.
+    wanted: Vec<String>,
+    /// Those bound in the older way, which only their keys can take back.
+    old: Vec<String>,
+}
+
+static KEYS: Mutex<Keys> = Mutex::new(Keys { wanted: Vec::new(), old: Vec::new() });
 
 /// Registers `keys` as runtime Hyprland binds calling `skylight --key N`.
 /// Returns those that could not be bound.
 pub fn set_keys(keys: &[String]) -> Vec<String> {
-    clear_keys(keys.len());
+    let mut known = KEYS.lock().unwrap();
+    known.wanted = keys.to_vec();
+    bind(&mut known)
+}
+
+/// Binds the wanted shortcuts afresh and returns those that could not be.
+fn bind(keys: &mut Keys) -> Vec<String> {
+    let lua = lua();
+    unbind(keys, lua);
     let Ok(exe) = std::env::current_exe() else { return vec![] };
+    let exe = crate::keys::quoted(&exe.to_string_lossy());
+    let binds = request("j/binds").unwrap_or_default();
     let mut taken = vec![];
-    let mut bound = vec![];
-    for (i, text) in keys.iter().enumerate().filter(|(_, t)| !t.is_empty()) {
-        let Some(spec) = parse_key(text) else {
+    for (i, text) in keys.wanted.iter().enumerate().filter(|(_, t)| !t.is_empty()) {
+        let number = i + 1;
+        let Some((held, key)) = parse_key(text) else {
             taken.push(text.clone());
             continue;
         };
-        let cmd = format!("keyword bind {spec}, exec, {} --key {}", exe.to_string_lossy(), i + 1);
-        if request(&cmd).is_some_and(|r| r.trim() == "ok") {
-            bound.push(spec);
-        } else {
+        // Hyprland would run both, so one that is in use is left alone.
+        let (others, ours) = holders(&binds, &held, &key);
+        let command = format!("{exe} --key {number}");
+        let done = !others
+            && if lua {
+                let spec = lua_text(&format!("{} + {key}", held.join(" + ")));
+                accepted(&format!(
+                    "/eval skylight_keys[{number}] = hl.bind({spec}, hl.dsp.exec_cmd({}), {{ description = \"Skylight {number}\" }})",
+                    lua_text(&command)
+                ))
+            } else {
+                let spec = format!("{}, {key}", held.join(" "));
+                // Left by a run that did not end well.
+                if ours {
+                    let _ = request(&format!("/keyword unbind {spec}"));
+                }
+                let done = accepted(&format!("/keyword bind {spec}, exec, {command}"));
+                if done {
+                    keys.old.push(spec);
+                }
+                done
+            };
+        if !done {
             taken.push(text.clone());
         }
     }
-    *BOUND.lock().unwrap() = bound;
     taken
 }
 
-pub fn clear_keys(_count: usize) {
-    let specs: Vec<String> = BOUND.lock().unwrap().drain(..).collect();
-    for spec in specs {
-        let _ = request(&format!("keyword unbind {spec}"));
+fn unbind(keys: &mut Keys, lua: bool) {
+    if lua {
+        // Kept in Hyprland, so that those of a run that did not end well go too.
+        let _ = request("/eval for _, b in pairs(skylight_keys or {}) do b:remove() end skylight_keys = {}");
     }
+    for spec in keys.old.drain(..) {
+        let _ = request(&format!("/keyword unbind {spec}"));
+    }
+}
+
+pub fn clear_keys(_count: usize) {
+    let mut known = KEYS.lock().unwrap();
+    known.wanted.clear();
+    unbind(&mut known, lua());
 }
 
 #[cfg(test)]
@@ -315,12 +409,29 @@ mod tests {
 
     #[test]
     fn shortcuts_become_hyprland_binds() {
-        assert_eq!(parse_key("Ctrl+Alt+I").as_deref(), Some("CTRL ALT, I"));
-        assert_eq!(parse_key("win + shift + f5").as_deref(), Some("SUPER SHIFT, F5"));
-        assert_eq!(parse_key("Ctrl+Space").as_deref(), Some("CTRL, space"));
+        assert_eq!(parse_key("Ctrl+Alt+I"), Some((vec!["CTRL", "ALT"], "I".into())));
+        assert_eq!(parse_key("win + shift + f5"), Some((vec!["SUPER", "SHIFT"], "F5".into())));
+        assert_eq!(parse_key("Ctrl+Space"), Some((vec!["CTRL"], "space".into())));
         for bad in ["I", "Shift+I", "Ctrl+", "Ctrl+Alt+Nope", ""] {
             assert_eq!(parse_key(bad), None, "{bad}");
         }
+        assert_eq!(lua_text(r#"'/a "b"\c' --key 1"#), r#""'/a \"b\"\\c' --key 1""#);
+    }
+
+    #[test]
+    fn shortcuts_in_use_are_found() {
+        let binds = r#"[
+            {"modmask":12,"submap":"","key":"i","description":"","arg":"firefox"},
+            {"modmask":64,"submap":"","key":"K","description":"Skylight 2","arg":"7"},
+            {"modmask":64,"submap":"","key":"J","description":"","arg":"'/usr/bin/skylight' --key 3"},
+            {"modmask":4,"submap":"resize","key":"R","description":"","arg":"x"}
+        ]"#;
+        assert_eq!(holders(binds, &["CTRL", "ALT"], "I"), (true, false));
+        assert_eq!(holders(binds, &["CTRL"], "I"), (false, false));
+        assert_eq!(holders(binds, &["SUPER"], "K"), (false, true));
+        assert_eq!(holders(binds, &["SUPER"], "J"), (false, true));
+        assert_eq!(holders(binds, &["CTRL"], "R"), (false, false));
+        assert_eq!(holders("not a list", &["CTRL"], "R"), (false, false));
     }
 
     #[test]

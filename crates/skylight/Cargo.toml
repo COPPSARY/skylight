@@ -123,6 +123,7 @@ unicode-bidi = "0.3"
 unicode-linebreak = "0.1"
 x11rb = { version = "0.13", features = ["xinput", "shape", "randr", "xfixes"] }
 wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 zbus = "5"
 libc = "0.2"

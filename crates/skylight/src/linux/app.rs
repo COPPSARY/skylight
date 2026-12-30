@@ -4,7 +4,8 @@
 use super::{with, App, Timer};
 use crate::boot;
 use crate::settings::{Settings, ESCAPE};
-use crate::sources::Desktop;
+use crate::sources::shelf::News;
+use crate::sources::{post, Desktop, Event as Told};
 use crate::typing::{held, Board};
 use crate::window::{Windows, CANVAS, X};
 use std::cell::{Cell, RefCell};
@@ -46,6 +47,8 @@ thread_local! {
     static POINTER: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
     /// Held now, and pressed since that was last asked.
     static BUTTON: Cell<(bool, bool)> = const { Cell::new((false, false)) };
+    /// Something dragged over the layer surface is above the island itself.
+    static ABOVE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The island needs nothing to give the keyboard back: closing its helper
@@ -701,6 +704,17 @@ fn sleep(x: i32, news: i32, wl: Option<i32>, time: Option<Duration>) {
     unsafe { libc::ppoll(all.as_mut_ptr(), count, time, std::ptr::null()) };
 }
 
+/// Something is dragged to `at` on the layer surface.
+fn hovered(at: (f32, f32)) {
+    let origin = with(|a| a.windows.origin()).unwrap_or(0);
+    let at = (origin + at.0 as i32, at.1 as i32);
+    POINTER.set(Some(at));
+    let above = with(|a| !a.gone() && a.inside(at).is_some()).unwrap_or(false);
+    if ABOVE.replace(above) != above {
+        post(Told::Shelf(News::Above(above)));
+    }
+}
+
 fn handle_wayland(events: Vec<crate::wayland::PointerEvent>, pos: &mut (f32, f32)) {
     use crate::wayland::{button_kind, PointerEvent};
     for ev in events {
@@ -740,6 +754,25 @@ fn handle_wayland(events: Vec<crate::wayland::PointerEvent>, pos: &mut (f32, f32
                 POINTER.set(None);
                 report(live(App::left_island));
             }
+            PointerEvent::Dragged(x, y) => {
+                post(Told::Shelf(News::Near));
+                hovered((x, y));
+            }
+            PointerEvent::Hovered(x, y) => hovered((x, y)),
+            PointerEvent::Left => {
+                if ABOVE.replace(false) {
+                    post(Told::Shelf(News::Above(false)));
+                }
+                post(Told::Shelf(News::Over));
+            }
+            PointerEvent::Dropped => {
+                let above = ABOVE.replace(false);
+                if with(|a| a.windows.drop_here(above && a.config.shelf)) != Some(true) {
+                    post(Told::Shelf(News::Above(false)));
+                    post(Told::Shelf(News::Over));
+                }
+            }
+            PointerEvent::Carried => post(Told::Dropped),
         }
     }
 }
@@ -775,6 +808,8 @@ pub(super) fn listen() -> Result<()> {
             }
         }
         report(state.catch_up());
+        // A drag out of the layer surface has to begin while the button is held.
+        with(|a| a.windows.carry());
         // News from the sources.
         let woken = with(|a| {
             let mut bytes = [0u8; 64];
@@ -828,7 +863,9 @@ pub(super) fn listen() -> Result<()> {
             let beat = screens.moving.then(|| due_at.saturating_duration_since(Instant::now()));
             let news = a.host.news.as_raw_fd();
             let wl = a.windows.wayland_fd();
-            (next.into_iter().chain(beat).min(), news, wl)
+            // What was read while a surface was set up is not on the line any more.
+            let next = if a.windows.wayland_waiting() { Some(Duration::ZERO) } else { next.into_iter().chain(beat).min() };
+            (next, news, wl)
         });
         if let Some((time, news, wl)) = wait {
             sleep(x.conn.stream().as_raw_fd(), news, wl, time);

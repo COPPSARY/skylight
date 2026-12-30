@@ -53,7 +53,7 @@ fn ours(i: usize) -> String {
 }
 
 /// A word quoted the way the desktop splits commands.
-fn quoted(word: &str) -> String {
+pub(crate) fn quoted(word: &str) -> String {
     format!("'{}'", word.replace('\'', "'\\''"))
 }
 

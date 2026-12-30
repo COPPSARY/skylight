@@ -1,7 +1,8 @@
 //! Optional live color-scheme sync for Caelestia shells. When
-//! `$XDG_STATE_HOME/caelestia/scheme.json` exists, watches it with `notify`
-//! and keeps Skylight's solid theme colour and outline in step with it.
-//! Does nothing (and spawns no thread) on systems without Caelestia.
+//! `$XDG_STATE_HOME/caelestia/scheme.json` exists, watches it with `notify`.
+//! With `follow_caelestia = yes` in the settings, keeps Skylight's solid theme
+//! colour and outline in step with it. Without that line, the chosen theme
+//! stays. Does nothing (and spawns no thread) on systems without Caelestia.
 
 use notify::{Event, EventKind, RecursiveMode, Watcher};
 use std::path::{Path, PathBuf};
@@ -37,10 +38,20 @@ pub fn parse_scheme(text: &str) -> Option<(String, String)> {
     Some((surface, outline))
 }
 
-/// Updates Skylight's `settings.txt` with `(surface, outline)` if any value changed.
-/// Returns `true` when the file was written.
+/// Whether the settings ask for Caelestia's colours.
+fn asked(settings: &str) -> bool {
+    let lines = settings.lines().filter(|l| !l.trim_start().starts_with('#'));
+    let mut set = lines.filter_map(|l| l.split_once('=')).filter(|(k, _)| k.trim() == "follow_caelestia");
+    set.next_back().is_some_and(|(_, v)| matches!(v.trim(), "yes" | "true" | "on" | "1"))
+}
+
+/// Updates Skylight's `settings.txt` with `(surface, outline)` if it asks for
+/// that and any value changed. Returns `true` when the file was written.
 pub fn apply_to(settings: &Path, surface: &str, outline: &str) -> bool {
     let Ok(existing) = std::fs::read_to_string(settings) else { return false };
+    if !asked(&existing) {
+        return false;
+    }
     let updates = [
         ("theme", "solid"),
         ("theme_colour", surface),
@@ -122,7 +133,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("skylight-caelestia-test-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("settings.txt");
-        std::fs::write(&path, "# keep\ntheme = solid\ntheme_colour = #000000\npet = panda\n").unwrap();
+        let mine = "# keep\ntheme = solid\ntheme_colour = #000000\npet = panda\n";
+        // Not asked for: nothing is touched.
+        std::fs::write(&path, mine).unwrap();
+        assert!(!apply_to(&path, "#0e0e0e", "#484848"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), mine);
+        std::fs::write(&path, format!("{mine}follow_caelestia = yes\n")).unwrap();
         assert!(apply_to(&path, "#0e0e0e", "#484848"));
         let after = std::fs::read_to_string(&path).unwrap();
         assert!(after.contains("# keep"));
