@@ -120,6 +120,9 @@ mod tests {
         #[cfg(any(windows, target_os = "macos"))]
         {
             assert!(!all.is_empty());
+            // It is in none of the folders where apps are installed.
+            #[cfg(target_os = "macos")]
+            assert!(all.iter().any(|a| a.id.ends_with("/Finder.app")));
             let (tell, told) = std::sync::mpsc::channel();
             thread::spawn(move || {
                 sys::ready();
