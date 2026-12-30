@@ -83,7 +83,7 @@ the package, checks it against the checksum of the release, installs it and open
 stay, and so do your choices about opening at sign-in and the GNOME extension. **Later** puts it off until
 the next day. Nothing is installed without your click.
 
-You can also start it yourself, or turn the daily look off, under **General** in the settings.
+You can also start it yourself, or turn the automatic check off, under **General** in the settings.
 
 Versions up to 0.8.7 cannot do this. Download the newer file once and install it the same way as the first
 time, which also works for any later version.

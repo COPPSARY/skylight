@@ -887,7 +887,7 @@ impl App {
                 }
                 items.push(Item::Head(""));
                 items.push(Item::Row(self.version_row()));
-                items.push(on(tr("Check for updates"), c.updates, Pick::Updates, tr("Asks GitHub once a day. Installs nothing without your click")));
+                items.push(on(tr("Check for updates"), c.updates, Pick::Updates, tr("Asks GitHub every 4 hours. Installs nothing without your click")));
                 items.push(Item::Row(Row::new(tr("Support Skylight"), End::More, Pick::Sponsor)));
                 items.push(Item::Row(Row::new(tr("Quit Skylight"), End::Nothing, Pick::Quit)));
             }
