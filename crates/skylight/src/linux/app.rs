@@ -4,7 +4,8 @@
 use super::{with, App, Timer};
 use crate::boot;
 use crate::settings::{Settings, ESCAPE};
-use crate::sources::Desktop;
+use crate::sources::shelf::News;
+use crate::sources::{post, Desktop, Event as Told};
 use crate::typing::{held, Board};
 use crate::window::{Windows, CANVAS, X};
 use std::cell::{Cell, RefCell};
@@ -46,6 +47,8 @@ thread_local! {
     static POINTER: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
     /// Held now, and pressed since that was last asked.
     static BUTTON: Cell<(bool, bool)> = const { Cell::new((false, false)) };
+    /// Something dragged over the layer surface is above the island itself.
+    static ABOVE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The island needs nothing to give the keyboard back: closing its helper
@@ -155,7 +158,9 @@ pub(super) fn touchpad_flipped() -> bool {
     if let Some((_, flipped)) = KNOWN.get().filter(|k| k.0.elapsed() < FRESH) {
         return flipped;
     }
-    let flipped = if crate::kde::session() {
+    let flipped = if crate::hyprland::session() {
+        crate::hyprland::natural_scroll()
+    } else if crate::kde::session() {
         crate::kde::natural_scroll()
     } else {
         asked("org.gnome.desktop.peripherals.touchpad", "natural-scroll").as_deref() != Some("false")
@@ -165,6 +170,9 @@ pub(super) fn touchpad_flipped() -> bool {
 }
 
 pub(super) fn animations_on() -> bool {
+    if crate::hyprland::session() {
+        return crate::hyprland::animations_on();
+    }
     if crate::kde::session() {
         return crate::kde::animations_on();
     }
@@ -680,15 +688,93 @@ fn report(done: Option<Result<()>>) {
     }
 }
 
-/// Sleeps until X or another thread has something, or for `time`.
-fn sleep(x: i32, news: i32, time: Option<Duration>) {
-    let mut all = [x, news].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
+/// Sleeps until X, Wayland or another thread has something, or for `time`.
+fn sleep(x: i32, news: i32, wl: Option<i32>, time: Option<Duration>) {
+    let mut all = [
+        libc::pollfd { fd: x, events: libc::POLLIN, revents: 0 },
+        libc::pollfd { fd: news, events: libc::POLLIN, revents: 0 },
+        libc::pollfd { fd: wl.unwrap_or(-1), events: libc::POLLIN, revents: 0 },
+    ];
+    let count = if wl.is_some() { 3 } else { 2 };
     let time = time.map(|t| libc::timespec {
         tv_sec: t.as_secs() as libc::time_t,
         tv_nsec: t.subsec_nanos().into(),
     });
     let time = time.as_ref().map_or(std::ptr::null(), |t| t as *const _);
-    unsafe { libc::ppoll(all.as_mut_ptr(), 2, time, std::ptr::null()) };
+    unsafe { libc::ppoll(all.as_mut_ptr(), count, time, std::ptr::null()) };
+}
+
+/// Something is dragged to `at` on the layer surface.
+fn hovered(at: (f32, f32)) {
+    let origin = with(|a| a.windows.origin()).unwrap_or(0);
+    let at = (origin + at.0 as i32, at.1 as i32);
+    POINTER.set(Some(at));
+    let above = with(|a| !a.gone() && a.inside(at).is_some()).unwrap_or(false);
+    if ABOVE.replace(above) != above {
+        post(Told::Shelf(News::Above(above)));
+    }
+}
+
+fn handle_wayland(events: Vec<crate::wayland::PointerEvent>, pos: &mut (f32, f32)) {
+    use crate::wayland::{button_kind, PointerEvent};
+    for ev in events {
+        match ev {
+            PointerEvent::Enter(x, y) => {
+                *pos = (x, y);
+                let origin = with(|a| a.windows.origin()).unwrap_or(0);
+                POINTER.set(Some((origin + x as i32, y as i32)));
+                report(live(|a| { let (lx, ly) = a.at((x, y)); a.moved(lx, ly) }));
+            }
+            PointerEvent::Motion(x, y) => {
+                *pos = (x, y);
+                let origin = with(|a| a.windows.origin()).unwrap_or(0);
+                POINTER.set(Some((origin + x as i32, y as i32)));
+                report(live(|a| { let (lx, ly) = a.at((x, y)); a.moved(lx, ly) }));
+            }
+            PointerEvent::Button { button, pressed } => match button_kind(button) {
+                Some(false) if pressed => {
+                    BUTTON.set((true, true));
+                    let p = *pos;
+                    report(live(|a| { let (lx, ly) = a.at(p); a.down(lx, ly) }));
+                }
+                Some(false) => {
+                    BUTTON.set((false, BUTTON.get().1));
+                    let p = *pos;
+                    report(live(|a| { let (lx, ly) = a.at(p); a.up(lx, ly) }));
+                }
+                Some(true) if !pressed => {
+                    report(live(App::settings));
+                }
+                _ => {}
+            },
+            PointerEvent::Scroll { sideways, delta } => {
+                report(live(|a| a.wheel(delta, sideways)));
+            }
+            PointerEvent::Leave => {
+                POINTER.set(None);
+                report(live(App::left_island));
+            }
+            PointerEvent::Dragged(x, y) => {
+                post(Told::Shelf(News::Near));
+                hovered((x, y));
+            }
+            PointerEvent::Hovered(x, y) => hovered((x, y)),
+            PointerEvent::Left => {
+                if ABOVE.replace(false) {
+                    post(Told::Shelf(News::Above(false)));
+                }
+                post(Told::Shelf(News::Over));
+            }
+            PointerEvent::Dropped => {
+                let above = ABOVE.replace(false);
+                if with(|a| a.windows.drop_here(above && a.config.shelf)) != Some(true) {
+                    post(Told::Shelf(News::Above(false)));
+                    post(Told::Shelf(News::Over));
+                }
+            }
+            PointerEvent::Carried => post(Told::Dropped),
+        }
+    }
 }
 
 pub(super) fn listen() -> Result<()> {
@@ -703,6 +789,7 @@ pub(super) fn listen() -> Result<()> {
     let mut state = Loop {
         x: x.clone(), devices: HashMap::new(), board: Board::read(&x), typing, focused: false, over: None,
     };
+    let mut wl_pos = (0.0f32, 0.0f32);
     while !QUIT.load(Relaxed) && !boot::asked_to_quit() {
         if screens.island.again {
             frame = with(|a| a.windows.frame()).unwrap_or(frame);
@@ -715,7 +802,14 @@ pub(super) fn listen() -> Result<()> {
                 Err(_) => return Ok(()),
             }
         }
+        if let Some(wl_events) = with(|a| a.windows.poll_wayland()) {
+            if !wl_events.is_empty() {
+                handle_wayland(wl_events, &mut wl_pos);
+            }
+        }
         report(state.catch_up());
+        // A drag out of the layer surface has to begin while the button is held.
+        with(|a| a.windows.carry());
         // News from the sources.
         let woken = with(|a| {
             let mut bytes = [0u8; 64];
@@ -768,10 +862,13 @@ pub(super) fn listen() -> Result<()> {
             let next = next.map(|t| t.saturating_duration_since(Instant::now()));
             let beat = screens.moving.then(|| due_at.saturating_duration_since(Instant::now()));
             let news = a.host.news.as_raw_fd();
-            (next.into_iter().chain(beat).min(), news)
+            let wl = a.windows.wayland_fd();
+            // What was read while a surface was set up is not on the line any more.
+            let next = if a.windows.wayland_waiting() { Some(Duration::ZERO) } else { next.into_iter().chain(beat).min() };
+            (next, news, wl)
         });
-        if let Some((time, news)) = wait {
-            sleep(x.conn.stream().as_raw_fd(), news, time);
+        if let Some((time, news, wl)) = wait {
+            sleep(x.conn.stream().as_raw_fd(), news, wl, time);
         }
     }
     crate::desk::stop();

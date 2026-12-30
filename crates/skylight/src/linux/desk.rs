@@ -3,6 +3,7 @@
 //! the island, KDE Plasma through a script the island loads into KWin. Without
 //! either, only the windows of X programs are known.
 
+use crate::hyprland;
 use crate::kde;
 use crate::sources::{bus, post, Desktop, Event};
 use crate::window::{meets, RECT};
@@ -59,6 +60,10 @@ fn kwin() -> bool {
 
 /// Follows the windows from now on.
 pub fn start() {
+    crate::caelestia::watch();
+    if hyprland::session() {
+        return hyprland::watch(keep);
+    }
     if kwin() {
         return kde::watch(keep);
     }
@@ -125,7 +130,9 @@ pub fn raise(pids: &[u32]) -> bool {
     if pids.is_empty() || !sees() {
         return false;
     }
-    if kwin() {
+    if hyprland::session() {
+        hyprland::raise(pids)
+    } else if kwin() {
         kde::raise(pids)
     } else {
         ask("Raise", &(pids,)) == Some(true)
@@ -134,7 +141,9 @@ pub fn raise(pids: &[u32]) -> bool {
 
 /// Stops following, as the island leaves.
 pub fn stop() {
-    if kwin() {
+    if hyprland::session() {
+        hyprland::unwatch();
+    } else if kwin() {
         kde::unwatch();
     }
 }
@@ -142,8 +151,8 @@ pub fn stop() {
 /// A small PNG of part of the screen, without the island.
 pub fn look(area: &RECT) -> Option<Vec<u8>> {
     let size = (area.right - area.left, area.bottom - area.top);
-    // KWin gives no picture that leaves the island out, so glass stays clear.
-    if sees() && !kwin() { ask("Look", &(area.left, area.top, size.0, size.1)) } else { None }
+    // KWin and Hyprland give no picture that leaves the island out, so glass stays clear.
+    if sees() && !kwin() && !hyprland::session() { ask("Look", &(area.left, area.top, size.0, size.1)) } else { None }
 }
 
 #[cfg(test)]

@@ -45,12 +45,18 @@ x11rb::atom_manager! {
 /// Starts to drag it, with the button held down. `Event::Dropped` tells when
 /// it is over. False if it cannot be.
 pub fn start(window: u32, what: &What) -> bool {
+    if crate::wayland::active() {
+        return hand_over(named(what));
+    }
     let what = what.clone();
     begin(window, move || Drag::new(None, &what, folder()))
 }
 
 /// The same for what is on the shelf.
 pub fn start_things(window: u32, things: Vec<Thing>) -> bool {
+    if crate::wayland::active() {
+        return hand_over(named_things(&things));
+    }
     begin(window, move || Drag::things(None, &things))
 }
 
@@ -66,6 +72,42 @@ fn begin(window: u32, make: impl FnOnce() -> Option<Drag> + Send + 'static) -> b
         post(News::Dropped);
     });
     true
+}
+
+/// Hands it to the island's Wayland surface to drag.
+fn hand_over(offers: Option<crate::wayland::Offers>) -> bool {
+    offers.map(crate::wayland::offer).is_some()
+}
+
+/// Text under all the names that Wayland apps ask for it by.
+fn texts(text: &[u8]) -> impl Iterator<Item = (String, Vec<u8>)> + '_ {
+    ["text/plain;charset=utf-8", "UTF8_STRING", "TEXT", "text/plain"].into_iter().map(|kind| (kind.into(), text.to_vec()))
+}
+
+fn named(what: &What) -> Option<crate::wayland::Offers> {
+    Some(match what {
+        What::Text(text) => {
+            let link = what.link().map(|l| ("text/uri-list".into(), format!("{l}\r\n").into_bytes()));
+            link.into_iter().chain(texts(text.as_bytes())).collect()
+        }
+        What::Picture(png) => {
+            let path = folder().and_then(|f| file(&f, png));
+            let path = path.map(|p| ("text/uri-list".into(), p.into_bytes()));
+            [("image/png".into(), png.to_vec())].into_iter().chain(path).collect()
+        }
+    })
+}
+
+fn named_things(things: &[Thing]) -> Option<crate::wayland::Offers> {
+    let mut all = vec![];
+    for (kind, bytes) in crate::catch::kinds(things)? {
+        match kind {
+            "UTF8_STRING" => all.extend(texts(&bytes)),
+            "TEXT" => {}
+            _ => all.push((kind.into(), bytes)),
+        }
+    }
+    Some(all)
 }
 
 /// Where pictures become files, for apps that only take those. It is in
