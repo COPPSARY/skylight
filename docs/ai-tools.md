@@ -75,6 +75,10 @@ The fourth tool asks only where its own permission settings say so. Without any,
 files without asking, and asks mostly before it reaches outside the project. To answer for more on the island,
 set those to `ask` in the tool. Its own prompt stays open too, so you can answer in either place.
 
+Its second version can run several commands from one small program. When the island cannot tell for certain which
+of them it asks about, it only says that the tool waits for you, and you answer there. A session there counts as
+done once its helpers are done too.
+
 Grok can keep a turn open for a reply from the island. After eight continuations in one turn it stops anyway.
 
 ## Connecting

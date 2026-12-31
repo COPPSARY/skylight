@@ -17,8 +17,10 @@ const STEPS: &str = "Edit|MultiEdit|Write|NotebookEdit|Read|Bash|PowerShell|Grep
 /// The same for the third tool. Its commands are left out where they are asked
 /// about, so that only one entry of ours has a say in them.
 const AGENT_STEPS: &str = "write_to_file|replace_file_content|multi_replace_file_content|view_file|grep_search|find_by_name|list_dir|search_web|read_url_content";
-/// The same for the fourth tool, by the names it has for them.
-const PLUGGED_STEPS: [&str; 11] = ["edit", "write", "apply_patch", "read", "bash", "grep", "glob", "list", "webfetch", "websearch", "task"];
+/// The same for the fourth tool, by the names its two versions have for them.
+const PLUGGED_STEPS: [&str; 14] = [
+    "edit", "write", "apply_patch", "patch", "read", "bash", "shell", "grep", "glob", "list", "webfetch", "websearch", "task", "subagent",
+];
 /// Cursor names for the steps worth telling.
 const CURSOR_STEPS: &str = "Shell|Read|Write|Grep|Delete|Task";
 /// Grok names for the same, with the Claude aliases it still accepts.
@@ -819,6 +821,8 @@ mod tests {
         assert!(has_skylight_entry(&text, 3, false) && has_skylight_entry(&text, 3, true));
         assert!(text.contains(r#"const HOOK = "C:/a \"b\"/skylight-hook.exe";"#));
         assert!(text.contains(r#"const STEPS = ["edit","#) && !text.contains("__"), "every place is filled in");
+        // OpenCode 1 starts `server` and OpenCode 2 `setup`. The second takes no other export.
+        assert!(text.contains(r#"export default { id: "skylight", server, setup };"#) && text.matches("\nexport ").count() == 1);
         assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);
 
         // Brought up to date only when something changed.
