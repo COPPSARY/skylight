@@ -22,6 +22,10 @@ const ON: f32 = 130.0;
 const AGAIN: Duration = Duration::from_millis(220);
 /// Lifting the fingers often moves back a little, which means nothing.
 const BACK: f32 = 12.0;
+/// Fingers rarely move straight. A gesture that began upright is one to the side
+/// after all once it went this much further there, and at least this far.
+const ASIDE: f32 = 1.5;
+const CLEAR: f32 = 4.0;
 /// Notches of a wheel closer together than this are one turn of it.
 const NOTCH: Duration = Duration::from_millis(130);
 
@@ -68,6 +72,9 @@ pub struct Pull {
     last: Option<Instant>,
     /// Direction this gesture settled on.
     sideways: Option<bool>,
+    /// Way to the side, and all the way up and down, in this gesture.
+    along: f32,
+    upright: f32,
     coast: Option<Coast>,
     /// Already moved on, in a swipe that may do so more than once.
     ran: bool,
@@ -88,9 +95,11 @@ impl Pull {
         }
     }
 
-    /// Leaves the rest of this gesture to something else.
-    pub fn take(&mut self, now: Instant) {
+    /// Leaves the rest of this gesture to something else, which moved up or
+    /// down by `by`.
+    pub fn take(&mut self, by: f32, now: Instant) {
         self.taken = true;
+        self.upright += by.abs();
         self.last = Some(now);
     }
 
@@ -116,6 +125,21 @@ impl Pull {
         let since = self.last.map_or(NOTCH, |t| now.duration_since(t));
         let gap = self.last.map_or(0.016, |_| since.as_secs_f32()).clamp(0.004, 0.1);
         self.last = Some(now);
+        if sideways {
+            self.along += by;
+        } else {
+            self.upright += by.abs();
+        }
+        if sideways && self.upright > 0.0 && self.coast.is_none() && self.sideways != Some(true) {
+            // It only began upright. Touchpads tell even of the smallest twitch.
+            if self.along.abs() < CLEAR.max(self.upright * ASIDE) {
+                return None;
+            }
+            self.taken = false;
+            self.sideways = Some(true);
+            self.by = (self.along - by, 0.0);
+            self.speed = (0.0, 0.0);
+        }
         if self.taken || *self.sideways.get_or_insert(sideways) != sideways {
             return None;
         }
@@ -327,8 +351,46 @@ mod tests {
         // Down never closes anything, and neither does a gesture in use.
         assert_eq!(Pull::default().scroll(-500.0, false, false, true, false, now), None);
         let mut p = Pull::default();
-        p.take(now);
+        p.take(-9.0, now);
         assert_eq!(p.scroll(500.0, false, false, true, false, now), None);
+    }
+
+    /// Feeds pairs of (sideways, movement) every 10 ms.
+    fn mixed(p: &mut Pull, all: &[(bool, f32)]) -> Vec<Step> {
+        let now = Instant::now();
+        let at = |i: usize| now + Duration::from_millis(10 * i as u64);
+        all.iter().enumerate().filter_map(|(i, (sideways, by))| p.scroll(*by, *sideways, false, true, false, at(i))).collect()
+    }
+
+    #[test]
+    fn a_twitch_up_or_down_does_not_spoil_a_swipe() {
+        let aside: Vec<(bool, f32)> = swipe(1.0).into_iter().map(|by| (true, by)).collect();
+        for twitch in [1.0, -1.0, 6.0, -12.0] {
+            assert_eq!(mixed(&mut Pull::default(), &[&[(false, twitch)], &aside[..]].concat()), [Step::Next], "{twitch}");
+            // The same over a list, which has moved by then.
+            let mut p = Pull::default();
+            p.take(twitch, Instant::now());
+            assert_eq!(mixed(&mut p, &aside), [Step::Next], "{twitch}");
+        }
+        // A little of it all the way.
+        let both: Vec<_> = aside.iter().flat_map(|(_, by)| [(false, by * 0.2), (true, *by)]).collect();
+        assert_eq!(mixed(&mut Pull::default(), &both), [Step::Next]);
+    }
+
+    #[test]
+    fn a_twitch_aside_does_not_spoil_scrolling() {
+        // Up closes, though the fingers drift to the side.
+        let up: Vec<_> = swipe(1.0).into_iter().flat_map(|by| [(false, by), (true, by.abs() * 0.4)]).collect();
+        assert_eq!(mixed(&mut Pull::default(), &up), [Step::Up]);
+        // A list goes up and down again and stays the one that moves.
+        let now = Instant::now();
+        let mut p = Pull::default();
+        for i in 0..60 {
+            let at = now + Duration::from_millis(10 * i);
+            p.take(if i < 30 { 9.0 } else { -9.0 }, at);
+            assert_eq!(p.scroll(3.0, true, false, true, false, at), None);
+            assert!(!p.busy(), "{i}");
+        }
     }
 
     #[test]
