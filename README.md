@@ -209,7 +209,7 @@ On a Windows PC without Python, a plugin that needs it makes Skylight download t
 service. Turn them off in the settings, or in the Windows setup. Titles from a web
 browser are not sent unless you made the browser your favourite player.
 
-**Updates.** The island asks GitHub after it opens, and then once a day, which release is the newest. The request
+**Updates.** The island asks GitHub after it opens, and then every 4 hours, which release is the newest. The request
 says nothing about you or your version. A new version is only downloaded and installed when you click
 **Update**. Turn the question off with **Check for updates**, under **General** in the settings.
 

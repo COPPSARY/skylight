@@ -53,7 +53,7 @@ the setup, checks it against the checksum of the release, installs it and opens 
 stay. **Later** puts it off until the next day. Nothing is installed without your click.
 A copy you run without installing it is installed by this, and the installed one opens.
 
-You can also start it yourself, or turn the daily look off, under **General** in the settings.
+You can also start it yourself, or turn the automatic check off, under **General** in the settings.
 
 Versions up to 0.8.7 cannot do this. Install the newer version once the same way as the first time,
 which also works for any later version. Your settings stay.

@@ -178,7 +178,7 @@ pub fn told(version: Version, now: i64) {
 }
 
 /// The date a clock here shows at `now`, as a number of days.
-pub fn day(now: i64) -> i64 {
+fn day(now: i64) -> i64 {
     Stamp::at(now).day()
 }
 

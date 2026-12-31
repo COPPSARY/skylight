@@ -977,7 +977,7 @@ impl Config {
              device_looks = {}\n\
              # ID of your own Discord app, or empty for the built-in one.\n\
              discord_app = {}\n\
-             # Look for a newer version once a day. It is only installed after a click.\n\
+             # Look for a newer version every 4 hours. It is only installed after a click.\n\
              look_for_updates = {}\n\
              # ID of the active custom theme, or empty for a built-in one.\n\
              custom_theme = {}\n\

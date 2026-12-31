@@ -52,7 +52,7 @@ The island tells you when there is a newer version. Click **Update**: it downloa
 against the checksum of the release, puts the new app where the old one is and opens it. Your settings stay.
 **Later** puts it off until the next day. Nothing is installed without your click.
 
-You can also start it yourself, or turn the daily look off, under **General** in the settings.
+You can also start it yourself, or turn the automatic check off, under **General** in the settings.
 
 Versions up to 0.8.7 cannot do this. Quit Skylight, then install the newer version once the same way as the
 first time and let it replace the old one.

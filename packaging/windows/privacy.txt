@@ -6,7 +6,7 @@ ON UNLESS YOU TURN IT OFF
 
 - Synced lyrics: the title, artist and length of the song that is playing go to the online lyrics service lrclib.net. You can turn this off on the next page, or later in the settings.
 
-- Looking for updates: once a day, Skylight asks GitHub for its newest release. Nothing about you or your version is in the request. Turn it off with "Check for updates" in the settings, under General.
+- Looking for updates: every 4 hours, Skylight asks GitHub for its newest release. Nothing about you or your version is in the request. Turn it off with "Check for updates" in the settings, under General.
 
 - Icons of websites: when you put a link on the shelf, its website is asked for its start page and its icon, but not told the link. Turn it off with "Show icons of websites" in the settings.
 

@@ -2668,7 +2668,7 @@ impl App {
                 Kind::Run => self.views.runs.as_ref().is_some_and(Runs::live),
                 Kind::Connect => !self.pending.is_empty(),
                 Kind::Ai => self.views.ai.as_ref().is_some_and(Ai::has_news),
-                Kind::Update => self.updates.state.offers().is_some(),
+                Kind::Update => self.updates.state.offers().is_some() && !self.asleep(),
                 _ => true,
             };
             if current {
