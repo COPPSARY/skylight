@@ -38,18 +38,20 @@ pub fn step(tool: &str, input: &Value) -> Option<(&'static str, Option<String>)>
     })
 }
 
-/// The names of the fourth tool in the words of the first. Others stay.
+/// The names of the fourth tool in the words of the first. Others stay. Its
+/// second version has new names for some.
 pub fn plugged(tool: &str) -> &str {
     match tool {
-        "bash" => "Shell",
-        "edit" | "apply_patch" => "Edit",
+        "bash" | "shell" => "Shell",
+        "edit" | "apply_patch" | "patch" => "Edit",
         "write" => "Write",
         "read" => "Read",
         "glob" | "list" => "Glob",
         "grep" => "Grep",
         "webfetch" => "WebFetch",
         "websearch" => "WebSearch",
-        "task" => "Task",
+        "task" | "subagent" => "Task",
+        "execute" => "Code Mode",
         "question" => "AskUserQuestion",
         // These two are asked about, but are no tools.
         "external_directory" => "Outside folder",

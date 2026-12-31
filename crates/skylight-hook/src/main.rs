@@ -258,6 +258,10 @@ fn permitted(given: &Value) -> Value {
     if let Some(rest) = rest.as_object_mut() {
         rest.shift_remove("patterns");
     }
+    // A small program, which its second version writes to run several tools.
+    if rest["code"].is_string() && rest.as_object().is_some_and(|r| r.len() == 1) {
+        return json!({ "file_path": rest["code"] });
+    }
     rest
 }
 
@@ -766,12 +770,19 @@ mod tests {
             ("edit", "Edit", json!({ "patterns": ["a.rs", "src/b.rs"] }), "a.rs\nsrc/b.rs"),
             ("webfetch", "WebFetch", json!({ "url": "https://a.b", "format": "text", "patterns": ["https://a.b"] }), "https://a.b"),
             ("external_directory", "Outside folder", json!({ "filepath": "/t/a", "parentDir": "/t", "patterns": ["/t/*"] }), "/t/*"),
+            // The second version has names of its own.
+            ("patch", "Edit", json!({ "patterns": ["a.rs"] }), "a.rs"),
+            ("subagent", "Task", json!({ "agent": "general", "patterns": ["general"] }), "general"),
+            ("execute", "Code Mode", json!({ "code": "a()\nb()", "patterns": ["*"] }), "a()\nb()"),
+            ("odd_run", "odd_run", json!({ "code": "a()", "on": "b", "patterns": ["*"] }), "{\"code\":\"a()\",\"on\":\"b\"}"),
             // A tool of another program names no pattern, so all it was given is shown.
             ("mail_send", "mail_send", json!({ "to": "a@b", "patterns": ["*"] }), "{\"to\":\"a@b\"}"),
         ] {
             let q = ask(tool, input);
             assert_eq!((q["tool"].as_str(), q["detail"].as_str(), q["shell"].as_bool()), (Some(shown), Some(detail), Some(false)));
         }
+        let q = ask("shell", json!({ "command": "a && b", "patterns": ["a", "b"] }));
+        assert_eq!((q["tool"].as_str(), q["detail"].as_str(), q["shell"].as_bool()), (Some("Shell"), Some("a && b"), Some(true)));
         let call = plugged("PermissionRequest", "bash", json!({ "command": "ls" }));
         assert_eq!(decision("allow", &call, PLUGGED).unwrap(), json!({ "reply": "once" }));
         assert_eq!(decision("deny", &call, PLUGGED).unwrap(), json!({ "reply": "reject" }));
@@ -799,6 +810,8 @@ mod tests {
         let e = step("apply_patch", json!({ "patchText": "*** Begin Patch\n*** Update File: /secret/a.rs\n@@" }));
         assert_eq!((e["step"].as_str(), e["file"].as_str()), (Some("edit"), Some("a.rs")));
         let e = step("bash", json!({ "command": "secret && cargo test" }));
+        assert_eq!((e["step"].as_str(), e.to_string().contains("secret")), (Some("test"), false));
+        let e = step("shell", json!({ "command": "secret && cargo test" }));
         assert_eq!((e["step"].as_str(), e.to_string().contains("secret")), (Some("test"), false));
     }
 
