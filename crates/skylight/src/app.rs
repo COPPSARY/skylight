@@ -3516,7 +3516,7 @@ impl App {
                 let view = self.views.get(kind).filter(|a| at.is_none_or(|(x, y)| a.scrolls_at(x - from, y)));
                 if view.map_or(Ok(false), |a| a.scroll(&self.ui, -delta * 0.4))? {
                     // The rest of this gesture must not close the island.
-                    self.pull.take(now);
+                    self.pull.take(delta, now);
                     // Over the logos it leads to another card, of another height.
                     if kind == Kind::Plugin && self.views.plugins.as_ref().is_some_and(|v| v.size(Form::Expanded).1 != self.drawn.2) {
                         self.refresh()?;

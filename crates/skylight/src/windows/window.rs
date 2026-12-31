@@ -20,6 +20,31 @@ pub const WM_SHELL: u32 = WM_USER + 1;
 /// Sent by a second start of the program, which means the user looks for it.
 pub const WM_AGAIN: u32 = WM_APP + 1;
 
+/// Some touchpad drivers only move sideways in a window that has a scroll bar
+/// for it, so the island says it has one. `bare` keeps it from taking room.
+const INPUT: WINDOW_STYLE = WINDOW_STYLE(WS_POPUP.0 | WS_HSCROLL.0);
+
+/// Answers what Windows asks about the edge of the input window: there is none.
+pub fn bare(m: u32) -> Option<LRESULT> {
+    match m {
+        WM_NCCALCSIZE | WM_NCPAINT => Some(LRESULT(0)),
+        WM_NCHITTEST => Some(LRESULT(HTCLIENT as isize)),
+        _ => None,
+    }
+}
+
+/// How far a scroll bar message moves to the side, in the units of a wheel.
+/// Drivers may send these in place of a wheel.
+pub fn barred(w: WPARAM) -> Option<f32> {
+    match SCROLLBAR_COMMAND((w.0 & 0xffff) as i32) {
+        SB_LINELEFT => Some(-40.0),
+        SB_LINERIGHT => Some(40.0),
+        SB_PAGELEFT => Some(-80.0),
+        SB_PAGERIGHT => Some(80.0),
+        _ => None,
+    }
+}
+
 /// Asks the island that already runs to open its settings.
 pub fn call_running() {
     unsafe {
@@ -148,7 +173,7 @@ impl Windows {
                 0, 0, 1, 1, None, None, Some(instance), None,
             )?;
             let input = CreateWindowExW(
-                common, w!("SkylightInput"), w!("Skylight Input"), WS_POPUP,
+                common, w!("SkylightInput"), w!("Skylight Input"), INPUT,
                 0, 0, 1, 1, None, None, Some(instance), None,
             )?;
             // Alpha 1 is invisible but still receives the mouse.
@@ -342,5 +367,38 @@ mod tests {
         assert!(meets(&r(1100, 40, 1300, 300), &island));
         assert!(!meets(&r(0, 45, 1920, 1040), &island));
         assert!(!meets(&r(1200, 0, 1920, 1040), &island));
+    }
+
+    /// Touchpad drivers look for the scroll bar, and nobody else may notice it.
+    #[test]
+    fn the_scroll_bar_takes_no_room() {
+        unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            bare(m).unwrap_or_else(|| unsafe { DefWindowProcW(h, m, w, l) })
+        }
+        unsafe {
+            let instance: HINSTANCE = GetModuleHandleW(None).unwrap().into();
+            let name = w!("SkylightInputTest");
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: instance, lpszClassName: name, ..Default::default() });
+            let window = CreateWindowExW(WS_EX_NOACTIVATE, name, name, INPUT, 0, 0, 1, 1, None, None, Some(instance), None).unwrap();
+            for (width, height) in [(300, 200), (180, 37), (180, 2)] {
+                SetWindowPos(window, None, 40, 8, width, height, SWP_NOACTIVATE | SWP_NOZORDER).unwrap();
+                let mut inside = RECT::default();
+                GetClientRect(window, &mut inside).unwrap();
+                assert_eq!((inside.right, inside.bottom), (width, height));
+                // The lowest row, where the bar would be.
+                let spot = LPARAM(((8 + height as isize - 1) << 16) | 60);
+                assert_eq!(SendMessageW(window, WM_NCHITTEST, None, Some(spot)).0, HTCLIENT as isize);
+            }
+            assert_ne!(GetWindowLongPtrW(window, GWL_STYLE) as u32 & WS_HSCROLL.0, 0);
+            DestroyWindow(window).unwrap();
+        }
+    }
+
+    #[test]
+    fn scroll_bar_messages_move_to_the_side() {
+        let moved = |command: SCROLLBAR_COMMAND| barred(WPARAM(command.0 as usize | 7 << 16));
+        assert!(moved(SB_LINERIGHT) > Some(0.0) && moved(SB_PAGERIGHT) > moved(SB_LINERIGHT));
+        assert_eq!(moved(SB_LINELEFT), moved(SB_LINERIGHT).map(|by| -by));
+        assert_eq!(moved(SB_ENDSCROLL), None);
     }
 }
