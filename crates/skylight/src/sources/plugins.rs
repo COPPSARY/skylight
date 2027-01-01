@@ -1209,6 +1209,15 @@ mod tests {
         dir
     }
 
+    /// Windows may keep the folder of a program for a moment after its end.
+    fn clear(dir: &Path) {
+        let start = Instant::now();
+        while let Err(e) = fs::remove_dir_all(dir) {
+            assert!(start.elapsed() < SOON, "{e}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     fn command(windows: &[&str], unix: &[&str]) -> Vec<String> {
         (if cfg!(windows) { windows } else { unix }).iter().map(|w| w.to_string()).collect()
     }
@@ -1510,7 +1519,7 @@ mod tests {
         let start = Instant::now();
         assert_eq!(go(&hangs(&dir, "h"), Duration::from_millis(300)), Err(Trouble::Slow));
         assert!(start.elapsed() < Duration::from_secs(5));
-        fs::remove_dir_all(dir).unwrap();
+        clear(&dir);
     }
 
     fn press(id: &str) -> Click {
@@ -1526,7 +1535,7 @@ mod tests {
         assert!(said(&press("open")).starts_with("open-"));
         assert_eq!(said(&Click { to: Some(json!(75)), ..press("limit") }), "limit-75");
         assert_eq!(said(&Click { to: Some(json!("turbo")), ..press("mode") }), "mode-turbo");
-        fs::remove_dir_all(dir).unwrap();
+        clear(&dir);
     }
 
     #[test]
@@ -1541,7 +1550,7 @@ mod tests {
         let second = news.recv_timeout(SOON).unwrap();
         assert_eq!((second.id.as_str(), second.what), ("stuck", What::Failed(Trouble::Slow.say(), false)));
         host.stop();
-        fs::remove_dir_all(dir).unwrap();
+        clear(&dir);
     }
 
     #[test]
@@ -1566,7 +1575,7 @@ mod tests {
         }
         assert!(news.try_recv().is_err());
         assert!(!host.lock().awake);
-        fs::remove_dir_all(dir).unwrap();
+        clear(&dir);
     }
 
     #[test]
@@ -1585,7 +1594,7 @@ mod tests {
         // Nothing starts once the island quits.
         host.sync(vec![prints(&dir, "p")]);
         assert!(host.lock().all.is_empty());
-        fs::remove_dir_all(dir).unwrap();
+        clear(&dir);
     }
 
     #[test]
@@ -1673,7 +1682,7 @@ mod tests {
         let said = fs::read_to_string(dir.join("said.txt")).unwrap();
         assert_eq!(said.matches("begin").count(), 1, "{said}");
         assert_eq!(said.lines().count(), 2, "{said}");
-        fs::remove_dir_all(dir).unwrap();
+        clear(&dir);
     }
 
     #[test]
@@ -1702,6 +1711,6 @@ mod tests {
         let news = news.recv_timeout(SOON).unwrap();
         assert!(matches!(news.what, What::Card(_)) && news.answers);
         host.stop();
-        fs::remove_dir_all(dir).unwrap();
+        clear(&dir);
     }
 }
