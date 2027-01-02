@@ -1386,7 +1386,7 @@ checksum = "54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e"
 
 [[package]]
 name = "skylight"
-version = "0.8.13"
+version = "0.8.14"
 dependencies = [
  "block2",
  "embed-resource",
@@ -1426,14 +1426,14 @@ dependencies = [
 
 [[package]]
 name = "skylight-compose"
-version = "0.8.13"
+version = "0.8.14"
 dependencies = [
  "tiny-skia",
 ]
 
 [[package]]
 name = "skylight-dock"
-version = "0.8.13"
+version = "0.8.14"
 dependencies = [
  "embed-resource",
  "serde_json",
@@ -1443,7 +1443,7 @@ dependencies = [
 
 [[package]]
 name = "skylight-hook"
-version = "0.8.13"
+version = "0.8.14"
 dependencies = [
  "embed-resource",
  "serde_json",
@@ -1451,11 +1451,11 @@ dependencies = [
 
 [[package]]
 name = "skylight-lens"
-version = "0.8.13"
+version = "0.8.14"
 
 [[package]]
 name = "skylight-mac"
-version = "0.8.13"
+version = "0.8.14"
 dependencies = [
  "block2",
  "objc2",
@@ -1464,7 +1464,7 @@ dependencies = [
 
 [[package]]
 name = "skylight-model"
-version = "0.8.13"
+version = "0.8.14"
 
 [[package]]
 name = "slab"
