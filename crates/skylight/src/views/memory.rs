@@ -127,6 +127,12 @@ impl Memory {
             let y = LIST_Y + (i as f32 + 0.5) * ROW;
             if let Some(icon) = &app.icon {
                 ui.gpu.rounded(c.dc, &icon.pixels, icon.side, (LIST_X + ICON / 2.0, y), ICON, 4.0)?;
+            } else {
+                // It has none, so its first letter has to do.
+                let area = (LIST_X, y - ICON / 2.0, ICON, ICON);
+                c.card(area, 5.0, &c.white(0.14)?);
+                let letter: String = app.name.chars().take(1).flat_map(char::to_uppercase).collect();
+                c.text.draw(c.dc, &letter, style(11.0, 650.0, Align::Center), area, &c.white(0.8)?)?;
             }
             let x = LIST_X + ICON + 9.0;
             let end = self.wide_card - PAD;
