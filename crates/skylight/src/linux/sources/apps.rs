@@ -22,6 +22,8 @@ pub struct Entry {
     pub name: String,
     pub icon: String,
     pub program: String,
+    /// The same as it is written there, often with its folder.
+    command: String,
     pub class: String,
     /// Not meant to be started by the user, such as what only opens a kind of file.
     pub hidden: bool,
@@ -57,7 +59,10 @@ fn parse(id: &str, text: &str) -> Option<Entry> {
             "Name" => entry.name = value.into(),
             "Icon" => entry.icon = value.into(),
             "StartupWMClass" => entry.class = value.into(),
-            "Exec" => entry.program = program_of(value),
+            "Exec" => {
+                entry.command = command_of(value);
+                entry.program = stem(&entry.command);
+            }
             "NoDisplay" | "Hidden" => entry.hidden |= value == "true",
             "Type" => entry.hidden |= value != "Application",
             "Categories" => entry.browser = value.split(';').any(|c| c == "WebBrowser"),
@@ -68,10 +73,34 @@ fn parse(id: &str, text: &str) -> Option<Entry> {
 }
 
 /// The program an `Exec` line starts, past any `env` in front of it.
-fn program_of(exec: &str) -> String {
+fn command_of(exec: &str) -> String {
     let mut words = exec.split_whitespace().map(|w| w.trim_matches('"'));
-    let word = words.find(|w| !w.contains('=') && !w.ends_with("/env") && *w != "env").unwrap_or_default();
-    stem(word)
+    words.find(|w| !w.contains('=') && !w.ends_with("/env") && *w != "env").unwrap_or_default().into()
+}
+
+/// The folder that only one app has its programs in, such as /opt/google/chrome.
+fn own_folder(program: &Path) -> Option<&Path> {
+    let folder = program.parent()?;
+    let shared = ["", "bin", "sbin", "lib", "lib64", "libexec", "games", "snapd"];
+    (!shared.contains(&folder.file_name()?.to_str()?)).then_some(folder)
+}
+
+/// Where the program of an entry really is, past any links to it.
+fn place(command: &str) -> Option<PathBuf> {
+    if command.starts_with('/') {
+        return std::fs::canonicalize(command).ok();
+    }
+    let path = std::env::var_os("PATH").filter(|_| !command.is_empty())?;
+    std::env::split_paths(&path).find_map(|folder| std::fs::canonicalize(folder.join(command)).ok())
+}
+
+/// The entry that starts something else in the folder of this program, as the
+/// one of Chrome does. None if the folder has several apps.
+fn neighbour<'a>(all: &'a [Entry], path: &str) -> Option<&'a Entry> {
+    let folder = own_folder(Path::new(path))?;
+    let near: Vec<_> = all.iter().filter(|e| place(&e.command).is_some_and(|p| p.parent() == Some(folder))).collect();
+    let first = near.iter().find(|e| !e.hidden).or(near.first())?;
+    near.iter().all(|e| e.icon == first.icon).then_some(*first)
 }
 
 /// The apps there were at first.
@@ -114,6 +143,7 @@ pub fn entry<'a>(all: &'a [Entry], id: &str, path: Option<&str>) -> Option<&'a E
         .or_else(|| find(&|e| e.class.to_lowercase() == id || e.name.to_lowercase() == id))
         .or_else(|| find(&|e| !program.is_empty() && e.program == program))
         .or_else(|| find(&|e| e.program == id))
+        .or_else(|| neighbour(all, path?))
 }
 
 pub(super) fn find(id: &str, path: Option<&str>, side: u32) -> Option<Face> {
@@ -218,6 +248,33 @@ mod tests {
             assert!(entry(&all, id, path).is_some(), "{id}");
         }
         assert!(entry(&all, "mail", None).is_none());
+    }
+
+    #[test]
+    fn a_program_is_known_by_what_starts_it() {
+        let dir = std::env::temp_dir().join(format!("skylight-apps-{}", std::process::id()));
+        let dir = { std::fs::create_dir_all(&dir).unwrap(); std::fs::canonicalize(&dir).unwrap() };
+        for folder in ["bin", "browser", "office"] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        for file in ["browser/web-browser", "browser/web", "office/write", "office/draw", "office/main", "bin/tool", "bin/other"] {
+            std::fs::write(dir.join(file), "").unwrap();
+        }
+        // As Chrome does it: a link to a script beside the program.
+        std::os::unix::fs::symlink(dir.join("browser/web-browser"), dir.join("bin/web-browser-stable")).unwrap();
+        let app = |id: &str, command: &str, more: &str| parse(id, &format!("[Desktop Entry]\nName={id}\nExec={} %U\nIcon={id}\n{more}", dir.join(command).display())).unwrap();
+        let all = [
+            Entry { icon: "Web".into(), ..app("Old", "bin/web-browser-stable", "NoDisplay=true\n") }, app("Web", "bin/web-browser-stable", ""),
+            app("Write", "office/write", ""), app("Draw", "office/draw", ""), app("Tool", "bin/tool", ""),
+        ];
+        let named = |file: &str| { let path = dir.join(file); let path = path.to_str().unwrap(); entry(&all, path, Some(path)).map(|e| e.name.as_str()) };
+        assert_eq!(named("browser/web"), Some("Web"));
+        assert_eq!(named("office/draw"), Some("Draw"));
+        // Either of them, or neither.
+        assert_eq!(named("office/main"), None);
+        // Programs in a shared folder have nothing to do with each other.
+        assert_eq!(named("bin/other"), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
