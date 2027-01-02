@@ -29,12 +29,15 @@ when you point at it, and gets out of the way of your windows.
 - **Builds and tests:** put `sky` in front of a command to see when it passes or fails.
 - **Calls:** time, volume and mute while your microphone is in use, and who is talking.
 - **Alerts:** battery, low memory, Caps Lock, a muted microphone, volume and brightness, the keyboard language, Bluetooth devices that move as they connect, with the battery of each earbud and the case, and notifications from the apps you pick.
+- **Pull requests:** checks that pass or fail, reviews and merges of your pull requests on GitHub. Off until you [turn it on](docs/guide.md#pull-requests).
 - **Focus timer:** work and break rounds, which can pause your music.
 - **To-do:** a short list for today, with tasks that come back every day, and reminders at a time you choose.
 - **Calendar:** the month at a glance, one click from the date on the bar. With the to-do on, the list is beside it (or on its own card, if you prefer): click a day to see and add its tasks.
 - **Clipboard:** the last texts, links and pictures you copied, to copy again, pin, search or drag into another app.
 - **Shelf:** drag files or links anywhere and the island opens. Drop them on it, and drag them out where you need them.
-- **Plugins:** browse cards that others made, or [make your own](docs/plugins.md) in any language.
+- **App launcher:** press Ctrl+Alt+K (Control+Option+K on a Mac), type a few letters and press Enter.
+- **Plugins:** browse cards that others made, or [make your own](docs/plugins.md) in any language. On Windows there is also [a dock](docs/plugins.md#the-dock) in the place of the taskbar,
+  and [a card for the fans, lights and battery](docs/plugins.md#skylight-control) of a laptop.
 - **Your bar:** add the time, date, battery, tasks left and your own emoji or picture.
 - **Your look:** sixteen themes, among them Ribbon, Angel, Christmas, a snow globe with a tree and lights, and Edgerunners, Spider-Man and
   Hunter x Hunter, each with a picture of its own. Choose a floating island or a notch, round or cut corners,
@@ -44,9 +47,11 @@ when you point at it, and gets out of the way of your windows.
   that only it knows: the capybara takes a bath, the otter juggles. Off until you choose one.
 - **Out of the way:** it can hide while an app window is where it sits, and comes back when that is gone.
 
-| Edgerunners | Spider-Man | Hunter x Hunter |
-|:---:|:---:|:---:|
-| <img src="docs/images/theme-edgerunners.png" alt="The open island in the Edgerunners theme, yellow with cut corners" width="260"> | <img src="docs/images/theme-spider.png" alt="The open island in the Spider-Man theme, red with two cut corners" width="260"> | <img src="docs/images/theme-hunter.png" alt="The open island in the Hunter x Hunter theme, green with cut corners" width="260"> |
+| Shelf | Clipboard |
+|:---:|:---:|
+| <img src="docs/images/shelf.jpg" alt="The open island with the shelf, which holds two pictures and three files" width="400"> | <img src="docs/images/clipboard.jpg" alt="The open island with the last things that were copied: a picture, two texts and a link" width="400"> |
+| **Calendar and to-do** | **A pet** |
+| <img src="docs/images/calendar.jpg" alt="The open island with the month on the left and the tasks of today on the right" width="400"> | <img src="docs/images/pet.gif" alt="A fox with a flower says hello in the open island, then sits on the bar" width="400"> |
 
 It is written in Rust and small: about 5 MB of memory at rest on Windows, and 10 to 20 MB while you use it.
 macOS and Linux need [a little](docs/macos.md#what-is-different) [more](docs/linux.md#what-is-different).
@@ -97,6 +102,8 @@ tar -xzf skylight-linux-x86_64.tar.gz
 On GNOME 45 or newer it also adds [a small extension](docs/linux.md#the-gnome-extension), so the island can hide
 over any window, blur what is behind its glass, and bring your player to the front. Sign out and in once to load it.
 
+On Hyprland, Sway and [other layer-shell desktops](docs/linux.md#hyprland-sway-and-other-layer-shell-desktops) it stays on top of every workspace without an extension.
+
 Not published yet: the `skylight-bin` package for Arch Linux, on the AUR.
 
 [Full Linux guide](docs/linux.md): what it needs, what is different, updating, removing, problems
@@ -120,7 +127,7 @@ Not published yet: the `skylight-bin` package for Arch Linux, on the AUR.
 The [user guide](docs/guide.md) has the rest.
 
 <div align="center">
-<img src="docs/images/settings.png" alt="The settings window with fourteen themes and colour sliders" width="640">
+<img src="docs/images/settings.png" alt="The settings window with its sixteen themes" width="640">
 </div>
 
 ## Documentation
