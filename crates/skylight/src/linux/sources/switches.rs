@@ -105,10 +105,18 @@ fn follow(out: ChildStdout) {
 /// Keeps the devices and which of them are in use. True if any of that is new.
 fn merge(known: &mut HashMap<u64, Value>, news: Vec<Value>) -> bool {
     let mut any = false;
-    for one in news {
+    for mut one in news {
         let Some(id) = one["id"].as_u64() else { continue };
         let class = one["info"]["props"]["media.class"].as_str().unwrap_or_default();
-        if class.starts_with("Audio/") || one["props"]["metadata.name"] == "default" {
+        let chosen = one["props"]["metadata.name"] == "default";
+        if class.starts_with("Audio/") || chosen {
+            // Of what is in use, only the part that changed is told.
+            let old = known.remove(&id).filter(|_| chosen);
+            if let (Some(mut old), Some(new)) = (old, one["metadata"].as_array_mut()) {
+                let old = old["metadata"].as_array_mut().map(std::mem::take).unwrap_or_default();
+                let kept: Vec<_> = old.into_iter().filter(|o| new.iter().all(|n| n["key"] != o["key"])).collect();
+                new.extend(kept);
+            }
             known.insert(id, one);
             any = true;
         } else if one["type"].is_null() {
@@ -251,6 +259,30 @@ mod tests {
         assert_eq!(sound(&known), (Some((40, (50, false))), Some((41, true))));
         assert!(merge(&mut known, vec![serde_json::json!({ "id": 41, "info": null })]));
         assert_eq!(sound(&known).1, None);
+    }
+
+    #[test]
+    fn another_microphone_leaves_the_speaker() {
+        let node = |id: u32, class: &str, name: &str, level: f64| serde_json::json!({
+            "id": id, "type": "PipeWire:Interface:Node", "info": { "props": { "media.class": class, "node.name": name },
+            "params": { "Props": [{ "channelVolumes": [level], "mute": false }] } } });
+        let chosen = |what: &str, name: &str| serde_json::json!({ "id": 3, "type": "PipeWire:Interface:Metadata", "props": { "metadata.name": "default" },
+            "metadata": [{ "subject": 0, "key": what, "value": { "name": name } }] });
+        let mut known = HashMap::new();
+        merge(&mut known, vec![node(40, "Audio/Sink", "speakers", 0.125), node(41, "Audio/Source", "mic", 1.0), node(42, "Audio/Source", "headset", 1.0), node(43, "Audio/Sink", "headphones", 1.0)]);
+        // One at a time, as when the computer starts.
+        merge(&mut known, vec![chosen("default.audio.sink", "speakers")]);
+        merge(&mut known, vec![chosen("default.audio.source", "mic")]);
+        assert_eq!(sound(&known), (Some((40, (50, false))), Some((41, false))));
+        merge(&mut known, vec![chosen("default.audio.source", "headset")]);
+        merge(&mut known, vec![node(40, "Audio/Sink", "speakers", 1.0)]);
+        assert_eq!(sound(&known), (Some((40, (100, false))), Some((42, false))));
+        merge(&mut known, vec![chosen("default.audio.sink", "headphones")]);
+        assert_eq!(sound(&known), (Some((43, (100, false))), Some((42, false))));
+        // Nothing is told of an entry that went away.
+        merge(&mut known, vec![serde_json::json!({ "id": 3, "type": "PipeWire:Interface:Metadata", "props": { "metadata.name": "default" }, "metadata": [] })]);
+        assert_eq!(sound(&known).0, Some((43, (100, false))));
+        assert_eq!(known[&3]["metadata"].as_array().unwrap().len(), 2);
     }
 
     #[test]
