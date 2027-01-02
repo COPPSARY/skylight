@@ -226,8 +226,13 @@ mod real {
             fade.SetDuration(ms(300))?;
             self.root.StartAnimation(&"Opacity".into(), &fade)?;
             gone.End()?;
-            let (top, root) = (self.top.clone(), self.root.clone());
-            gone.Completed(&TypedEventHandler::new(move |_, _| top.Children()?.Remove(&root)))?;
+            // Kept until it is gone: it goes along with what was held only as long
+            // as there is something that says where that is.
+            let (top, root, p) = (self.top.clone(), self.root.clone(), self.p.clone());
+            gone.Completed(&TypedEventHandler::new(move |_, _| {
+                let _kept = &p;
+                top.Children()?.Remove(&root)
+            }))?;
             self.leaves = true;
             Ok(())
         }
